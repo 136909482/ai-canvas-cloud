@@ -12,6 +12,10 @@ import { CanvasImagePreview } from "@/components/CanvasImagePreview";
 import { StableNodeToolbar } from "@/components/StableNodeToolbar";
 import { ZoomableImagePreview } from "@/components/ZoomableImagePreview";
 import {
+  DEFAULT_GENERATE_RATIO,
+  normalizeGenerateRatio,
+} from "@/constants/generateNode";
+import {
   buildUploadedImageGraph,
   getGeneratedImageCardSize,
 } from "@/features/canvasGeneration/imageNodePresentation";
@@ -19,6 +23,7 @@ import { ImageGenerationOverlay } from "@/features/canvasGeneration/ImageGenerat
 import { loadImageDimensions } from "@/features/generateQueue/previewUtils";
 import { CommunitySubmissionDialog } from "@/features/community/CommunitySubmissionDialog";
 import { importImageFile } from "@/features/imageImport/runtime";
+import { MIN_FIXED_GENERATE_NODE_SIZE } from "@/store/canvasLayoutGeometry";
 import { useCanvasStore } from "@/store/useCanvasStore";
 import { useFeedbackStore } from "@/store/useFeedbackStore";
 import { useHistoryStore } from "@/store/useHistoryStore";
@@ -45,6 +50,13 @@ export const GenerateNode = memo(function GenerateNode({
   const isQueued = data.status === "queued";
   const isGenerating = data.status === "generating";
   const isBusy = isQueued || isGenerating;
+  const hasFixedRatio =
+    normalizeGenerateRatio(data.ratio) !== DEFAULT_GENERATE_RATIO;
+  const lockedMinSize = data.imageUrl
+    ? 100
+    : hasFixedRatio
+      ? MIN_FIXED_GENERATE_NODE_SIZE
+      : undefined;
   const isResizing = useCanvasStore((state) =>
     Boolean(state.nodes.find((node) => node.id === id)?.resizing),
   );
@@ -303,11 +315,11 @@ export const GenerateNode = memo(function GenerateNode({
       >
         <NodeResizerPreset
           selected={selected}
-          minWidth={data.imageUrl ? 100 : 240}
-          minHeight={data.imageUrl ? 100 : 160}
+          minWidth={lockedMinSize ?? 240}
+          minHeight={lockedMinSize ?? 160}
           maxWidth={900}
           maxHeight={900}
-          keepAspectRatio={Boolean(data.imageUrl)}
+          keepAspectRatio={lockedMinSize !== undefined}
           hideVisuals
         />
         <NodeDeleteButton

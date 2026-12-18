@@ -35,7 +35,10 @@ import {
   sanitizeRichPrompt,
 } from "./canvasNodeData";
 import { DEFAULT_TEXT_NODE_LABEL } from "./canvasNodeCreation";
-import { getAbsoluteNodePosition } from "./canvasLayoutGeometry";
+import {
+  getAbsoluteNodePosition,
+  getEmptyGenerateNodeSize,
+} from "./canvasLayoutGeometry";
 
 export function canDuplicateNode(node: Node) {
   return [
@@ -210,6 +213,12 @@ export function cloneNodeForDuplicate(
   if (node.type === "generateNode") {
     return {
       ...node,
+      ...(node.data.imageUrl || node.data.imageAsset
+        ? {
+            ...getEmptyGenerateNodeSize(node.data.ratio),
+            measured: undefined,
+          }
+        : {}),
       id: nextId,
       position: duplicatedPosition,
       parentId: undefined,

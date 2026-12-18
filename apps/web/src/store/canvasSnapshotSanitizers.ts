@@ -6,6 +6,7 @@ import { createInteriorRefurnishNodeData } from "@/features/interiorRefurnish/ru
 import {
   DEFAULT_INTERIOR_REFURNISH_NODE_HEIGHT,
   DEFAULT_INTERIOR_REFURNISH_NODE_WIDTH,
+  normalizeEmptyGenerateNodeSize,
 } from "./canvasLayoutGeometry";
 
 type NormalizeNodes = (nodes: Node[]) => Node[];
@@ -55,7 +56,10 @@ export function sanitizeNodeForPersistence(node: Node): Node {
     node.type === "generateNode" ||
     node.type === "testImageNode"
   ) {
-    return sanitizeNodeWithImageAsset(node, null);
+    return sanitizeNodeWithImageAsset(
+      normalizeEmptyGenerateNodeSize(node),
+      null,
+    );
   }
 
   if (node.type === "generatedPreviewNode") {
@@ -124,7 +128,7 @@ export function sanitizeNodeForHistory(node: Node): Node {
   }
 
   return {
-    ...node,
+    ...normalizeEmptyGenerateNodeSize(node),
     selected: false,
   };
 }

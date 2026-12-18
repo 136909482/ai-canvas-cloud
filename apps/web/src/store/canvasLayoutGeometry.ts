@@ -4,6 +4,10 @@ import {
   type Node,
   type NodeChange,
 } from "@xyflow/react";
+import {
+  DEFAULT_GENERATE_RATIO,
+  normalizeGenerateRatio,
+} from "@/constants/generateNode";
 
 export const DEFAULT_IMAGE_NODE_WIDTH = 340;
 export const DEFAULT_IMAGE_NODE_HEIGHT = 340;
@@ -15,6 +19,7 @@ export const DEFAULT_IMAGE_CROP_NODE_WIDTH = 420;
 export const DEFAULT_IMAGE_CROP_NODE_HEIGHT = 420;
 export const DEFAULT_GENERATE_NODE_WIDTH = 360;
 export const DEFAULT_GENERATE_NODE_HEIGHT = 204;
+export const MIN_FIXED_GENERATE_NODE_SIZE = 144;
 export const DEFAULT_INTERIOR_DESIGN_NODE_WIDTH = 560;
 export const DEFAULT_INTERIOR_DESIGN_NODE_HEIGHT = 620;
 export const DEFAULT_INTERIOR_REFURNISH_NODE_WIDTH = 420;
@@ -51,6 +56,58 @@ const MANUAL_NODE_SPAWN_SEARCH_COLUMNS = 6;
 const MANUAL_NODE_SPAWN_SEARCH_ROWS = 6;
 
 const activeGroupDragMemberIdsByGroupId = new Map<string, Set<string>>();
+
+function getFixedGenerateAspectRatio(value: unknown) {
+  const ratio = normalizeGenerateRatio(value);
+  if (ratio === DEFAULT_GENERATE_RATIO) return null;
+  const [width, height] = ratio.split(":").map(Number);
+  return width / height;
+}
+
+export function getEmptyGenerateNodeSize(ratio: unknown) {
+  const aspectRatio = getFixedGenerateAspectRatio(ratio);
+  if (aspectRatio === null) {
+    return {
+      width: DEFAULT_GENERATE_NODE_WIDTH,
+      height: DEFAULT_GENERATE_NODE_HEIGHT,
+    };
+  }
+
+  const height = Math.max(
+    DEFAULT_GENERATE_NODE_WIDTH / Math.max(1, aspectRatio),
+    MIN_FIXED_GENERATE_NODE_SIZE / Math.min(1, aspectRatio),
+  );
+  return {
+    width: Math.round(height * aspectRatio),
+    height: Math.round(height),
+  };
+}
+
+export function normalizeEmptyGenerateNodeSize(node: Node): Node {
+  if (
+    node.type !== "generateNode" ||
+    node.data.imageUrl ||
+    node.data.imageAsset
+  )
+    return node;
+
+  const aspectRatio = getFixedGenerateAspectRatio(node.data.ratio);
+  if (aspectRatio === null) return node;
+
+  const { width, height } = node;
+  if (
+    width &&
+    height &&
+    Math.abs(width - height * aspectRatio) <= 1 + aspectRatio
+  )
+    return node;
+
+  return {
+    ...node,
+    ...getEmptyGenerateNodeSize(node.data.ratio),
+    measured: undefined,
+  };
+}
 
 export function getNodeSize(node: Node) {
   const width =

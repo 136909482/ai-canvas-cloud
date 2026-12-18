@@ -30,6 +30,78 @@ const upload: ImportedImageResult = {
   height: 203,
 };
 
+test("changing an empty image card's ratio updates its frame and undo restores both", () => {
+  const store = useCanvasStore.getState();
+  const history = useHistoryStore.getState();
+  const source = createImage("source");
+  const getFrame = () => {
+    const { width, height, data } = useCanvasStore.getState().nodes[0];
+    return [data.ratio, width, height];
+  };
+  try {
+    useCanvasStore.setState({ nodes: [source], edges: [] });
+    history.clearHistory();
+    assert.deepEqual(getFrame(), ["Auto", 360, 204]);
+
+    for (const [ratio, width, height] of [
+      ["16:9", 360, 203],
+      ["21:9", 360, 154],
+      ["9:16", 203, 360],
+      ["1:3", 144, 432],
+      ["Auto", 360, 204],
+    ] as const) {
+      history.runTracked(() => store.updateNodeData(source.id, { ratio }));
+      assert.deepEqual(getFrame(), [ratio, width, height]);
+    }
+    history.undo();
+    assert.deepEqual(getFrame(), ["1:3", 144, 432]);
+    history.redo();
+    assert.deepEqual(getFrame(), ["Auto", 360, 204]);
+
+    store.updateNodeData(source.id, {
+      imageUrl: "generated.png",
+      width: 360,
+      height: 360,
+    });
+    store.updateNodeData(source.id, { ratio: "21:9" });
+    assert.deepEqual(getFrame(), ["21:9", 360, 360]);
+  } finally {
+    history.clearHistory();
+    useCanvasStore.setState({ nodes: store.nodes, edges: store.edges });
+  }
+});
+
+test("restoring an older empty card applies its saved ratio and retains already proportional sizes", () => {
+  const store = useCanvasStore.getState();
+  const source = createImage("source");
+  const legacy = { ...source, data: { ...source.data, ratio: "9:16" } };
+  const resized = { ...legacy, id: "resized", width: 270, height: 480 };
+  const storedImage = {
+    ...legacy,
+    id: "image",
+    data: { ...legacy.data, imageAsset: { assetId: "asset" } },
+  };
+  try {
+    store.replaceSnapshot({ nodes: [legacy, resized, storedImage], edges: [] });
+    assert.deepEqual(
+      useCanvasStore
+        .getState()
+        .nodes.map(({ width, height }) => [width, height]),
+      [
+        [203, 360],
+        [270, 480],
+        [360, 204],
+      ],
+    );
+  } finally {
+    useCanvasStore.setState({
+      nodes: store.nodes,
+      edges: store.edges,
+      copiedNode: store.copiedNode,
+    });
+  }
+});
+
 test("generated image frames fit square, landscape and portrait images at the current width", () => {
   assert.deepEqual(getGeneratedImageCardSize(1024, 1024, 360), {
     width: 360,

@@ -1,5 +1,6 @@
 import type { Edge, Node } from "@xyflow/react";
 import { syncConnectionDerivedNodeData } from "./canvasConnectionDerivedData";
+import { getEmptyGenerateNodeSize } from "./canvasLayoutGeometry";
 import {
   layoutGeneratedPreviewNodesInContext,
   layoutLLMOutputTextNodesInContext,
@@ -17,14 +18,20 @@ export function buildNodeDataUpdatedState(
   const nextNodes = nodes.map((node) => {
     if (node.id !== nodeId) return node;
     const { width, height, ...dataPatch } = patch;
+    const emptyCardSize =
+      node.type === "generateNode" &&
+      patch.ratio !== undefined &&
+      !node.data.imageUrl &&
+      !node.data.imageAsset
+        ? getEmptyGenerateNodeSize(patch.ratio)
+        : undefined;
     const updates: Partial<Node> = {
       data: { ...node.data, ...dataPatch },
+      ...emptyCardSize,
     };
-    if (width !== undefined) {
-      updates.width = width as number;
-    }
-    if (height !== undefined) {
-      updates.height = height as number;
+    if (!emptyCardSize) {
+      if (width !== undefined) updates.width = width as number;
+      if (height !== undefined) updates.height = height as number;
     }
 
     if (
@@ -42,7 +49,7 @@ export function buildNodeDataUpdatedState(
         node.type === "imageEditNode" ||
         node.type === "interiorRefurnishNode" ||
         node.type === "imageCropNode") &&
-      hasNodeSizePatch
+      (hasNodeSizePatch || emptyCardSize)
     ) {
       layoutSourceGenerateNodeId = node.id;
     }
