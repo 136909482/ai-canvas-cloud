@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { PageContainer, ProCard, ProTable } from "@ant-design/pro-components";
+import { adminBreadcrumb } from "./adminBreadcrumb";
 import { useCan } from "@refinedev/core";
 import type {
   AdminManagedWorkspaceSummary,
@@ -8,7 +10,8 @@ import type {
   CreditLedgerEntry,
 } from "@ai-canvas-cloud/contracts";
 import {
-  Avatar,
+  Descriptions,
+  Flex,
   Button,
   Checkbox,
   Input,
@@ -22,29 +25,20 @@ import {
   type TableProps,
 } from "antd";
 import {
-  Activity,
   Ban,
   BriefcaseBusiness,
-  CalendarDays,
-  Database,
-  Fingerprint,
-  HardDrive,
   KeyRound,
   LogOut,
   RefreshCw,
-  ShieldCheck,
   TriangleAlert,
   Unlock,
-  UserRound,
   UserX,
   WandSparkles,
-  Coins,
 } from "lucide-react";
 import { adminApi, AdminApiError } from "./api";
 import {
   AccessDenied,
   Feedback,
-  PageHeader,
   UserStatusTag,
   VerificationTag,
 } from "./components";
@@ -480,26 +474,24 @@ export function UserDetailView({
     return <AccessDenied message="当前角色无权读取用户运营摘要" />;
 
   return (
-    <section className="admin-page user-detail-page">
-      <PageHeader
-        title="用户详情"
-        description={
-          detail
-            ? `用户编号 ${detail.user.userNumber} · 账号运营档案`
-            : "账号身份、资源用量与工作区摘要"
-        }
-        onBack={onBack}
-        extra={
-          <Tooltip title="刷新用户详情">
-            <Button
-              icon={<RefreshCw size={17} />}
-              loading={loading}
-              onClick={() => void load()}
-              aria-label="刷新用户详情"
-            />
-          </Tooltip>
-        }
-      />
+    <PageContainer
+      title="用户详情"
+      onBack={onBack}
+      breadcrumb={{ items: adminBreadcrumb("users", "用户详情") }}
+      extra={
+        <Tooltip title="刷新用户详情">
+          <Button
+            icon={<RefreshCw size={17} />}
+            loading={loading}
+            onClick={() => {
+              void load();
+              void loadCredits();
+            }}
+            aria-label="刷新用户详情"
+          />
+        </Tooltip>
+      }
+    >
       <Feedback error={error} success={notice} />
 
       {!detail ? (
@@ -507,144 +499,107 @@ export function UserDetailView({
           <Skeleton active paragraph={{ rows: 8 }} />
         </div>
       ) : (
-        <>
-          <section className="user-profile-panel">
-            <div className="user-profile-panel__main">
-              <Avatar size={56} icon={<UserRound size={25} />} />
-              <div className="user-profile-panel__identity">
-                <span>NO. {detail.user.userNumber}</span>
-                <h2>{detail.user.username}</h2>
-                <p>{detail.user.email}</p>
-              </div>
-              <Space wrap size={6} className="user-profile-panel__tags">
+        <Flex vertical gap={16}>
+          <ProCard
+            title="账号信息"
+            extra={
+              <Space wrap>
                 <UserStatusTag status={detail.user.status} />
                 <VerificationTag verified={detail.user.emailVerified} />
               </Space>
-            </div>
-            <dl className="user-profile-panel__facts">
-              <div>
-                <dt>
-                  <CalendarDays size={15} />
-                  注册时间
-                </dt>
-                <dd>
-                  <time>{formatDateTime(detail.user.createdAt)}</time>
-                </dd>
-              </div>
-              <div>
-                <dt>
-                  <Activity size={15} />
-                  最近活动
-                </dt>
-                <dd>
-                  <time>{formatDateTime(detail.user.lastActiveAt)}</time>
-                </dd>
-              </div>
-              <div className="user-profile-panel__fact-id">
-                <dt>
-                  <Fingerprint size={15} />
-                  用户 ID
-                </dt>
-                <dd>
-                  <code>{detail.user.id}</code>
-                </dd>
-              </div>
-            </dl>
-          </section>
-
-          <section className="user-detail-metrics" aria-label="用户运营指标">
-            <article className="user-detail-metric user-detail-metric--blue">
-              <span className="user-detail-metric__icon">
-                <Database size={18} />
-              </span>
-              <div>
-                <span>工作区</span>
-                <strong>{detail.user.workspaceCount}</strong>
-                <small>当前关联的有效工作区</small>
-              </div>
-            </article>
-            <article className="user-detail-metric user-detail-metric--teal">
-              <span className="user-detail-metric__icon">
-                <HardDrive size={18} />
-              </span>
-              <div>
-                <span>已用存储</span>
-                <strong>{formatBytes(detail.user.storageUsedBytes)}</strong>
-                <small>跨工作区资源聚合</small>
-              </div>
-            </article>
-            <article className="user-detail-metric user-detail-metric--green">
-              <span className="user-detail-metric__icon">
-                <ShieldCheck size={18} />
-              </span>
-              <div>
-                <span>有效会话</span>
-                <strong>{detail.user.activeSessionCount}</strong>
-                <small>当前仍可访问账号</small>
-              </div>
-            </article>
-          </section>
+            }
+          >
+            <Descriptions
+              column={{ xs: 1, sm: 2, md: 2, lg: 3 }}
+              styles={{ content: { overflowWrap: "anywhere" } }}
+            >
+              <Descriptions.Item label="用户名">
+                {detail.user.username}
+              </Descriptions.Item>
+              <Descriptions.Item label="邮箱">
+                {detail.user.email}
+              </Descriptions.Item>
+              <Descriptions.Item label="用户编号">
+                {detail.user.userNumber}
+              </Descriptions.Item>
+              <Descriptions.Item label="用户 ID">
+                {detail.user.id}
+              </Descriptions.Item>
+              <Descriptions.Item label="注册时间">
+                {formatDateTime(detail.user.createdAt)}
+              </Descriptions.Item>
+              <Descriptions.Item label="最近活动">
+                {formatDateTime(detail.user.lastActiveAt)}
+              </Descriptions.Item>
+              <Descriptions.Item label="工作区">
+                {detail.user.workspaceCount}
+              </Descriptions.Item>
+              <Descriptions.Item label="已用存储">
+                {formatBytes(detail.user.storageUsedBytes)}
+              </Descriptions.Item>
+              <Descriptions.Item label="有效会话">
+                {detail.user.activeSessionCount}
+              </Descriptions.Item>
+            </Descriptions>
+          </ProCard>
 
           {creditReadAccess?.can && creditBalance ? (
-            <section className="table-section user-workspaces">
-              <header className="user-workspaces__header">
-                <div className="user-workspaces__title">
-                  <span className="user-workspaces__icon">
-                    <Coins size={17} />
-                  </span>
-                  <div>
-                    <h2>积分账户</h2>
-                    <p>
-                      可用 {creditBalance.available} · 预留{" "}
-                      {creditBalance.reserved}
-                    </p>
-                  </div>
-                </div>
-                {creditWriteAccess?.can ? (
-                  <Button
-                    type="primary"
-                    onClick={() => setCreditAdjustOpen(true)}
-                  >
-                    调整积分
-                  </Button>
-                ) : null}
-              </header>
-              <Table<CreditLedgerEntry>
-                rowKey="id"
-                pagination={{ pageSize: 10, hideOnSinglePage: true }}
-                dataSource={creditEntries}
-                columns={[
-                  {
-                    title: "时间",
-                    dataIndex: "createdAt",
-                    render: formatDateTime,
-                  },
-                  { title: "类型", dataIndex: "type" },
-                  {
-                    title: "可用变化",
-                    dataIndex: "availableDelta",
-                    render: (value: number) =>
-                      value > 0 ? `+${value}` : value,
-                  },
-                  {
-                    title: "预留变化",
-                    dataIndex: "reservedDelta",
-                    render: (value: number) =>
-                      value > 0 ? `+${value}` : value,
-                  },
-                  {
-                    title: "余额",
-                    render: (_, item) =>
-                      `${item.availableBalance} / 预留 ${item.reservedBalance}`,
-                  },
-                  {
-                    title: "说明",
-                    dataIndex: "note",
-                    render: (value: string | null) => value ?? "-",
-                  },
-                ]}
-              />
-            </section>
+            <ProTable<CreditLedgerEntry>
+              rowKey="id"
+              headerTitle="积分账户"
+              search={false}
+              toolbar={{
+                subTitle: `可用 ${creditBalance.available} · 预留 ${creditBalance.reserved}`,
+              }}
+              options={{ reload: () => void loadCredits() }}
+              toolBarRender={() =>
+                creditWriteAccess?.can
+                  ? [
+                      <Button
+                        key="adjust"
+                        type="primary"
+                        onClick={() => setCreditAdjustOpen(true)}
+                      >
+                        调整积分
+                      </Button>,
+                    ]
+                  : []
+              }
+              pagination={{ pageSize: 10, hideOnSinglePage: true }}
+              scroll={{ x: 820 }}
+              dataSource={creditEntries}
+              columns={[
+                {
+                  title: "时间",
+                  dataIndex: "createdAt",
+                  render: (_, entry) => formatDateTime(entry.createdAt),
+                },
+                { title: "类型", dataIndex: "type" },
+                {
+                  title: "可用变化",
+                  dataIndex: "availableDelta",
+                  renderText: (value: number) =>
+                    value > 0 ? `+${value}` : value,
+                },
+                {
+                  title: "预留变化",
+                  dataIndex: "reservedDelta",
+                  renderText: (value: number) =>
+                    value > 0 ? `+${value}` : value,
+                },
+                {
+                  title: "余额",
+                  key: "balance",
+                  render: (_, item) =>
+                    `${item.availableBalance} / 预留 ${item.reservedBalance}`,
+                },
+                {
+                  title: "说明",
+                  dataIndex: "note",
+                  render: (_, entry) => entry.note ?? "-",
+                },
+              ]}
+            />
           ) : null}
 
           {credentialAccess?.can && detail.user.status !== "deleted" ? (
@@ -668,21 +623,11 @@ export function UserDetailView({
             </section>
           ) : null}
 
-          <section className="table-section user-workspaces">
-            <header className="user-workspaces__header">
-              <div className="user-workspaces__title">
-                <span className="user-workspaces__icon">
-                  <BriefcaseBusiness size={17} />
-                </span>
-                <div>
-                  <h2>工作区与存储</h2>
-                  <p>仅展示成员关系、套餐和存储聚合</p>
-                </div>
-              </div>
-              <span className="user-workspaces__count">
-                {detail.workspaces.length} 个工作区
-              </span>
-            </header>
+          <ProCard
+            title="工作区与存储"
+            tooltip="仅展示成员关系、套餐和存储聚合"
+            extra={`${detail.workspaces.length} 个工作区`}
+          >
             <Table<AdminManagedWorkspaceSummary>
               className="workspace-table"
               rowKey="id"
@@ -693,7 +638,7 @@ export function UserDetailView({
               scroll={{ x: 760 }}
               locale={{ emptyText: "没有可展示的非删除工作区" }}
             />
-          </section>
+          </ProCard>
 
           {writeAccess?.can && detail.user.status !== "deleted" ? (
             <section className="user-control-panel">
@@ -743,7 +688,7 @@ export function UserDetailView({
               </Space>
             </section>
           ) : null}
-        </>
+        </Flex>
       )}
 
       <Modal
@@ -1032,6 +977,6 @@ export function UserDetailView({
           </>
         ) : null}
       </Modal>
-    </section>
+    </PageContainer>
   );
 }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useCan } from "@refinedev/core";
 import type {
   AdminAnnouncement,
@@ -6,25 +6,32 @@ import type {
   SaveAnnouncementDraftRequest,
 } from "@ai-canvas-cloud/contracts";
 import {
+  DrawerForm,
+  PageContainer,
+  ProTable,
+  type ProColumns,
+} from "@ant-design/pro-components";
+import { PlusOutlined } from "@ant-design/icons";
+import {
   Button,
-  Empty,
+  Flex,
   Form,
+  Grid,
   Input,
+  Modal,
   Popconfirm,
   Select,
   Space,
   Tag,
+  Typography,
 } from "antd";
-import {
-  Archive,
-  BellRing,
-  FilePenLine,
-  Plus,
-  Radio,
-  Save,
-} from "lucide-react";
 import { adminApi, AdminApiError } from "./api";
-import { AccessDenied, Feedback, PageHeader, ViewSkeleton } from "./components";
+import { AccessDenied, Feedback, ViewSkeleton } from "./components";
+import { adminBreadcrumb } from "./adminBreadcrumb";
+import {
+  filterAnnouncements,
+  type AnnouncementFilters,
+} from "./announcementModel";
 import { formatDateTime } from "./uiModel";
 
 const CATEGORY_LABELS: Record<AnnouncementCategory, string> = {
@@ -32,29 +39,34 @@ const CATEGORY_LABELS: Record<AnnouncementCategory, string> = {
   product_update: "产品更新",
   maintenance: "维护提醒",
 };
-
 const STATUS_LABELS: Record<AdminAnnouncement["status"], string> = {
   draft: "草稿",
   published: "已发布",
   archived: "已下线",
 };
-
-function errorMessage(error: unknown) {
-  return error instanceof AdminApiError ? error.message : "站内通知请求未完成";
-}
-
 const EMPTY_DRAFT: SaveAnnouncementDraftRequest = {
   category: "notice",
   title: "",
   content: "",
 };
 
-function sortAnnouncements(items: AdminAnnouncement[]) {
-  return [...items].sort(
-    (left, right) =>
-      new Date(right.publishedAt ?? right.createdAt).getTime() -
-      new Date(left.publishedAt ?? left.createdAt).getTime(),
+function statusTag(status: AdminAnnouncement["status"]) {
+  return (
+    <Tag
+      color={
+        status === "published"
+          ? "success"
+          : status === "draft"
+            ? "warning"
+            : "default"
+      }
+    >
+      {STATUS_LABELS[status]}
+    </Tag>
   );
+}
+function errorMessage(error: unknown) {
+  return error instanceof AdminApiError ? error.message : "站内通知请求未完成";
 }
 
 export function AnnouncementsView() {
@@ -62,284 +74,377 @@ export function AnnouncementsView() {
     resource: "announcements",
     action: "announcement.write",
   });
+  const { sm, md, lg } = Grid.useBreakpoint();
   const [items, setItems] = useState<AdminAnnouncement[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [draft, setDraft] = useState<SaveAnnouncementDraftRequest>(EMPTY_DRAFT);
+  const [filters, setFilters] = useState<AnnouncementFilters>({});
+  const [editor, setEditor] = useState<{
+    id?: string;
+    draft: SaveAnnouncementDraftRequest;
+  } | null>(null);
+  const [preview, setPreview] = useState<SaveAnnouncementDraftRequest | null>(
+    null,
+  );
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  const requestId = useRef(0);
+  const filtered = useMemo(
+    () => filterAnnouncements(items, filters),
+    [items, filters],
+  );
 
-  const selected = items.find((item) => item.id === selectedId) ?? null;
-  const orderedItems = useMemo(() => sortAnnouncements(items), [items]);
-
-  useEffect(() => {
-    if (accessLoading || !access?.can) {
-      setLoading(accessLoading);
-      return;
-    }
-    let active = true;
-    adminApi
-      .announcements()
-      .then((response) => {
-        if (active) setItems(response.items);
-      })
-      .catch((cause) => {
-        if (active) setError(errorMessage(cause));
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [access?.can, accessLoading]);
-
-  function upsert(item: AdminAnnouncement) {
-    setItems((current) => [
-      item,
-      ...current.filter((entry) => entry.id !== item.id),
-    ]);
-  }
-
-  function beginNew() {
-    setSelectedId(null);
-    setDraft(EMPTY_DRAFT);
+  const load = useCallback(async () => {
+    if (!access?.can) return;
+    const id = ++requestId.current;
+    setLoading(true);
     setError(null);
-    setSuccess(null);
-  }
+    try {
+      const response = await adminApi.announcements();
+      if (id === requestId.current) setItems(response.items);
+    } catch (cause) {
+      if (id === requestId.current) setError(errorMessage(cause));
+    } finally {
+      if (id === requestId.current) setLoading(false);
+    }
+  }, [access?.can]);
+  useEffect(() => {
+    void load();
+  }, [load]);
 
-  function select(item: AdminAnnouncement) {
-    setSelectedId(item.id);
-    setDraft({
-      category: item.category,
-      title: item.title,
-      content: item.content,
+  function edit(item?: AdminAnnouncement) {
+    if (item && item.status !== "draft") return;
+    setEditor({
+      id: item?.id,
+      draft: item
+        ? { title: item.title, content: item.content, category: item.category }
+        : EMPTY_DRAFT,
     });
     setError(null);
     setSuccess(null);
   }
 
-  async function saveDraft() {
+  async function update(
+    save: () => Promise<{ announcement: AdminAnnouncement }>,
+    message: string,
+  ) {
+    if (saving) return false;
     setSaving(true);
     setError(null);
     setSuccess(null);
     try {
-      const response = selectedId
-        ? await adminApi.updateAnnouncementDraft(selectedId, draft)
-        : await adminApi.createAnnouncementDraft(draft);
-      upsert(response.announcement);
-      setSelectedId(response.announcement.id);
-      setSuccess("草稿已保存，用户暂时不可见");
+      const { announcement } = await save();
+      requestId.current++;
+      setLoading(false);
+      setItems((current) => [
+        announcement,
+        ...current.filter((entry) => entry.id !== announcement.id),
+      ]);
+      setSuccess(message);
+      return true;
     } catch (cause) {
       setError(errorMessage(cause));
+      return false;
     } finally {
       setSaving(false);
     }
   }
 
-  async function publish() {
-    if (!selectedId) return;
-    setSaving(true);
-    setError(null);
-    try {
-      const response = await adminApi.publishAnnouncement(selectedId);
-      upsert(response.announcement);
-      setSuccess("通知已发布到全部登录用户的时间线");
-    } catch (cause) {
-      setError(errorMessage(cause));
-    } finally {
-      setSaving(false);
+  async function saveDraft() {
+    if (!editor) return false;
+    const { id, draft } = editor;
+    if (!draft.title.trim() || !draft.content.trim()) {
+      setError("请填写通知标题和正文");
+      return false;
     }
+    return update(
+      () =>
+        id
+          ? adminApi.updateAnnouncementDraft(id, draft)
+          : adminApi.createAnnouncementDraft(draft),
+      "草稿已保存，可在通知列表中预览和发布",
+    );
   }
 
-  async function archive() {
-    if (!selectedId) return;
-    setSaving(true);
-    setError(null);
-    try {
-      const response = await adminApi.archiveAnnouncement(selectedId);
-      upsert(response.announcement);
-      setSuccess("通知已从用户时间线下线");
-    } catch (cause) {
-      setError(errorMessage(cause));
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  if (loading || accessLoading) return <ViewSkeleton />;
+  if (accessLoading) return <ViewSkeleton />;
   if (!access?.can) return <AccessDenied message="当前角色不能管理站内通知" />;
-
-  const editable = !selected || selected.status === "draft";
-
-  return (
-    <div className="admin-page announcements-page">
-      <PageHeader
-        title="站内通知"
-        description="编辑平台公告，并按发布时间沉淀为用户可回看的时间线"
-        extra={
-          <Button icon={<Plus size={16} />} onClick={beginNew}>
-            新建通知
+  const columns: ProColumns<AdminAnnouncement>[] = [
+    {
+      title: "关键词",
+      dataIndex: "keyword",
+      hideInTable: true,
+      fieldProps: { placeholder: "标题或正文", allowClear: true },
+    },
+    {
+      title: "通知标题",
+      key: "title",
+      search: false,
+      render: (_, item) => (
+        <Flex vertical gap={4} className="admin-record">
+          <Typography.Link
+            onClick={() => setPreview(item)}
+            ellipsis
+            title={item.title}
+          >
+            {item.title}
+          </Typography.Link>
+          <Typography.Text type="secondary" ellipsis>
+            {item.content}
+          </Typography.Text>
+          {!md && (
+            <Space size={4}>
+              {!sm && statusTag(item.status)}
+              {CATEGORY_LABELS[item.category]}
+            </Space>
+          )}
+          {!lg && (
+            <Typography.Text type="secondary">
+              {formatDateTime(item.publishedAt ?? item.updatedAt)}
+            </Typography.Text>
+          )}
+        </Flex>
+      ),
+    },
+    {
+      title: "通知类型",
+      dataIndex: "category",
+      valueType: "select",
+      valueEnum: CATEGORY_LABELS,
+      fieldProps: { placeholder: "全部类型" },
+      responsive: ["md"],
+      width: 116,
+    },
+    {
+      title: "状态",
+      dataIndex: "status",
+      valueType: "select",
+      valueEnum: STATUS_LABELS,
+      fieldProps: { placeholder: "全部状态" },
+      responsive: ["sm"],
+      width: 98,
+      render: (_, item) => statusTag(item.status),
+    },
+    {
+      title: "发布时间",
+      key: "publishedAt",
+      search: false,
+      responsive: ["lg"],
+      width: 184,
+      render: (_, item) =>
+        item.publishedAt ? (
+          formatDateTime(item.publishedAt)
+        ) : (
+          <Typography.Text type="secondary">未发布</Typography.Text>
+        ),
+    },
+    {
+      title: "操作",
+      key: "actions",
+      search: false,
+      width: sm ? 160 : 89,
+      render: (_, item) => (
+        <Space wrap size={sm ? 12 : 6}>
+          <Button
+            type="link"
+            className="admin-table-action"
+            onClick={() => setPreview(item)}
+          >
+            预览
           </Button>
-        }
-      />
-      <Feedback error={error} success={success} />
-
-      <div className="announcement-workbench">
-        <section className="announcement-editor" aria-label="通知编辑器">
-          <div className="announcement-section-heading">
-            <span className="announcement-section-icon">
-              <FilePenLine size={17} />
-            </span>
-            <div>
-              <strong>
-                {selected ? STATUS_LABELS[selected.status] : "新通知"}
-              </strong>
-              <span>
-                {editable ? "保存为草稿后再确认发布" : "已发布内容不可修改"}
-              </span>
-            </div>
-          </div>
-          <Form layout="vertical" requiredMark={false}>
-            <Form.Item label="通知类型">
-              <Select
-                value={draft.category}
-                disabled={!editable}
-                onChange={(category) =>
-                  setDraft((current) => ({ ...current, category }))
+          {item.status === "draft" && (
+            <>
+              <Button
+                type="link"
+                className="admin-table-action"
+                disabled={saving || loading}
+                onClick={() => edit(item)}
+              >
+                编辑
+              </Button>
+              <Popconfirm
+                title="确认发布通知？"
+                description="发布后全部登录用户可见，正文将无法修改。"
+                okText="立即发布"
+                cancelText="取消"
+                onConfirm={() =>
+                  update(
+                    () => adminApi.publishAnnouncement(item.id),
+                    "通知已发布到全部登录用户的时间线",
+                  )
                 }
+              >
+                <Button
+                  type="link"
+                  className="admin-table-action"
+                  disabled={saving || loading}
+                >
+                  发布
+                </Button>
+              </Popconfirm>
+            </>
+          )}
+          {item.status === "published" && (
+            <Popconfirm
+              title="确认下线这条通知？"
+              description="下线后用户时间线将不再显示。"
+              okText="确认下线"
+              cancelText="取消"
+              onConfirm={() =>
+                update(
+                  () => adminApi.archiveAnnouncement(item.id),
+                  "通知已从用户时间线下线",
+                )
+              }
+            >
+              <Button
+                danger
+                type="link"
+                className="admin-table-action"
+                disabled={saving || loading}
+              >
+                下线
+              </Button>
+            </Popconfirm>
+          )}
+        </Space>
+      ),
+    },
+  ];
+  return (
+    <PageContainer
+      title="站内通知"
+      breadcrumb={{ items: adminBreadcrumb("announcements") }}
+    >
+      {!editor && <Feedback error={error} success={success} />}
+      <ProTable<AdminAnnouncement, AnnouncementFilters>
+        rowKey="id"
+        columns={columns}
+        headerTitle="通知列表"
+        dataSource={filtered}
+        loading={loading}
+        search={{
+          labelWidth: "auto",
+          span: lg ? 6 : sm ? 12 : 24,
+          searchGutter: sm ? [20, 16] : [16, 12],
+        }}
+        onSubmit={setFilters}
+        onReset={() => setFilters({})}
+        options={{
+          reload: () => void load(),
+          fullScreen: !!sm,
+          density: !!sm,
+          setting: !!sm,
+        }}
+        toolBarRender={() => [
+          <Button
+            key="add"
+            type="primary"
+            icon={<PlusOutlined />}
+            disabled={saving || loading}
+            onClick={() => edit()}
+          >
+            新建通知
+          </Button>,
+        ]}
+        pagination={{ defaultPageSize: 10, showSizeChanger: !!sm, simple: !sm }}
+        size={md ? "middle" : "small"}
+        tableLayout="fixed"
+        locale={{
+          emptyText: items.length ? "没有符合条件的通知" : "暂无站内通知",
+        }}
+      />
+      <DrawerForm
+        autoFocusFirstInput={false}
+        title={editor?.id ? "编辑草稿" : "新建通知"}
+        width={sm ? 560 : "100%"}
+        open={!!editor}
+        drawerProps={{ maskClosable: false, destroyOnHidden: true }}
+        onOpenChange={(open) => {
+          if (!open && !saving) {
+            setEditor(null);
+            setError(null);
+          }
+        }}
+        onFinish={saveDraft}
+        submitter={{ searchConfig: { submitText: "保存草稿" } }}
+      >
+        {editor && (
+          <>
+            <Feedback error={error} />
+            <Form.Item label="通知类型" required>
+              <Select
+                aria-label="通知类型"
+                disabled={saving}
+                value={editor.draft.category}
                 options={Object.entries(CATEGORY_LABELS).map(
                   ([value, label]) => ({ value, label }),
                 )}
+                onChange={(category) =>
+                  setEditor({ ...editor, draft: { ...editor.draft, category } })
+                }
               />
             </Form.Item>
-            <Form.Item label="标题">
+            <Form.Item label="标题" required>
               <Input
-                value={draft.title}
-                disabled={!editable}
+                aria-label="标题"
+                autoFocus
+                disabled={saving}
+                value={editor.draft.title}
                 maxLength={120}
                 showCount
                 placeholder="例如：图像模型列表更新"
                 onChange={(event) =>
-                  setDraft((current) => ({
-                    ...current,
-                    title: event.target.value,
-                  }))
+                  setEditor({
+                    ...editor,
+                    draft: { ...editor.draft, title: event.target.value },
+                  })
                 }
               />
             </Form.Item>
-            <Form.Item label="正文">
+            <Form.Item label="正文" required>
               <Input.TextArea
-                value={draft.content}
-                disabled={!editable}
+                aria-label="正文"
+                disabled={saving}
+                value={editor.draft.content}
                 maxLength={4000}
                 showCount
                 autoSize={{ minRows: 8, maxRows: 16 }}
-                placeholder="说明变更内容、影响范围和用户需要关注的事项"
+                placeholder="说明变更内容、影响范围和需要关注的事项"
                 onChange={(event) =>
-                  setDraft((current) => ({
-                    ...current,
-                    content: event.target.value,
-                  }))
+                  setEditor({
+                    ...editor,
+                    draft: { ...editor.draft, content: event.target.value },
+                  })
                 }
               />
             </Form.Item>
-          </Form>
-          <div className="announcement-editor-actions">
-            {editable ? (
-              <Button
-                type="primary"
-                icon={<Save size={16} />}
-                loading={saving}
-                onClick={() => void saveDraft()}
-              >
-                保存草稿
-              </Button>
-            ) : null}
-            {selected?.status === "draft" ? (
-              <Popconfirm
-                title="发布后将立即对全部登录用户可见，确认发布？"
-                onConfirm={() => void publish()}
-              >
-                <Button icon={<Radio size={16} />} loading={saving}>
-                  立即发布
-                </Button>
-              </Popconfirm>
-            ) : null}
-            {selected?.status === "published" ? (
-              <Popconfirm
-                title="下线后用户时间线将不再显示，确认下线？"
-                onConfirm={() => void archive()}
-              >
-                <Button danger icon={<Archive size={16} />} loading={saving}>
-                  下线通知
-                </Button>
-              </Popconfirm>
-            ) : null}
-          </div>
-        </section>
-
-        <section className="announcement-history" aria-label="通知历史">
-          <div className="announcement-section-heading">
-            <span className="announcement-section-icon">
-              <BellRing size={17} />
-            </span>
-            <div>
-              <strong>发布记录</strong>
-              <span>{items.length} 条通知与草稿</span>
-            </div>
-          </div>
-          {orderedItems.length ? (
-            <div className="admin-announcement-timeline">
-              {orderedItems.map((item) => (
-                <button
-                  type="button"
-                  key={item.id}
-                  className={`admin-announcement-entry${selectedId === item.id ? " is-selected" : ""}`}
-                  onClick={() => select(item)}
-                >
-                  <span
-                    className={`admin-announcement-dot is-${item.category}`}
-                  />
-                  <span className="admin-announcement-entry__content">
-                    <span className="admin-announcement-entry__topline">
-                      <strong>{item.title}</strong>
-                      <Space size={4}>
-                        <Tag>{CATEGORY_LABELS[item.category]}</Tag>
-                        <Tag
-                          color={
-                            item.status === "published"
-                              ? "success"
-                              : item.status === "draft"
-                                ? "warning"
-                                : "default"
-                          }
-                        >
-                          {STATUS_LABELS[item.status]}
-                        </Tag>
-                      </Space>
-                    </span>
-                    <span className="admin-announcement-entry__body">
-                      {item.content}
-                    </span>
-                    <span className="admin-announcement-entry__time">
-                      {item.publishedAt
-                        ? `发布于 ${formatDateTime(item.publishedAt)}`
-                        : `更新于 ${formatDateTime(item.updatedAt)}`}
-                    </span>
-                  </span>
-                </button>
-              ))}
-            </div>
-          ) : (
-            <Empty
-              image={Empty.PRESENTED_IMAGE_SIMPLE}
-              description="还没有站内通知"
-            />
-          )}
-        </section>
-      </div>
-    </div>
+            <Flex align="center" wrap gap={12}>
+              <Button onClick={() => setPreview(editor.draft)}>预览通知</Button>
+              <Typography.Text type="secondary">
+                保存草稿后，在列表中确认发布。
+              </Typography.Text>
+            </Flex>
+          </>
+        )}
+      </DrawerForm>
+      <Modal
+        title="通知预览"
+        open={!!preview}
+        footer={null}
+        onCancel={() => setPreview(null)}
+      >
+        {preview && (
+          <article className="admin-record">
+            <Tag color="blue">{CATEGORY_LABELS[preview.category]}</Tag>
+            <Typography.Title level={4}>
+              {preview.title || "未填写标题"}
+            </Typography.Title>
+            <Typography.Paragraph style={{ whiteSpace: "pre-wrap" }}>
+              {preview.content || "未填写正文"}
+            </Typography.Paragraph>
+          </article>
+        )}
+      </Modal>
+    </PageContainer>
   );
 }

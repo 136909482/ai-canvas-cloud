@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import type { AdminLoginResponse } from "@ai-canvas-cloud/contracts";
 import { Alert, Button, Form, Input, Tooltip } from "antd";
-import { LockKeyhole, RefreshCw } from "lucide-react";
+import { LockOutlined, UserOutlined, ReloadOutlined } from "@ant-design/icons";
+import { LoginForm } from "@ant-design/pro-components";
 import { adminApi, AdminApiError } from "./api";
-import { Brand } from "./components";
 
 type LoginFields = {
   username: string;
@@ -51,6 +51,7 @@ export function LoginScreen({
   }, [refreshCaptcha]);
 
   async function submit(values: LoginFields) {
+    if (busy || captchaLoading || !captchaReady) return;
     setBusy(true);
     setError(null);
     try {
@@ -78,24 +79,47 @@ export function LoginScreen({
   return (
     <main className="login-page">
       <section className="login-panel" aria-labelledby="admin-login-title">
-        <Brand />
-        <div className="login-heading">
-          <span className="login-heading__icon">
-            <LockKeyhole size={20} />
-          </span>
-          <div>
-            <h1 id="admin-login-title">管理员登录</h1>
-            <p>使用独立管理员凭据进入控制台</p>
-          </div>
-        </div>
-        {error ? (
-          <Alert type="error" showIcon message={error} role="alert" />
-        ) : null}
-        <Form
+        <LoginForm<LoginFields>
+          logo={<img src="/brand/ai-canvas-mark.png" alt="" />}
+          title="AI Canvas"
+          subTitle={<h1 id="admin-login-title">管理员登录</h1>}
+          containerStyle={{ padding: 0, height: "auto", overflow: "visible" }}
+          contentStyle={{ width: "100%", minWidth: 0 }}
           form={form}
           layout="vertical"
+          size="large"
           requiredMark={false}
-          onFinish={(values) => void submit(values)}
+          onFinish={submit}
+          submitter={{
+            searchConfig: { submitText: "登录" },
+            submitButtonProps: {
+              loading: busy,
+              disabled: captchaLoading || !captchaReady,
+            },
+          }}
+          message={
+            error && (
+              <Alert
+                type="error"
+                className="page-feedback"
+                showIcon
+                message={error}
+                role="alert"
+                action={
+                  !captchaReady && !captchaLoading ? (
+                    <Button
+                      onClick={() => {
+                        setError(null);
+                        void refreshCaptcha();
+                      }}
+                    >
+                      重试
+                    </Button>
+                  ) : undefined
+                }
+              />
+            )
+          }
         >
           <Form.Item
             label="管理员账号"
@@ -105,14 +129,23 @@ export function LoginScreen({
               { min: 3, max: 30, message: "账号长度应为 3-30 位" },
             ]}
           >
-            <Input autoComplete="username" autoFocus />
+            <Input
+              prefix={<UserOutlined />}
+              placeholder="请输入管理员账号"
+              autoComplete="username"
+              autoFocus
+            />
           </Form.Item>
           <Form.Item
             label="密码"
             name="password"
             rules={[{ required: true, message: "请输入密码" }]}
           >
-            <Input.Password autoComplete="current-password" />
+            <Input.Password
+              prefix={<LockOutlined />}
+              placeholder="请输入密码"
+              autoComplete="current-password"
+            />
           </Form.Item>
           {captcha?.enabled && captcha.challenge ? (
             <Form.Item
@@ -139,7 +172,7 @@ export function LoginScreen({
                     <Tooltip title="刷新验证码">
                       <Button
                         type="text"
-                        icon={<RefreshCw size={16} />}
+                        icon={<ReloadOutlined />}
                         loading={captchaLoading}
                         onClick={() => void refreshCaptcha()}
                         aria-label="刷新验证码"
@@ -150,17 +183,7 @@ export function LoginScreen({
               />
             </Form.Item>
           ) : null}
-          <Button
-            type="primary"
-            htmlType="submit"
-            block
-            loading={busy}
-            disabled={captchaLoading || !captchaReady}
-          >
-            登录
-          </Button>
-        </Form>
-        <p className="login-footnote">Admin 独立身份域</p>
+        </LoginForm>
       </section>
     </main>
   );

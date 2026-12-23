@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
-import type { ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { PageContainer, ProCard } from "@ant-design/pro-components";
+import { useSearchParams } from "react-router";
+import { adminBreadcrumb } from "./adminBreadcrumb";
 import { useCan } from "@refinedev/core";
 import type {
   AdminCommunityPostSummary,
@@ -11,6 +13,7 @@ import {
   Alert,
   Button,
   Empty,
+  Grid,
   Input,
   Modal,
   Popconfirm,
@@ -21,19 +24,9 @@ import {
   Tooltip,
   type TableColumnsType,
 } from "antd";
-import {
-  Check,
-  Eye,
-  EyeOff,
-  Flag,
-  Gavel,
-  RotateCcw,
-  ShieldAlert,
-  ShieldCheck,
-  X,
-} from "lucide-react";
+import { Check, Eye, EyeOff, Gavel, RotateCcw, X } from "lucide-react";
 import { adminApi, AdminApiError } from "./api";
-import { AccessDenied, Feedback, PageHeader, ViewSkeleton } from "./components";
+import { AccessDenied, Feedback, ViewSkeleton } from "./components";
 import { formatDateTime } from "./uiModel";
 
 const STATUS_LABELS: Record<CommunityPostStatus, string> = {
@@ -64,8 +57,8 @@ const REPORT_REASON_COLORS: Record<CommunityReportReason, string> = {
   spam: "gold",
   other: "default",
 };
+type CommunityReport = AdminCommunityReportsResponse["items"][number];
 const ARCHIVE_STATUSES = ["rejected", "withdrawn", "removed"] as const;
-type ArchiveStatus = (typeof ARCHIVE_STATUSES)[number];
 function errorMessage(error: unknown) {
   return error instanceof AdminApiError ? error.message : "社区审核请求未完成";
 }
@@ -73,56 +66,23 @@ function shortId(id: string) {
   return id.length > 12 ? `${id.slice(0, 8)}…${id.slice(-4)}` : id;
 }
 
-function PostSection<T>({
-  title,
-  description,
-  posts,
-  columns,
-  toolbar,
-}: {
-  title: string;
-  description: string;
-  posts: T[];
-  columns: TableColumnsType<T>;
-  toolbar?: ReactNode;
-}) {
-  return (
-    <section className="table-section">
-      <div className="table-section__heading">
-        <div>
-          <h2>{title}</h2>
-          <p>{description}</p>
-        </div>
-        <span>{posts.length} 条</span>
-      </div>
-      {toolbar ? (
-        <Space wrap className="table-toolbar community-toolbar">
-          {toolbar}
-        </Space>
-      ) : null}
-      <Table
-        rowKey="id"
-        dataSource={posts}
-        pagination={false}
-        locale={{ emptyText: <Empty description="暂无内容" /> }}
-        columns={columns}
-      />
-    </section>
-  );
-}
-
 export function CommunityModerationView() {
   const { data: access, isLoading: accessLoading } = useCan({
     resource: "community",
     action: "community.moderate",
   });
+  const [params, setParams] = useSearchParams();
+  const { md, sm } = Grid.useBreakpoint();
   const [pendingPosts, setPendingPosts] = useState<AdminCommunityPostSummary[]>(
     [],
   );
   const [publishedPosts, setPublishedPosts] = useState<
     AdminCommunityPostSummary[]
   >([]);
-  const [archiveStatus, setArchiveStatus] = useState<ArchiveStatus>("rejected");
+  const archiveStatus =
+    ARCHIVE_STATUSES.find((status) => status === params.get("status")) ??
+    "rejected";
+  const requestId = useRef(0);
   const [archivePosts, setArchivePosts] = useState<AdminCommunityPostSummary[]>(
     [],
   );
@@ -143,6 +103,7 @@ export function CommunityModerationView() {
   const [success, setSuccess] = useState<string | null>(null);
 
   const load = useCallback(async () => {
+    const id = ++requestId.current;
     setLoading(true);
     try {
       const [pending, published, archived, reportResponse] = await Promise.all([
@@ -151,6 +112,7 @@ export function CommunityModerationView() {
         adminApi.communityPosts(archiveStatus),
         adminApi.communityReports(),
       ]);
+      if (id !== requestId.current) return;
       setPendingPosts(pending.items);
       setPublishedPosts(published.items);
       setArchivePosts(archived.items);
@@ -164,9 +126,9 @@ export function CommunityModerationView() {
       );
       setError(null);
     } catch (cause) {
-      setError(errorMessage(cause));
+      if (id === requestId.current) setError(errorMessage(cause));
     } finally {
-      setLoading(false);
+      if (id === requestId.current) setLoading(false);
     }
   }, [archiveStatus]);
   useEffect(() => {
@@ -257,6 +219,167 @@ export function CommunityModerationView() {
     }
   }
 
+  const queues = [
+    { key: "pending", tab: `待审核 (${pendingPosts.length})` },
+    { key: "reports", tab: `待处理举报 (${reports.length})` },
+    { key: "published", tab: `已发布 (${publishedPosts.length})` },
+    { key: "archive", tab: "历史归档" },
+  ];
+  const queue =
+    queues.find((item) => item.key === params.get("queue"))?.key ?? "pending";
+  const archived = queue === "archive";
+  const posts = archived
+    ? archivePosts.filter((post) => post.status === archiveStatus)
+    : queue === "published"
+      ? publishedPosts
+      : pendingPosts;
+
+  const emptyPosts = archived
+    ? "暂无该状态的历史投稿"
+    : queue === "published"
+      ? "暂无已发布投稿"
+      : "暂无待审核投稿";
+
+  function postActions(post: AdminCommunityPostSummary) {
+    return (
+      <Space wrap size={6}>
+        {post.status === "pending_review" ? (
+          <>
+            <Popconfirm
+              title="通过后投稿将对社区公开展示，确认通过？"
+              okText="通过"
+              cancelText="取消"
+              onConfirm={() => void approve(post)}
+            >
+              <Button
+                type="primary"
+                size={sm ? "small" : "middle"}
+                icon={<Check size={14} />}
+                loading={saving}
+              >
+                通过
+              </Button>
+            </Popconfirm>
+            <Button
+              size={sm ? "small" : "middle"}
+              danger
+              icon={<X size={14} />}
+              loading={saving}
+              onClick={() => void openModeration(post, "reject")}
+            >
+              拒绝
+            </Button>
+          </>
+        ) : null}
+        {post.status === "published" ? (
+          <Button
+            size={sm ? "small" : "middle"}
+            danger
+            icon={<Gavel size={14} />}
+            loading={saving}
+            onClick={() => void openModeration(post, "remove")}
+          >
+            移除
+          </Button>
+        ) : null}
+        <Popconfirm
+          title={
+            post.authorProfileStatus === "hidden"
+              ? "恢复后该用户的社区主页将重新公开，确认恢复？"
+              : "隐藏后该用户的社区主页将不可见，确认隐藏？"
+          }
+          okText="确认"
+          cancelText="取消"
+          onConfirm={() => void setUserVisibility(post)}
+        >
+          <Button
+            size={sm ? "small" : "middle"}
+            icon={
+              post.authorProfileStatus === "hidden" ? (
+                <Eye size={14} />
+              ) : (
+                <EyeOff size={14} />
+              )
+            }
+            loading={saving}
+          >
+            {post.authorProfileStatus === "hidden" ? "恢复用户" : "隐藏用户"}
+          </Button>
+        </Popconfirm>
+      </Space>
+    );
+  }
+
+  function reportActions(report: CommunityReport) {
+    return (
+      <Space wrap size={6}>
+        <Popconfirm
+          title="确认该投稿违规？举报将标记为已处理。"
+          okText="确认违规"
+          cancelText="取消"
+          onConfirm={() => void resolve(report.id, "resolved")}
+        >
+          <Button size={sm ? "small" : "middle"} danger loading={saving}>
+            确认违规
+          </Button>
+        </Popconfirm>
+        <Popconfirm
+          title="驳回该举报？驳回后将关闭此举报。"
+          okText="驳回"
+          cancelText="取消"
+          onConfirm={() => void resolve(report.id, "dismissed")}
+        >
+          <Button size={sm ? "small" : "middle"} loading={saving}>
+            驳回举报
+          </Button>
+        </Popconfirm>
+      </Space>
+    );
+  }
+
+  function mobilePost(post: AdminCommunityPostSummary) {
+    return (
+      <article key={post.id} className="community-entry">
+        <strong>{post.title}</strong>
+        <div className="community-entry__meta">
+          {post.authorProfileStatus === "hidden" && <Tag>已隐藏</Tag>}
+          {post.authorPublicNickname ?? "-"} · {formatDateTime(post.createdAt)}
+        </div>
+        {post.tags.length > 0 && (
+          <div>
+            {post.tags.map((value) => (
+              <Tag key={value}>{value}</Tag>
+            ))}
+          </div>
+        )}
+        {post.moderationReason && <div>{post.moderationReason}</div>}
+        {postActions(post)}
+      </article>
+    );
+  }
+
+  function mobileReport(report: CommunityReport) {
+    const post = postLookup.get(report.postId);
+    return (
+      <article key={report.id} className="community-entry">
+        <strong>{post?.title ?? shortId(report.postId)}</strong>
+        <div className="community-entry__meta">
+          <Tag color={REPORT_REASON_COLORS[report.reason]}>
+            {REPORT_REASON_LABELS[report.reason]}
+          </Tag>
+          {post && (
+            <Tag color={STATUS_COLORS[post.status]}>
+              {STATUS_LABELS[post.status]}
+            </Tag>
+          )}
+          {formatDateTime(report.createdAt)}
+        </div>
+        {report.detail && <div>{report.detail}</div>}
+        {reportActions(report)}
+      </article>
+    );
+  }
+
   const postColumns: TableColumnsType<AdminCommunityPostSummary> = [
     {
       title: "标题",
@@ -299,6 +422,7 @@ export function CommunityModerationView() {
     {
       title: "审核原因",
       dataIndex: "moderationReason",
+      hidden: !archived,
       render: (value: string | null) =>
         value ? (
           <Tooltip title={value}>
@@ -316,79 +440,12 @@ export function CommunityModerationView() {
     {
       title: "操作",
       key: "actions",
-      width: 260,
-      render: (_: unknown, post: AdminCommunityPostSummary) => (
-        <Space wrap size={6}>
-          {post.status === "pending_review" ? (
-            <>
-              <Popconfirm
-                title="通过后投稿将对社区公开展示，确认通过？"
-                okText="通过"
-                cancelText="取消"
-                onConfirm={() => void approve(post)}
-              >
-                <Button
-                  type="primary"
-                  size="small"
-                  icon={<Check size={14} />}
-                  loading={saving}
-                >
-                  通过
-                </Button>
-              </Popconfirm>
-              <Button
-                size="small"
-                danger
-                icon={<X size={14} />}
-                loading={saving}
-                onClick={() => void openModeration(post, "reject")}
-              >
-                拒绝
-              </Button>
-            </>
-          ) : null}
-          {post.status === "published" ? (
-            <Button
-              size="small"
-              danger
-              icon={<Gavel size={14} />}
-              loading={saving}
-              onClick={() => void openModeration(post, "remove")}
-            >
-              移除
-            </Button>
-          ) : null}
-          <Popconfirm
-            title={
-              post.authorProfileStatus === "hidden"
-                ? "恢复后该用户的社区主页将重新公开，确认恢复？"
-                : "隐藏后该用户的社区主页将不可见，确认隐藏？"
-            }
-            okText="确认"
-            cancelText="取消"
-            onConfirm={() => void setUserVisibility(post)}
-          >
-            <Button
-              size="small"
-              icon={
-                post.authorProfileStatus === "hidden" ? (
-                  <Eye size={14} />
-                ) : (
-                  <EyeOff size={14} />
-                )
-              }
-              loading={saving}
-            >
-              {post.authorProfileStatus === "hidden" ? "恢复用户" : "隐藏用户"}
-            </Button>
-          </Popconfirm>
-        </Space>
-      ),
+      width: archived ? 132 : queue === "published" ? 202 : 260,
+      fixed: "right",
+      render: (_, post) => postActions(post),
     },
   ];
-  const reportColumns: TableColumnsType<
-    AdminCommunityReportsResponse["items"][number]
-  > = [
+  const reportColumns: TableColumnsType<CommunityReport> = [
     {
       title: "相关投稿",
       dataIndex: "postId",
@@ -438,113 +495,109 @@ export function CommunityModerationView() {
       title: "操作",
       key: "actions",
       width: 200,
-      render: (
-        _: unknown,
-        report: AdminCommunityReportsResponse["items"][number],
-      ) => (
-        <Space wrap size={6}>
-          <Popconfirm
-            title="确认该投稿违规？举报将标记为已处理。"
-            okText="确认违规"
-            cancelText="取消"
-            onConfirm={() => void resolve(report.id, "resolved")}
-          >
-            <Button size="small" danger loading={saving}>
-              确认违规
-            </Button>
-          </Popconfirm>
-          <Popconfirm
-            title="驳回该举报？驳回后将关闭此举报。"
-            okText="驳回"
-            cancelText="取消"
-            onConfirm={() => void resolve(report.id, "dismissed")}
-          >
-            <Button size="small" loading={saving}>
-              驳回举报
-            </Button>
-          </Popconfirm>
-        </Space>
-      ),
+      fixed: "right",
+      render: (_, report) => reportActions(report),
     },
   ];
 
-  if (loading || accessLoading) return <ViewSkeleton />;
+  if (accessLoading) return <ViewSkeleton />;
   if (!access?.can) return <AccessDenied message="当前角色不能管理社区内容" />;
   return (
-    <div className="admin-page community-page">
-      <PageHeader
-        title="社区审核"
-        description="处理用户投稿和待处理举报"
-        extra={
-          <Button icon={<RotateCcw size={16} />} onClick={() => void load()}>
-            刷新
-          </Button>
-        }
-      />
+    <PageContainer
+      title="社区审核"
+      breadcrumb={{ items: adminBreadcrumb("community") }}
+      extra={
+        <Button
+          icon={<RotateCcw size={16} />}
+          loading={loading}
+          disabled={saving}
+          onClick={() => void load()}
+        >
+          刷新
+        </Button>
+      }
+      tabList={queues}
+      tabActiveKey={queue}
+      onTabChange={(key) => setParams(key === "pending" ? {} : { queue: key })}
+      tabProps={{ tabBarGutter: md ? 32 : 16 }}
+    >
       <Feedback error={error} success={success} />
-      <div className="community-overview" aria-label="社区审核概览">
-        <div className="community-overview__card">
-          <span className="community-overview__icon">
-            <ShieldAlert size={17} />
-          </span>
-          <div>
-            <strong>{pendingPosts.length}</strong>
-            <span>待审核投稿</span>
-          </div>
-        </div>
-        <div className="community-overview__card community-overview__card--green">
-          <span className="community-overview__icon">
-            <ShieldCheck size={17} />
-          </span>
-          <div>
-            <strong>{publishedPosts.length}</strong>
-            <span>已发布投稿</span>
-          </div>
-        </div>
-        <div className="community-overview__card community-overview__card--red">
-          <span className="community-overview__icon">
-            <Flag size={17} />
-          </span>
-          <div>
-            <strong>{reports.length}</strong>
-            <span>待处理举报</span>
-          </div>
-        </div>
-      </div>
-      <PostSection
-        title="待审核投稿"
-        description="等待运营审核，通过后将在社区公开展示"
-        posts={pendingPosts}
-        columns={postColumns}
-      />
-      <PostSection
-        title="已发布投稿"
-        description="已在社区公开展示，可随时下架违规内容"
-        posts={publishedPosts}
-        columns={postColumns}
-      />
-      <PostSection
-        title="历史归档"
-        description="已拒绝、已撤回或被移除的投稿记录"
-        posts={archivePosts}
-        columns={postColumns}
-        toolbar={
-          <Select
-            value={archiveStatus}
-            onChange={setArchiveStatus}
-            options={ARCHIVE_STATUSES.map((value) => ({
-              value,
-              label: STATUS_LABELS[value],
-            }))}
-          />
-        }
-      />
-      <PostSection
-        title="待处理举报"
-        description="处理后可关联投稿列表处置内容"
-        posts={reports}
-        columns={reportColumns}
-      />
+      {queue === "reports" ? (
+        <ProCard
+          title="待处理举报"
+          tooltip="处理举报后可到已发布投稿中移除违规内容"
+        >
+          {sm ? (
+            <Table
+              rowKey="id"
+              columns={reportColumns}
+              loading={loading}
+              dataSource={reports}
+              pagination={false}
+              size={md ? "middle" : "small"}
+              scroll={{ x: 810 }}
+              locale={{ emptyText: "暂无待处理举报" }}
+            />
+          ) : loading ? (
+            <ViewSkeleton />
+          ) : reports.length ? (
+            reports.map(mobileReport)
+          ) : (
+            <Empty description="暂无待处理举报" />
+          )}
+        </ProCard>
+      ) : (
+        <ProCard
+          title={
+            archived
+              ? `历史投稿 (${posts.length})`
+              : queue === "published"
+                ? "已发布投稿"
+                : "待审核投稿"
+          }
+          tooltip={
+            archived
+              ? "按审核状态查看历史记录"
+              : queue === "published"
+                ? "已在社区公开展示，可移除违规内容"
+                : "审核通过后，投稿将在社区公开展示"
+          }
+          extra={
+            archived && (
+              <Select
+                aria-label="历史投稿状态"
+                value={archiveStatus}
+                disabled={saving}
+                onChange={(status) => setParams({ queue: "archive", status })}
+                options={ARCHIVE_STATUSES.map((value) => ({
+                  value,
+                  label: STATUS_LABELS[value],
+                }))}
+              />
+            )
+          }
+        >
+          {sm ? (
+            <Table
+              key={queue}
+              rowKey="id"
+              columns={postColumns}
+              loading={loading}
+              dataSource={posts}
+              pagination={false}
+              size={md ? "middle" : "small"}
+              scroll={{ x: 820 }}
+              locale={{ emptyText: emptyPosts }}
+            />
+          ) : loading ? (
+            <ViewSkeleton />
+          ) : posts.length ? (
+            posts.map(mobilePost)
+          ) : (
+            <Empty description={emptyPosts} />
+          )}
+        </ProCard>
+      )}
       <Modal
         title={moderationTarget?.action === "reject" ? "拒绝投稿" : "移除投稿"}
         open={moderationTarget !== null}
@@ -593,6 +646,6 @@ export function CommunityModerationView() {
           placeholder="请说明拒绝或移除的具体原因"
         />
       </Modal>
-    </div>
+    </PageContainer>
   );
 }

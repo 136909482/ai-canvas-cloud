@@ -1,165 +1,150 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, type ReactNode } from "react";
 import type { AdminSessionResponse } from "@ai-canvas-cloud/contracts";
-import { Button, Drawer, Layout, Menu, Tooltip, type MenuProps } from "antd";
 import {
-  Activity,
-  BellRing,
-  HardDrive,
-  LogOut,
-  Mail,
-  Menu as MenuIcon,
-  ScrollText,
-  Settings2,
-  ShieldCheck,
-  SlidersHorizontal,
-  UserRound,
-  UsersRound,
-  ShieldAlert,
-  PackageCheck,
-  Coins,
-} from "lucide-react";
-import { Brand } from "./components";
-import { navigationForRole, type AdminView } from "./navigation";
+  AppstoreOutlined,
+  ControlOutlined,
+  CreditCardOutlined,
+  DashboardOutlined,
+  LogoutOutlined,
+  SafetyCertificateOutlined,
+  SettingOutlined,
+  UserOutlined,
+} from "@ant-design/icons";
+import { ProLayout, type MenuDataItem } from "@ant-design/pro-components";
+import { Dropdown, Grid } from "antd";
+import { Link, useLocation, useNavigate } from "react-router";
+import {
+  ADMIN_PAGES,
+  adminPath,
+  groupsForRole,
+  pageForPath,
+  type AdminGroup,
+} from "./navigation";
 import { ROLE_LABELS } from "./uiModel";
 
-const ICONS: Record<AdminView, ReactNode> = {
-  dashboard: <Activity size={18} />,
-  announcements: <BellRing size={18} />,
-  community: <ShieldAlert size={18} />,
-  users: <UsersRound size={18} />,
-  site: <SlidersHorizontal size={18} />,
-  "official-generation": <Coins size={18} />,
-  smtp: <Mail size={18} />,
-  storage: <HardDrive size={18} />,
-  audit: <ScrollText size={18} />,
-  security: <ShieldCheck size={18} />,
-  updates: <PackageCheck size={18} />,
+const groupIcons: Record<AdminGroup, ReactNode> = {
+  operations: <AppstoreOutlined />,
+  models: <ControlOutlined />,
+  credits: <CreditCardOutlined />,
+  settings: <SettingOutlined />,
+  security: <SafetyCertificateOutlined />,
 };
 
 export function AdminShell({
   session,
-  view,
-  onNavigate,
   onLogout,
   children,
 }: {
   session: AdminSessionResponse;
-  view: AdminView;
-  onNavigate: (view: AdminView) => void;
   onLogout: () => void;
   children: ReactNode;
 }) {
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [openMenuKeys, setOpenMenuKeys] = useState<string[]>([]);
-  const navigation = useMemo(
-    () => navigationForRole(session.admin.role),
-    [session.admin.role],
-  );
-  const menuItems = useMemo<MenuProps["items"]>(() => {
-    const settingsViews = new Set<AdminView>(["site", "storage", "smtp"]);
-    const settingsItems = navigation
-      .filter((item) => settingsViews.has(item.key))
-      .map((item) => ({
-        key: item.key,
-        icon: ICONS[item.key],
-        label: item.key === "site" ? "基础设置" : item.label,
-      }));
-    const items: NonNullable<MenuProps["items"]> = [];
-
-    for (const item of navigation) {
-      if (item.key === "site") {
-        items.push({
-          key: "site-settings",
-          icon: <Settings2 size={18} />,
-          label: "网站设置",
-          children: settingsItems,
-        });
-        continue;
-      }
-      if (settingsViews.has(item.key)) continue;
-      items.push({
-        key: item.key,
-        icon: ICONS[item.key],
-        label: item.label,
+  const { pathname } = useLocation();
+  const navigate = useNavigate();
+  const { md } = Grid.useBreakpoint();
+  const { role, username } = session.admin;
+  const current = pageForPath(pathname);
+  const route = useMemo(() => {
+    const menu: MenuDataItem[] = [
+      {
+        path: adminPath("dashboard"),
+        name: ADMIN_PAGES.dashboard.label,
+        icon: <DashboardOutlined />,
+      },
+    ];
+    for (const { key, label, children } of groupsForRole(role)) {
+      menu.push({
+        path: `/groups/${key}`,
+        name: label,
+        icon: groupIcons[key],
+        children: children.map((page) => ({
+          path: page.path,
+          name: page.label,
+        })),
       });
     }
+    return { path: "/", children: menu };
+  }, [role]);
 
-    return items;
-  }, [navigation]);
-
-  function navigate(key: string) {
-    onNavigate(key as AdminView);
-    if (["site", "storage", "smtp"].includes(key)) {
-      setOpenMenuKeys(["site-settings"]);
-    }
-    setDrawerOpen(false);
-  }
-
-  const navigationMenu = (
-    <Menu
-      mode="inline"
-      selectedKeys={[view]}
-      openKeys={openMenuKeys}
-      items={menuItems}
-      onClick={({ key }) => navigate(key)}
-      onOpenChange={setOpenMenuKeys}
-      aria-label="后台主导航"
-    />
-  );
-  const administrator = (
-    <div className="admin-identity">
-      <span className="admin-identity__icon">
-        <UserRound size={17} />
-      </span>
-      <div>
-        <strong>{session.admin.username}</strong>
-        <span>{ROLE_LABELS[session.admin.role]}</span>
-      </div>
-      <Tooltip title="退出登录">
-        <Button
-          type="text"
-          icon={<LogOut size={17} />}
-          onClick={onLogout}
-          aria-label="退出登录"
-        />
-      </Tooltip>
-    </div>
-  );
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [pathname]);
 
   return (
-    <Layout className="admin-shell">
-      <Layout.Sider width={216} theme="light" className="admin-sider">
-        <div className="admin-sider__inner">
-          <Brand />
-          <nav className="admin-navigation">{navigationMenu}</nav>
-          {administrator}
-        </div>
-      </Layout.Sider>
-      <Layout className="admin-main-layout">
-        <header className="admin-mobile-header">
-          <Brand compact />
-          <Button
-            type="text"
-            icon={<MenuIcon size={20} />}
-            onClick={() => setDrawerOpen(true)}
-            aria-label="打开导航"
-          />
-        </header>
-        <Layout.Content className="admin-content">{children}</Layout.Content>
-      </Layout>
-      <Drawer
-        className="admin-mobile-drawer"
-        placement="left"
-        width={280}
-        open={drawerOpen}
-        onClose={() => setDrawerOpen(false)}
-        title={<Brand compact />}
-      >
-        <div className="admin-drawer__body">
-          <nav className="admin-navigation">{navigationMenu}</nav>
-          {administrator}
-        </div>
-      </Drawer>
-    </Layout>
+    <ProLayout
+      title="AI Canvas"
+      logo="/brand/ai-canvas-mark.png"
+      layout="mix"
+      navTheme="light"
+      fixedHeader
+      fixSiderbar
+      siderWidth={224}
+      locale="zh-CN"
+      menu={{ locale: false }}
+      route={route}
+      location={{
+        pathname: current?.path ?? pathname,
+      }}
+      onMenuHeaderClick={() => void navigate("/dashboard")}
+      menuItemRender={(item, dom) => (
+        <Link
+          to={item.path!}
+          onClick={item.isMobile ? item.onClick : undefined}
+        >
+          {dom}
+        </Link>
+      )}
+      token={{
+        pageContainer: {
+          paddingInlinePageContainerContent: md ? 24 : 12,
+          paddingBlockPageContainerContent: md ? 20 : 12,
+        },
+        sider: {
+          colorBgMenuItemSelected: "#e6f4ff",
+          colorTextMenuSelected: "#1677ff",
+        },
+      }}
+      avatarProps={{
+        icon: <UserOutlined />,
+        title: md ? username : undefined,
+        render: (_, avatar) => (
+          <Dropdown
+            trigger={["click"]}
+            menu={{
+              items: [
+                {
+                  key: "identity",
+                  disabled: true,
+                  label: `${username} · ${ROLE_LABELS[role]}`,
+                },
+                { type: "divider" },
+                {
+                  key: "security",
+                  icon: <SafetyCertificateOutlined />,
+                  label: ADMIN_PAGES.security.label,
+                  onClick: () => void navigate(adminPath("security")),
+                },
+                {
+                  key: "logout",
+                  icon: <LogoutOutlined />,
+                  label: "退出登录",
+                  onClick: onLogout,
+                },
+              ],
+            }}
+          >
+            <button
+              type="button"
+              className="admin-account"
+              aria-label="管理员菜单"
+            >
+              {avatar}
+            </button>
+          </Dropdown>
+        ),
+      }}
+    >
+      {children}
+    </ProLayout>
   );
 }

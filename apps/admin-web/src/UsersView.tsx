@@ -1,395 +1,344 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, useCallback, useEffect, useRef, useState } from "react";
 import { useCan } from "@refinedev/core";
 import type {
-  AdminManagedUserStatus,
   AdminManagedUserSummary,
+  AdminManagedUserStatus,
   AdminUserVerificationFilter,
 } from "@ai-canvas-cloud/contracts";
 import {
-  Button,
-  Input,
-  Select,
-  Space,
-  Table,
-  Tooltip,
-  type TableProps,
-} from "antd";
-import {
-  ArrowRight,
-  BadgeCheck,
-  ChevronLeft,
-  ChevronRight,
-  CircleCheckBig,
-  HardDrive,
-  ListFilter,
-  RefreshCw,
-  RotateCcw,
-  UserRound,
-  UsersRound,
-} from "lucide-react";
+  PageContainer,
+  ProTable,
+  StatisticCard,
+  type ProColumns,
+  type ProFormInstance,
+} from "@ant-design/pro-components";
+import { Button, Flex, Grid, Space, Typography } from "antd";
+import { Link, useLocation, useNavigate, useParams } from "react-router";
+import { adminBreadcrumb } from "./adminBreadcrumb";
 import { adminApi, AdminApiError } from "./api";
 import {
   AccessDenied,
   Feedback,
-  PageHeader,
   UserStatusTag,
   VerificationTag,
 } from "./components";
-import { formatBytes, formatDateTime } from "./uiModel";
+import { formatBytes, formatDateTime, USER_STATUS_LABELS } from "./uiModel";
+
+const UserDetailView = lazy(() =>
+  import("./UserDetailView").then((module) => ({
+    default: module.UserDetailView,
+  })),
+);
 
 type UserFilters = {
-  status: AdminManagedUserStatus | "all";
-  verification: AdminUserVerificationFilter | "all";
-  search: string;
+  status?: AdminManagedUserStatus;
+  verification?: AdminUserVerificationFilter;
+  search?: string;
 };
 
-function errorMessage(error: unknown) {
-  return error instanceof AdminApiError
-    ? error.message
-    : "用户列表加载失败，请稍后重试";
-}
+const pageSize = 30;
 
-function formatShare(value: number, total: number) {
-  if (total === 0) return "暂无用户";
-  return `占本页 ${Math.round((value / total) * 100)}%`;
-}
-
-export function UsersView({
-  onSelectUser,
-}: {
-  onSelectUser: (userId: string) => void;
-}) {
+export function UsersView() {
+  const { userId } = useParams();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const { md, sm, lg, xl, xxl } = Grid.useBreakpoint();
   const { data: access, isLoading: accessLoading } = useCan({
     resource: "users",
     action: "user.read",
   });
   const [items, setItems] = useState<AdminManagedUserSummary[]>([]);
-  const [filters, setFilters] = useState<UserFilters>({
-    status: "all",
-    verification: "all",
-    search: "",
-  });
-  const [searchDraft, setSearchDraft] = useState("");
-  const [cursor, setCursor] = useState<string | null>(null);
-  const [cursorHistory, setCursorHistory] = useState<Array<string | null>>([]);
+  const [filters, setFilters] = useState<UserFilters>({});
+  const form = useRef<ProFormInstance>(undefined);
+  const [cursors, setCursors] = useState<string[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const requestVersion = useRef(0);
 
   const load = useCallback(async () => {
-    if (!access?.can) return;
     const version = ++requestVersion.current;
+    if (!access?.can || userId) return;
     setLoading(true);
     setError(null);
     try {
       const response = await adminApi.users({
-        cursor: cursor ?? undefined,
-        limit: 30,
-        status: filters.status === "all" ? undefined : filters.status,
-        verification:
-          filters.verification === "all" ? undefined : filters.verification,
-        search: filters.search || undefined,
+        cursor: cursors.at(-1),
+        limit: pageSize,
+        status: filters.status,
+        verification: filters.verification,
+        search: filters.search?.trim() || undefined,
       });
       if (version !== requestVersion.current) return;
       setItems(response.items);
       setNextCursor(response.nextCursor);
     } catch (cause) {
-      if (version === requestVersion.current) setError(errorMessage(cause));
+      if (version !== requestVersion.current) return;
+      setItems([]);
+      setNextCursor(null);
+      setError(
+        cause instanceof AdminApiError
+          ? cause.message
+          : "用户列表加载失败，请稍后重试",
+      );
     } finally {
       if (version === requestVersion.current) setLoading(false);
     }
-  }, [access?.can, cursor, filters]);
+  }, [access?.can, userId, cursors, filters]);
 
   useEffect(() => {
     void load();
   }, [load]);
 
-  function resetPagination(next: Partial<UserFilters>) {
-    setCursor(null);
-    setCursorHistory([]);
-    setFilters((current) => ({ ...current, ...next }));
+  // Search terms may contain email addresses. Keep them in the mounted route only.
+  useEffect(() => {
+    if (!userId) form.current?.setFieldsValue(filters);
+  }, [userId, filters]);
+
+  function filterUsers(values: UserFilters) {
+    setCursors([]);
+    setFilters(values);
   }
 
-  function clearFilters() {
-    setSearchDraft("");
-    resetPagination({ status: "all", verification: "all", search: "" });
+  if (!accessLoading && access && !access.can)
+    return <AccessDenied message="当前角色无权读取用户运营摘要" />;
+
+  if (userId) {
+    return (
+      <UserDetailView
+        key={userId}
+        userId={userId}
+        onBack={() => {
+          if (location.state?.fromDirectory) void navigate(-1);
+          else void navigate("/users", { replace: true });
+        }}
+      />
+    );
   }
 
-  const pageSummary = items.reduce(
-    (summary, user) => ({
-      active: summary.active + (user.status === "active" ? 1 : 0),
-      verified: summary.verified + (user.emailVerified ? 1 : 0),
-      workspaces: summary.workspaces + user.workspaceCount,
-      storage: summary.storage + user.storageUsedBytes,
-      sessions: summary.sessions + user.activeSessionCount,
+  const summary = items.reduce(
+    (total, user) => ({
+      active: total.active + Number(user.status === "active"),
+      verified: total.verified + Number(user.emailVerified),
+      workspaces: total.workspaces + user.workspaceCount,
+      storage: total.storage + user.storageUsedBytes,
+      sessions: total.sessions + user.activeSessionCount,
     }),
     { active: 0, verified: 0, workspaces: 0, storage: 0, sessions: 0 },
   );
-  const hasActiveFilters =
-    filters.status !== "all" ||
-    filters.verification !== "all" ||
-    Boolean(filters.search);
 
-  const columns: TableProps<AdminManagedUserSummary>["columns"] = [
+  const columns: ProColumns<AdminManagedUserSummary>[] = [
+    {
+      title: "关键词",
+      dataIndex: "search",
+      hideInTable: true,
+      fieldProps: {
+        maxLength: 128,
+        placeholder: "用户名、邮箱或编号",
+        allowClear: true,
+      },
+    },
     {
       title: "用户",
       key: "identity",
-      width: 270,
+      search: false,
       render: (_, user) => (
-        <div className="table-user-identity">
-          <span className="table-user-avatar" aria-hidden="true">
-            <UserRound size={17} />
-          </span>
-          <div>
-            <strong>{user.username}</strong>
-            <span>{user.email}</span>
-            <small>用户编号 {user.userNumber}</small>
-          </div>
-        </div>
+        <Flex vertical className="admin-record">
+          <Link
+            to={`/users/${encodeURIComponent(user.id)}`}
+            state={{ fromDirectory: true }}
+          >
+            {user.username}
+          </Link>
+          <Typography.Text type="secondary" ellipsis={{ tooltip: user.email }}>
+            {user.email}
+          </Typography.Text>
+          <Typography.Text type="secondary">
+            编号 {user.userNumber}
+          </Typography.Text>
+          {!md && (
+            <Typography.Text type="secondary">
+              {formatBytes(user.storageUsedBytes)} · {user.workspaceCount}{" "}
+              个工作区 · {user.activeSessionCount} 个会话
+            </Typography.Text>
+          )}
+          {!sm && (
+            <Space size={0}>
+              <UserStatusTag status={user.status} />
+              <VerificationTag verified={user.emailVerified} />
+            </Space>
+          )}
+        </Flex>
       ),
     },
     {
-      title: "状态",
+      title: "账号状态",
       dataIndex: "status",
-      width: 80,
-      render: (status: AdminManagedUserStatus) => (
-        <UserStatusTag status={status} />
-      ),
+      width: 92,
+      responsive: ["sm"],
+      valueType: "select",
+      valueEnum: USER_STATUS_LABELS,
+      fieldProps: { placeholder: "全部状态" },
+      render: (_, user) => <UserStatusTag status={user.status} />,
     },
     {
-      title: "验证",
-      dataIndex: "emailVerified",
-      width: 90,
-      responsive: ["md"],
-      render: (verified: boolean) => <VerificationTag verified={verified} />,
+      title: "邮箱验证",
+      dataIndex: "verification",
+      width: 92,
+      responsive: ["sm"],
+      valueType: "select",
+      valueEnum: { verified: "已验证", unverified: "未验证" },
+      fieldProps: { placeholder: "全部状态" },
+      render: (_, user) => <VerificationTag verified={user.emailVerified} />,
     },
     {
       title: "工作区",
       dataIndex: "workspaceCount",
-      width: 80,
+      width: 76,
+      responsive: ["xl"],
       align: "right",
-      responsive: ["lg"],
+      search: false,
     },
     {
-      title: "存储",
+      title: "存储用量",
       dataIndex: "storageUsedBytes",
-      width: 110,
+      width: 120,
+      responsive: ["md"],
       align: "right",
-      responsive: ["lg"],
-      render: (value: number) => (
-        <code className="user-resource-value">{formatBytes(value)}</code>
+      search: false,
+      render: (_, user) => (
+        <Flex vertical>
+          {formatBytes(user.storageUsedBytes)}
+          {!xl && (
+            <Typography.Text type="secondary">
+              {user.workspaceCount} 个工作区
+            </Typography.Text>
+          )}
+        </Flex>
       ),
     },
     {
       title: "有效会话",
       dataIndex: "activeSessionCount",
-      width: 95,
-      align: "right",
+      width: 96,
       responsive: ["xl"],
+      align: "right",
+      search: false,
     },
     {
       title: "最近活动",
       dataIndex: "lastActiveAt",
-      width: 168,
-      responsive: ["md"],
-      render: (value: string | null) => (
-        <time className="user-last-active">{formatDateTime(value)}</time>
+      width: sm ? 158 : undefined,
+      responsive: ["sm"],
+      search: false,
+      render: (_, user) => (
+        <Flex vertical>
+          {formatDateTime(user.lastActiveAt)}
+          {md && !xl && (
+            <Typography.Text type="secondary">
+              {user.activeSessionCount} 个有效会话
+            </Typography.Text>
+          )}
+        </Flex>
       ),
     },
     {
-      title: "",
+      title: "操作",
+      valueType: "option",
       key: "action",
-      width: 84,
+      width: sm ? 72 : 56,
       fixed: "right",
-      align: "right",
       render: (_, user) => (
-        <Button
-          className="user-detail-link"
-          type="link"
-          size="small"
-          onClick={() => onSelectUser(user.id)}
+        <Link
+          to={`/users/${encodeURIComponent(user.id)}`}
+          state={{ fromDirectory: true }}
         >
-          查看 <ArrowRight size={14} />
-        </Button>
+          详情
+        </Link>
       ),
     },
   ];
 
-  if (!accessLoading && access && !access.can)
-    return <AccessDenied message="当前角色无权读取用户运营摘要" />;
-
   return (
-    <section className="admin-page users-page">
-      <PageHeader
-        title="用户管理"
-        description="检索账号状态、身份验证与资源占用"
-        extra={
-          <Tooltip title="刷新用户列表">
-            <Button
-              icon={<RefreshCw size={17} />}
-              loading={loading}
-              onClick={() => void load()}
-              aria-label="刷新用户列表"
-            />
-          </Tooltip>
-        }
-      />
+    <PageContainer
+      title="用户管理"
+      breadcrumb={{ items: adminBreadcrumb("users") }}
+    >
       <Feedback error={error} />
-
-      <section
-        className="users-summary"
-        aria-label="本页用户摘要"
-        aria-busy={loading || accessLoading}
-      >
-        <article className="users-summary__item users-summary__item--blue">
-          <span className="users-summary__icon">
-            <UsersRound size={17} />
-          </span>
-          <div>
-            <span>本页用户</span>
-            <strong>{items.length}</strong>
-            <small>当前第 {cursorHistory.length + 1} 页</small>
-          </div>
-        </article>
-        <article className="users-summary__item users-summary__item--green">
-          <span className="users-summary__icon">
-            <CircleCheckBig size={17} />
-          </span>
-          <div>
-            <span>正常账号</span>
-            <strong>{pageSummary.active}</strong>
-            <small>{formatShare(pageSummary.active, items.length)}</small>
-          </div>
-        </article>
-        <article className="users-summary__item users-summary__item--teal">
-          <span className="users-summary__icon">
-            <BadgeCheck size={17} />
-          </span>
-          <div>
-            <span>邮箱已验证</span>
-            <strong>{pageSummary.verified}</strong>
-            <small>{formatShare(pageSummary.verified, items.length)}</small>
-          </div>
-        </article>
-        <article className="users-summary__item users-summary__item--gray">
-          <span className="users-summary__icon">
-            <HardDrive size={17} />
-          </span>
-          <div>
-            <span>资源聚合</span>
-            <strong>{formatBytes(pageSummary.storage)}</strong>
-            <small>
-              {pageSummary.workspaces} 工作区 · {pageSummary.sessions} 会话
-            </small>
-          </div>
-        </article>
-      </section>
-
-      <section className="table-section users-directory">
-        <header className="users-directory__header">
-          <div>
-            <h2>用户目录</h2>
-            <p>当前筛选结果仅展示安全运营摘要</p>
-          </div>
-          <span>
-            第 {cursorHistory.length + 1} 页 · {items.length} 位用户
-          </span>
-        </header>
-        <div className="users-toolbar">
-          <Input.Search
-            className="user-search"
-            value={searchDraft}
-            onChange={(event) => setSearchDraft(event.target.value)}
-            onSearch={() => resetPagination({ search: searchDraft.trim() })}
-            maxLength={128}
-            allowClear
-            placeholder="搜索用户名、邮箱或 UID"
-            enterButton="查询"
-            aria-label="搜索用户"
-          />
-          <div className="users-filter-group">
-            <span className="users-filter-group__label">
-              <ListFilter size={15} />
-              筛选
-            </span>
-            <Select
-              className="users-filter-select"
-              aria-label="账号状态"
-              value={filters.status}
-              onChange={(status: UserFilters["status"]) =>
-                resetPagination({ status })
-              }
-              options={[
-                { value: "all", label: "全部状态" },
-                { value: "active", label: "正常" },
-                { value: "disabled", label: "已封禁" },
-                { value: "deleted", label: "已删除" },
-              ]}
-            />
-            <Select
-              className="users-filter-select users-filter-select--verification"
-              aria-label="邮箱验证状态"
-              value={filters.verification}
-              onChange={(verification: UserFilters["verification"]) =>
-                resetPagination({ verification })
-              }
-              options={[
-                { value: "all", label: "全部验证状态" },
-                { value: "verified", label: "已验证" },
-                { value: "unverified", label: "未验证" },
-              ]}
-            />
-            {hasActiveFilters ? (
-              <Tooltip title="清除全部筛选">
-                <Button
-                  type="text"
-                  icon={<RotateCcw size={15} />}
-                  onClick={clearFilters}
-                  aria-label="清除全部筛选"
-                />
-              </Tooltip>
-            ) : null}
-          </div>
-        </div>
-        <Table<AdminManagedUserSummary>
-          className="users-table"
-          rowKey="id"
-          columns={columns}
-          dataSource={items}
-          loading={loading || accessLoading}
-          pagination={false}
-          tableLayout="fixed"
-          scroll={{ x: 700 }}
-          rowClassName={(user) => `users-table__row--${user.status}`}
-          locale={{ emptyText: "没有匹配当前条件的用户" }}
+      <StatisticCard.Group className="admin-summary" direction="row">
+        <StatisticCard
+          statistic={{
+            title: "本页用户",
+            value: items.length,
+            description: sm ? `第 ${cursors.length + 1} 页` : undefined,
+          }}
         />
-        <footer className="table-pagination">
-          <span>第 {cursorHistory.length + 1} 页 · 每页最多 30 条</span>
-          <Space size={8}>
-            <Button
-              icon={<ChevronLeft size={16} />}
-              disabled={loading || cursorHistory.length === 0}
-              onClick={() => {
-                const previous = cursorHistory.at(-1) ?? null;
-                setCursorHistory((current) => current.slice(0, -1));
-                setCursor(previous);
-              }}
-            >
-              上一页
-            </Button>
-            <Button
-              disabled={loading || !nextCursor}
-              onClick={() => {
-                setCursorHistory((current) => [...current, cursor]);
-                setCursor(nextCursor);
-              }}
-            >
-              下一页 <ChevronRight size={16} />
-            </Button>
-          </Space>
-        </footer>
-      </section>
-    </section>
+        <StatisticCard
+          statistic={{
+            title: "正常账号",
+            value: summary.active,
+            description: sm ? `邮箱已验证 ${summary.verified} 人` : undefined,
+          }}
+        />
+        <StatisticCard
+          statistic={{
+            title: sm ? "存储用量" : "已验证",
+            value: sm ? formatBytes(summary.storage) : summary.verified,
+            description: sm
+              ? `${summary.workspaces} 个工作区 · ${summary.sessions} 个有效会话`
+              : undefined,
+          }}
+        />
+      </StatisticCard.Group>
+      <ProTable<AdminManagedUserSummary, UserFilters>
+        rowKey="id"
+        headerTitle="用户目录"
+        columns={columns}
+        dataSource={items}
+        loading={loading || accessLoading}
+        formRef={form}
+        search={{
+          labelWidth: "auto",
+          span: lg ? 6 : sm ? 12 : 24,
+          searchGutter: sm ? [20, 16] : [16, 12],
+        }}
+        onSubmit={filterUsers}
+        onReset={() => filterUsers({})}
+        options={{
+          reload: () => void load(),
+          fullScreen: !!sm,
+          density: !!sm,
+          setting: !!sm,
+        }}
+        pagination={false}
+        tableLayout="fixed"
+        size={md ? "middle" : "small"}
+        scroll={xxl ? undefined : xl ? { x: 942 } : md ? { x: 738 } : undefined}
+        locale={{ emptyText: "没有匹配当前条件的用户" }}
+        footer={() => (
+          <Flex justify="space-between" align="center" wrap gap={8}>
+            <Typography.Text type="secondary">
+              第 {cursors.length + 1} 页 · 每页最多 {pageSize} 条
+            </Typography.Text>
+            <Space>
+              <Button
+                disabled={loading || !cursors.length}
+                onClick={() => setCursors(cursors.slice(0, -1))}
+              >
+                上一页
+              </Button>
+              <Button
+                disabled={loading || !nextCursor}
+                onClick={() => {
+                  if (nextCursor) setCursors([...cursors, nextCursor]);
+                }}
+              >
+                下一页
+              </Button>
+            </Space>
+          </Flex>
+        )}
+      />
+    </PageContainer>
   );
 }

@@ -1,9 +1,21 @@
 import { useEffect, useMemo, useState } from "react";
 import type { AdminSessionResponse } from "@ai-canvas-cloud/contracts";
-import { Alert, Button, Descriptions, Form, Input, Switch } from "antd";
-import { KeyRound, ShieldCheck, UserRound } from "lucide-react";
+import {
+  Button,
+  Descriptions,
+  Flex,
+  Form,
+  Grid,
+  Input,
+  Modal,
+  Switch,
+  Tag,
+  Typography,
+} from "antd";
+import { PageContainer, ProCard } from "@ant-design/pro-components";
+import { adminBreadcrumb } from "./adminBreadcrumb";
 import { adminApi, AdminApiError } from "./api";
-import { Feedback, PageHeader } from "./components";
+import { Feedback } from "./components";
 import { formatDateTime, ROLE_LABELS } from "./uiModel";
 
 type UsernameFields = { username: string };
@@ -26,18 +38,16 @@ export function SecurityView({
   session: AdminSessionResponse;
   onSessionUpdated: (session: AdminSessionResponse) => void;
 }) {
-  const [usernameForm] = Form.useForm<UsernameFields>();
+  const { md } = Grid.useBreakpoint();
+  const [editing, setEditing] = useState<"username" | "password" | null>(null);
   const [passwordForm] = Form.useForm<PasswordFields>();
+  const [captchaError, setCaptchaError] = useState<string | null>(null);
   const [captchaEnabled, setCaptchaEnabled] = useState<boolean | null>(null);
   const [busy, setBusy] = useState<"username" | "password" | "captcha" | null>(
     null,
   );
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-
-  useEffect(() => {
-    usernameForm.setFieldValue("username", session.admin.username);
-  }, [session.admin.username, usernameForm]);
 
   useEffect(() => {
     if (session.admin.role !== "super_admin") return;
@@ -48,7 +58,7 @@ export function SecurityView({
         if (active) setCaptchaEnabled(value.captchaEnabled);
       })
       .catch((cause) => {
-        if (active) setError(errorMessage(cause));
+        if (active) setCaptchaError(errorMessage(cause));
       });
     return () => {
       active = false;
@@ -57,7 +67,7 @@ export function SecurityView({
 
   const identityItems = useMemo(
     () => [
-      { key: "realm", label: "身份域", children: "独立 Admin schema" },
+      { key: "realm", label: "身份域", children: "管理后台" },
       { key: "account", label: "管理员账号", children: session.admin.username },
       {
         key: "role",
@@ -104,6 +114,7 @@ export function SecurityView({
     try {
       const updated = await adminApi.updateUsername(values);
       onSessionUpdated(updated);
+      setEditing(null);
       setNotice("管理员账号已更新");
     } catch (cause) {
       setError(errorMessage(cause));
@@ -123,6 +134,7 @@ export function SecurityView({
       });
       onSessionUpdated(updated);
       passwordForm.resetFields();
+      setEditing(null);
       setNotice("密码已更新，其他管理会话已撤销");
     } catch (cause) {
       setError(errorMessage(cause));
@@ -131,60 +143,100 @@ export function SecurityView({
     }
   }
 
+  function changeEditor(next: "username" | "password" | null) {
+    if (busy) return;
+    setError(null);
+    setNotice(null);
+    setEditing(next);
+  }
   return (
-    <section className="admin-page">
-      <PageHeader
-        title="安全状态"
-        description="管理当前管理员身份、登录验证与凭据"
-      />
-      <Feedback error={error} success={notice} />
-
-      <section className="surface-section">
-        <div className="section-heading">
-          <div className="section-heading__icon">
-            <ShieldCheck size={18} />
-          </div>
-          <div>
-            <h2>身份状态</h2>
-            <p>当前会话与权限信息</p>
-          </div>
-        </div>
-        <Descriptions bordered size="small" column={1} items={identityItems} />
-      </section>
-
-      {session.admin.role === "super_admin" ? (
-        <section className="surface-section setting-row">
-          <div>
-            <h2>登录验证码</h2>
-            <p>开启后，管理员登录时需要输入页面展示的 5 位验证码。</p>
-          </div>
-          <Switch
-            aria-label="要求图片验证码"
-            checked={captchaEnabled ?? false}
-            loading={busy === "captcha" || captchaEnabled === null}
-            disabled={busy !== null && busy !== "captcha"}
-            onChange={(checked) => void toggleCaptcha(checked)}
-            checkedChildren="开启"
-            unCheckedChildren="关闭"
+    <PageContainer
+      title="账号安全"
+      breadcrumb={{ items: adminBreadcrumb("security") }}
+    >
+      {!editing && <Feedback error={error} success={notice} />}
+      <Flex vertical gap={16}>
+        <ProCard
+          title="当前登录信息"
+          extra={<Tag color="blue">{ROLE_LABELS[session.admin.role]}</Tag>}
+        >
+          <Descriptions
+            className="admin-record"
+            size="small"
+            column={md ? 2 : 1}
+            items={identityItems}
           />
-        </section>
-      ) : (
-        <Alert type="info" showIcon message="登录验证码由超级管理员统一配置" />
-      )}
-
-      <div className="credential-layout">
-        <section className="surface-section">
-          <div className="section-heading">
-            <div className="section-heading__icon">
-              <UserRound size={18} />
+        </ProCard>
+        <ProCard title="安全设置">
+          <div className="control-stack">
+            <div className="control-row">
+              <div>
+                <strong>登录账号</strong>
+                <span>
+                  使用独立管理员账号登录，支持字母、数字、下划线和点。
+                </span>
+              </div>
+              <Button
+                disabled={!!busy}
+                onClick={() => changeEditor("username")}
+              >
+                修改账号
+              </Button>
             </div>
-            <div>
-              <h2>管理员账号</h2>
-              <p>账号不使用邮箱，可以随时修改。</p>
+            <div className="control-row">
+              <div>
+                <strong>登录密码</strong>
+                <span>修改后保留当前会话，撤销其他管理会话。</span>
+              </div>
+              <Button
+                disabled={!!busy}
+                onClick={() => changeEditor("password")}
+              >
+                修改密码
+              </Button>
+            </div>
+            <div className="control-row">
+              <div>
+                <strong>登录验证码</strong>
+                <span>
+                  {session.admin.role === "super_admin"
+                    ? "开启后，所有管理员登录时都需要输入 5 位图片验证码。"
+                    : "由超级管理员统一配置。"}
+                </span>
+              </div>
+              {session.admin.role === "super_admin" &&
+                (captchaError ? (
+                  <Typography.Text type="danger">
+                    {captchaError}
+                  </Typography.Text>
+                ) : (
+                  <Switch
+                    aria-label="要求图片验证码"
+                    checked={captchaEnabled ?? false}
+                    loading={busy === "captcha" || captchaEnabled === null}
+                    disabled={busy !== null || captchaEnabled === null}
+                    onChange={(checked) => void toggleCaptcha(checked)}
+                    checkedChildren="开启"
+                    unCheckedChildren="关闭"
+                  />
+                ))}
             </div>
           </div>
-          <Form
-            form={usernameForm}
+        </ProCard>
+      </Flex>
+      <Modal
+        title={editing === "username" ? "修改管理员账号" : "修改登录密码"}
+        open={!!editing}
+        footer={null}
+        destroyOnHidden
+        maskClosable={false}
+        onCancel={() => changeEditor(null)}
+      >
+        <Feedback error={error} />
+        {editing === "username" && (
+          <Form<UsernameFields>
+            disabled={!!busy}
+            preserve={false}
             layout="vertical"
             requiredMark={false}
             initialValues={{ username: session.admin.username }}
@@ -213,69 +265,67 @@ export function SecurityView({
               保存账号
             </Button>
           </Form>
-        </section>
-
-        <section className="surface-section">
-          <div className="section-heading">
-            <div className="section-heading__icon">
-              <KeyRound size={18} />
-            </div>
-            <div>
-              <h2>修改密码</h2>
-              <p>更新后保留当前会话并撤销其他会话。</p>
-            </div>
-          </div>
-          <Form
-            form={passwordForm}
-            layout="vertical"
-            requiredMark={false}
-            onFinish={(values) => void savePassword(values)}
-          >
-            <Form.Item
-              label="当前密码"
-              name="currentPassword"
-              rules={[{ required: true, message: "请输入当前密码" }]}
+        )}
+        {editing === "password" && (
+          <>
+            {" "}
+            <Typography.Paragraph type="secondary">
+              更新后将撤销其他管理会话。
+            </Typography.Paragraph>
+            <Form
+              form={passwordForm}
+              disabled={!!busy}
+              preserve={false}
+              layout="vertical"
+              requiredMark={false}
+              onFinish={(values) => void savePassword(values)}
             >
-              <Input.Password autoComplete="current-password" />
-            </Form.Item>
-            <Form.Item
-              label="新密码"
-              name="newPassword"
-              rules={[
-                { required: true, message: "请输入新密码" },
-                { min: 12, message: "新密码至少需要 12 位" },
-              ]}
-            >
-              <Input.Password autoComplete="new-password" />
-            </Form.Item>
-            <Form.Item
-              label="确认新密码"
-              name="confirmPassword"
-              dependencies={["newPassword"]}
-              rules={[
-                { required: true, message: "请再次输入新密码" },
-                ({ getFieldValue }) => ({
-                  validator(_, value) {
-                    return !value || getFieldValue("newPassword") === value
-                      ? Promise.resolve()
-                      : Promise.reject(new Error("两次输入的新密码不一致"));
-                  },
-                }),
-              ]}
-            >
-              <Input.Password autoComplete="new-password" />
-            </Form.Item>
-            <Button
-              type="primary"
-              htmlType="submit"
-              loading={busy === "password"}
-              disabled={busy !== null}
-            >
-              更新密码
-            </Button>
-          </Form>
-        </section>
-      </div>
-    </section>
+              <Form.Item
+                label="当前密码"
+                name="currentPassword"
+                rules={[{ required: true, message: "请输入当前密码" }]}
+              >
+                <Input.Password autoComplete="current-password" />
+              </Form.Item>
+              <Form.Item
+                label="新密码"
+                name="newPassword"
+                rules={[
+                  { required: true, message: "请输入新密码" },
+                  { min: 12, message: "新密码至少需要 12 位" },
+                ]}
+              >
+                <Input.Password autoComplete="new-password" />
+              </Form.Item>
+              <Form.Item
+                label="确认新密码"
+                name="confirmPassword"
+                dependencies={["newPassword"]}
+                rules={[
+                  { required: true, message: "请再次输入新密码" },
+                  ({ getFieldValue }) => ({
+                    validator(_, value) {
+                      return !value || getFieldValue("newPassword") === value
+                        ? Promise.resolve()
+                        : Promise.reject(new Error("两次输入的新密码不一致"));
+                    },
+                  }),
+                ]}
+              >
+                <Input.Password autoComplete="new-password" />
+              </Form.Item>
+              <Button
+                type="primary"
+                htmlType="submit"
+                loading={busy === "password"}
+                disabled={busy !== null}
+              >
+                更新密码
+              </Button>
+            </Form>
+          </>
+        )}
+      </Modal>
+    </PageContainer>
   );
 }

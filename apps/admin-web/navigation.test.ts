@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { navigationForRole } from "./src/navigation";
+import {
+  adminPath,
+  groupsForRole,
+  navigationForRole,
+  officialTabRedirect,
+  pageForPath,
+} from "./src/navigation";
+import { matchesModel } from "./src/officialModelFilters";
 import {
   formatBytes,
   formatDateTime,
@@ -15,29 +22,76 @@ test("admin navigation follows the existing RBAC projection", () => {
     [
       "dashboard",
       "users",
-      "announcements",
       "community",
-      "site",
+      "announcements",
       "official-generation",
+      "providers",
+      "credits",
+      "codes",
+      "site",
       "storage",
       "smtp",
       "updates",
-      "audit",
       "security",
+      "audit",
     ],
   );
   assert.deepEqual(
     navigationForRole("operator").map((item) => item.key),
-    ["dashboard", "announcements", "community", "site", "audit", "security"],
+    ["dashboard", "community", "announcements", "site", "security", "audit"],
   );
   assert.deepEqual(
     navigationForRole("support").map((item) => item.key),
-    ["dashboard", "users", "audit", "security"],
+    ["dashboard", "users", "security", "audit"],
   );
   assert.deepEqual(
     navigationForRole("auditor").map((item) => item.key),
-    ["dashboard", "audit", "security"],
+    ["dashboard", "security", "audit"],
   );
+});
+
+test("admin groups show each authorized page once and omit empty sections", () => {
+  assert.deepEqual(
+    groupsForRole("super_admin").map(({ key, children }) => [
+      key,
+      children.map((page) => page.key),
+    ]),
+    [
+      ["operations", ["users", "community", "announcements"]],
+      ["models", ["official-generation", "providers"]],
+      ["credits", ["credits", "codes"]],
+      ["settings", ["site", "storage", "smtp", "updates"]],
+      ["security", ["security", "audit"]],
+    ],
+  );
+  for (const role of [
+    "super_admin",
+    "operator",
+    "support",
+    "auditor",
+  ] as const) {
+    const groups = groupsForRole(role);
+    assert.ok(groups.every(({ children }) => children.length > 0));
+    assert.deepEqual(
+      groups.flatMap(({ children }) => children),
+      navigationForRole(role).filter(({ key }) => key !== "dashboard"),
+    );
+  }
+});
+
+test("deep links select the matching menu entry and preserve old model bookmarks", () => {
+  for (const page of navigationForRole("super_admin")) {
+    assert.equal(pageForPath(page.path)?.key, page.key);
+  }
+  assert.equal(pageForPath("/users/123")?.key, "users");
+  assert.equal(pageForPath("/SETTINGS/SITE/")?.key, "site");
+  assert.equal(pageForPath("/unknown"), undefined);
+  assert.equal(officialTabRedirect("providers"), "/models/providers");
+  assert.equal(officialTabRedirect("credits"), "/credits/rules");
+  assert.equal(officialTabRedirect("codes"), "/credits/codes");
+  for (const tab of [null, "models", "unknown", "//external"]) {
+    assert.equal(officialTabRedirect(tab), null);
+  }
 });
 
 test("admin labels cover every role and managed user status", () => {
@@ -62,4 +116,36 @@ test("admin formatters keep compact operational values readable", () => {
   assert.equal(formatPercent(20, 0), "20%");
   assert.equal(formatPercent(0.0089), "0.01%");
   assert.equal(formatDateTime(null), "-");
+});
+
+test("admin routes are unique, with nested settings limited to the current role", () => {
+  const paths = navigationForRole("super_admin").map(({ key }) =>
+    adminPath(key),
+  );
+  assert.equal(new Set(paths).size, paths.length);
+  assert.ok(paths.includes("/users"));
+  assert.ok(paths.includes("/official-generation"));
+  assert.deepEqual(
+    navigationForRole("operator")
+      .map(({ key }) => adminPath(key))
+      .filter((path) => path.startsWith("/settings/")),
+    ["/settings/site"],
+  );
+});
+
+test("model filters combine status, keyword and provider", () => {
+  const model = {
+    name: "风景",
+    upstreamModelId: "Landscape-1",
+    providerRevisionId: "A",
+    status: "disabled",
+  } as const;
+  assert.ok(matchesModel(model, { keyword: " 风景 ", status: "disabled" }));
+  assert.ok(
+    matchesModel(model, { keyword: "LANdscape", providerRevisionId: "A" }),
+  );
+  assert.ok(
+    !matchesModel(model, { keyword: "Landscape", providerRevisionId: "B" }),
+  );
+  assert.ok(!matchesModel(model, { status: "active" }));
 });

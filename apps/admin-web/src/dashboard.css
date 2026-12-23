@@ -1,0 +1,250 @@
+.overview {
+  container: overview / inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+.overview-updated {
+  color: #687386;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.overview-metrics,
+.overview-analysis,
+.overview-resources {
+  display: grid;
+  gap: 16px;
+}
+
+.overview-metrics {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.overview-analysis {
+  grid-template-columns: minmax(0, 1.85fr) minmax(324px, 1fr);
+}
+
+.overview-resources {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.overview .ant-pro-card {
+  min-width: 0;
+}
+
+.overview-metrics .ant-pro-statistic-card-content {
+  align-items: center;
+  justify-content: space-between;
+}
+
+.overview-metrics .ant-pro-statistic-card-chart {
+  margin: 6px 0 0;
+}
+
+.overview-metrics .ant-pro-statistic-card-footer {
+  padding-block-start: 8px;
+  margin-block-start: 6px;
+  border-top: 1px solid #f0f0f0;
+}
+
+.overview-metrics .ant-pro-statistic-card-footer .ant-typography {
+  font-size: 13px;
+}
+
+.overview-icon,
+.overview-service-icon {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: color-mix(in srgb, currentColor 9%, white);
+  font-size: 22px;
+}
+
+.overview-chart {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  min-width: 0;
+  height: 220px;
+  margin-top: 8px;
+}
+
+.overview-quality {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: clamp(18px, 3cqw, 42px);
+  padding-block: 10px 22px;
+}
+
+.overview-quality .ant-progress-text strong {
+  font-size: 23px;
+  font-weight: 600;
+  color: #172033;
+}
+
+.overview-list {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+}
+
+.overview-list > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.overview-list dt {
+  color: #687386;
+}
+
+.overview-list dd {
+  margin: 0;
+  font-weight: 500;
+  text-align: right;
+}
+
+.overview-quality-info {
+  padding-top: 16px;
+  border-top: 1px solid #f0f0f0;
+}
+
+.overview-storage {
+  margin-top: 18px;
+}
+
+.overview-service-icon {
+  width: 36px;
+  border-radius: 8px;
+  color: #547098;
+  font-size: 18px;
+}
+
+.overview-resources .ant-pro-card-extra a {
+  font-size: 13px;
+}
+
+.overview-resources .anticon-right {
+  font-size: 11px;
+}
+
+@container overview (max-width: 939px) {
+  .overview .ant-pro-card-header {
+    padding: 16px 16px 0;
+  }
+
+  .overview .ant-pro-card-body {
+    padding: 16px;
+  }
+
+  .overview-icon {
+    width: 36px;
+    font-size: 18px;
+  }
+}
+
+@container overview (max-width: 805px) {
+  .overview-metrics,
+  .overview-analysis,
+  .overview-resources {
+    gap: 12px;
+  }
+
+  .overview-analysis {
+    grid-template-columns: minmax(0, 1fr) 302px;
+  }
+}
+
+@container overview (max-width: 735px) {
+  .overview-resources {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .overview-resources > :last-child {
+    grid-column: 1 / -1;
+  }
+}
+
+@container overview (max-width: 695px) {
+  .overview-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .overview-analysis {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .overview-quality {
+    padding-inline: 6%;
+    gap: 12%;
+  }
+}
+
+@container overview (max-width: 560px) {
+  .overview-resources {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .overview-quality {
+    padding-inline: 0;
+    gap: 7%;
+  }
+
+  .overview-chart {
+    height: 190px;
+  }
+
+  .overview-trend .ant-pro-card-header {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .overview-trend .ant-segmented-item-label {
+    padding-inline: 8px;
+  }
+
+  .overview-icon {
+    width: 30px;
+    font-size: 16px;
+  }
+
+  .overview-metrics .ant-pro-card-body {
+    padding: 12px;
+  }
+
+  .overview-metrics .ant-pro-statistic-card-footer {
+    padding-block-start: 6px;
+    margin-block-start: 2px;
+  }
+
+  .overview-metrics .ant-pro-statistic-card-footer .ant-typography {
+    font-size: 12px;
+  }
+}
+
+@container overview (max-width: 335px) {
+  .overview-icon {
+    display: none;
+  }
+
+  .overview .ant-pro-card-body {
+    padding: 12px;
+  }
+}
+
+@media (max-width: 640px) {
+  .overview-updated span {
+    display: none;
+  }
+
+  .overview-updated {
+    font-size: 12px;
+  }
+}

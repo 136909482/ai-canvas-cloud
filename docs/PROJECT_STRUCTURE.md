@@ -112,7 +112,13 @@ IndexedDB/WebCrypto 明文边界集中在 Vault 与任务快照模块。普通�
 - `server/modules/official-generation`：用户偏好、积分账户/流水、兑换与持久任务结算，以及 PostgreSQL 任务领取和上游执行。
 - `server/modules/admin/officialGenerationAdminService.ts`：Provider 不可变修订、模型与价格、注册赠送、兑换批次和用户积分调整。
 - `apps/web/src/features/officialGeneration`：普通用户 API 客户端、来源安全的模型引用、积分中心和顶栏余额。
-- `apps/admin-web/src/OfficialGenerationView.tsx`：超级管理员的 Provider、模型、价格和兑换码操作界面。
+- `apps/admin-web/src/App.tsx` 在会话确认后加载 `AdminConsole.tsx` 和 `AdminShell.tsx`。React Router 的 Hash 路由、ProLayout 分组菜单和 `adminBreadcrumb.tsx` 的面包屑共用 `navigation.ts` 的页面定义。运营概览为一级入口，其他页面按日常运营、模型管理、积分管理、系统设置、安全与审计分组。路由和菜单按角色过滤，页面通过 Refine 检查操作权限，最终授权由 Admin API 执行。
+- `apps/admin-web/src/DashboardView.tsx` 使用 Admin API 的运营聚合展示今日指标、用户活跃、存储和服务状态。`DashboardTrend.tsx` 复用同一份近七日数据展示总量、分类和逐日明细，统计展示逻辑集中在 `dashboardModel.ts`。
+- `apps/admin-web/src/UsersView.tsx` 和 `UserDetailView.tsx` 负责用户检索、分页和详情操作。搜索条件只保留在当前列表的内存中。
+- `apps/admin-web/src/CommunityModerationView.tsx` 按待审核、待处理举报、已发布和历史归档组织社区内容，当前列表由路由查询参数选定。
+- `apps/admin-web/src/AnnouncementsView.tsx` 管理通知草稿、预览、发布和下线，`announcementModel.ts` 负责列表筛选与排序。`AuditView.tsx` 通过 Admin API 按动作和结果检索审计事件，使用游标翻页。
+- `apps/admin-web/src/SiteConfigView.tsx` 跨标签页保留网站设置并统一发布修订。`ObjectStorageSettingsView.tsx`、`SmtpSettingsView.tsx` 和 `SystemUpdateView.tsx` 分别管理存储、邮件和在线更新。`LoginScreen.tsx` 按需加载登录表单，`SecurityView.tsx` 管理当前账号和管理员登录验证设置。
+- `apps/admin-web/src/OfficialGenerationView.tsx` 按独立路由加载官方模型、服务商、积分规则和兑换码批次，兼容旧版 `#/official-generation?tab=…` 链接。
 
 `server/modules/community/` 独占公开昵称、投稿资格、帖子状态机（含作者编辑重审）、撤回和举报；`apps/api/src/fastify/routes/community.ts` 提供资料、投稿、编辑、我的投稿、撤回和举报路由。`apps/admin-api/src/fastify/routes/community.ts` 提供审核和举报处理路由。Web 在设置页个人资料分页管理用户昵称，社区投稿分页展示投稿须知和我的投稿（可编辑/撤回），并在有稳定 Cloud asset ID 的图片节点工具栏提供投稿入口。社区复用 `auth`、`workspaces` 和 `assets` 的授权与资产能力，不直接修改项目图；Admin 只读审核所需的最小社区字段，不读取 Provider Vault、项目正文或对象 key，社区列表不依赖浏览器本地生成任务。
 

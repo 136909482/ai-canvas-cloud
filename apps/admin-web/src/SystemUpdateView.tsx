@@ -1,16 +1,22 @@
 import { useEffect, useState } from "react";
 import type { SystemUpdateStatusResponse } from "@ai-canvas-cloud/contracts";
-import { Button, Modal, Tag } from "antd";
 import {
-  CheckCircle2,
-  CircleAlert,
-  Download,
-  LoaderCircle,
-  RefreshCw,
-  ServerCog,
-} from "lucide-react";
+  Alert,
+  Button,
+  Descriptions,
+  Flex,
+  Grid,
+  Modal,
+  Skeleton,
+  Tag,
+  Typography,
+} from "antd";
+import { PageContainer, ProCard } from "@ant-design/pro-components";
+import { DownloadOutlined, ReloadOutlined } from "@ant-design/icons";
 import { adminApi } from "./api";
-import { Feedback, PageHeader } from "./components";
+import { Feedback } from "./components";
+import { adminBreadcrumb } from "./adminBreadcrumb";
+import { formatDateTime } from "./uiModel";
 
 const STATE_LABELS: Record<SystemUpdateStatusResponse["state"], string> = {
   idle: "空闲",
@@ -24,8 +30,14 @@ function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : "系统更新服务暂时不可用";
 }
 
-function shortDigest(digest: string | null) {
-  return digest ? `${digest.slice(0, 19)}...${digest.slice(-8)}` : "-";
+function digest(value: string | null) {
+  return value ? (
+    <Typography.Text className="admin-record" code copyable>
+      {value}
+    </Typography.Text>
+  ) : (
+    <Typography.Text type="secondary">暂无镜像信息</Typography.Text>
+  );
 }
 
 function statusColor(state: SystemUpdateStatusResponse["state"]) {
@@ -36,6 +48,7 @@ function statusColor(state: SystemUpdateStatusResponse["state"]) {
 }
 
 export function SystemUpdateView() {
+  const { md } = Grid.useBreakpoint();
   const [status, setStatus] = useState<SystemUpdateStatusResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [requesting, setRequesting] = useState(false);
@@ -78,7 +91,14 @@ export function SystemUpdateView() {
           const result = await adminApi.requestSystemUpdate();
           setStatus((current) =>
             current
-              ? { ...current, state: result.state, requestId: result.requestId }
+              ? {
+                  ...current,
+                  state: result.state,
+                  requestId: result.requestId,
+                  startedAt: null,
+                  finishedAt: null,
+                  message: null,
+                }
               : current,
           );
         } catch (cause) {
@@ -92,102 +112,133 @@ export function SystemUpdateView() {
   }
 
   const busy = status?.state === "queued" || status?.state === "running";
-  const stateIcon = busy ? (
-    <LoaderCircle className="system-update-spin" size={20} />
-  ) : status?.state === "failed" ? (
-    <CircleAlert size={20} />
-  ) : (
-    <CheckCircle2 size={20} />
-  );
-
+  const summary = !status?.enabled
+    ? "当前环境未启用在线更新"
+    : busy
+      ? STATE_LABELS[status.state]
+      : status.state === "failed"
+        ? "上次更新未完成"
+        : status.updateAvailable
+          ? "发现可用更新"
+          : status.currentDigest && status.latestDigest
+            ? "已是最新版本"
+            : "暂无可比较的镜像";
   return (
-    <main className="admin-page system-update-page">
-      <PageHeader
-        title="系统更新"
-        description="单机部署版本与发布状态"
-        extra={
-          <Button
-            icon={<RefreshCw size={16} />}
-            loading={loading}
-            onClick={() => void refresh()}
-          >
-            检查更新
-          </Button>
-        }
-      />
-      <Feedback error={error} />
-
-      <section className="surface-section system-update-overview">
-        <header className="system-update-heading">
-          <span className="section-heading__icon">
-            <ServerCog size={18} />
-          </span>
-          <div>
-            <strong>发布状态</strong>
-            <span>
-              {status?.checkedAt
-                ? new Date(status.checkedAt).toLocaleString()
-                : "-"}
-            </span>
-          </div>
-          <Tag color={statusColor(status?.state ?? "idle")}>
-            {STATE_LABELS[status?.state ?? "idle"]}
-          </Tag>
-        </header>
-
-        <div className="system-update-digests">
-          <div>
-            <span>当前镜像</span>
-            <strong title={status?.currentDigest ?? undefined}>
-              {shortDigest(status?.currentDigest ?? null)}
-            </strong>
-          </div>
-          <div>
-            <span>最新镜像</span>
-            <strong title={status?.latestDigest ?? undefined}>
-              {shortDigest(status?.latestDigest ?? null)}
-            </strong>
-          </div>
-        </div>
-
-        <div
-          className={`system-update-state system-update-state--${status?.state ?? "idle"}`}
+    <PageContainer
+      title="系统更新"
+      breadcrumb={{ items: adminBreadcrumb("updates") }}
+      extra={
+        <Button
+          icon={<ReloadOutlined />}
+          loading={loading}
+          disabled={requesting}
+          onClick={() => void refresh()}
         >
-          <span>{stateIcon}</span>
-          <div>
-            <strong>
-              {!status?.enabled
-                ? "当前环境未启用在线更新"
-                : busy
-                  ? "正在执行发布流程"
-                  : status.updateAvailable
-                    ? "发现新版本"
-                    : status.state === "failed"
-                      ? "更新未完成"
-                      : "已是最新版本"}
-            </strong>
-            <span>
-              {busy
-                ? "拉取、备份、迁移与健康检查正在进行"
-                : status?.finishedAt
-                  ? new Date(status.finishedAt).toLocaleString()
-                  : ""}
-            </span>
-          </div>
-        </div>
-
-        <footer className="system-update-actions">
-          <Button
-            type="primary"
-            icon={<Download size={16} />}
-            disabled={!status?.enabled || !status.updateAvailable || busy}
-            loading={requesting}
-            onClick={requestUpdate}
+          检查更新
+        </Button>
+      }
+    >
+      <Feedback error={error} />
+      {status ? (
+        <Flex vertical gap={16}>
+          <ProCard
+            title="版本信息"
+            extra={
+              <Tag color={status.enabled ? "success" : "default"}>
+                {status.enabled ? "在线更新已启用" : "在线更新未启用"}
+              </Tag>
+            }
           >
-            拉取并更新
-          </Button>
-        </footer>
-      </section>
-    </main>
+            <Flex vertical gap={20}>
+              <Alert
+                showIcon
+                type={
+                  status.state === "failed"
+                    ? "error"
+                    : status.enabled &&
+                        !busy &&
+                        !status.updateAvailable &&
+                        !!status.latestDigest &&
+                        !!status.currentDigest
+                      ? "success"
+                      : "info"
+                }
+                message={summary}
+                description={
+                  busy
+                    ? "正在自动刷新发布进度，更新期间服务可能短暂断开。"
+                    : `上次检查于 ${formatDateTime(status.checkedAt)}`
+                }
+              />
+              <Descriptions layout="vertical" column={md ? 2 : 1} size="small">
+                <Descriptions.Item label="当前镜像">
+                  {digest(status.currentDigest)}
+                </Descriptions.Item>
+                <Descriptions.Item label="最新镜像">
+                  {digest(status.latestDigest)}
+                </Descriptions.Item>
+              </Descriptions>
+              <Flex justify="end">
+                <Button
+                  type="primary"
+                  icon={<DownloadOutlined />}
+                  disabled={
+                    !status.enabled ||
+                    !status.updateAvailable ||
+                    busy ||
+                    loading ||
+                    !!error
+                  }
+                  loading={requesting}
+                  onClick={requestUpdate}
+                >
+                  拉取并更新
+                </Button>
+              </Flex>
+            </Flex>
+          </ProCard>
+          <ProCard
+            title="最近一次更新"
+            extra={
+              <Tag color={statusColor(status.state)}>
+                {STATE_LABELS[status.state]}
+              </Tag>
+            }
+          >
+            {status.requestId || status.startedAt || status.finishedAt ? (
+              <Descriptions
+                column={md ? 2 : 1}
+                size="small"
+                className="admin-record"
+              >
+                <Descriptions.Item label="开始时间">
+                  {formatDateTime(status.startedAt)}
+                </Descriptions.Item>
+                <Descriptions.Item label="完成时间">
+                  {formatDateTime(status.finishedAt)}
+                </Descriptions.Item>
+                <Descriptions.Item label="请求 ID" span={2}>
+                  {status.requestId ? (
+                    <Typography.Text copyable>
+                      {status.requestId}
+                    </Typography.Text>
+                  ) : (
+                    "—"
+                  )}
+                </Descriptions.Item>
+              </Descriptions>
+            ) : (
+              <Typography.Text type="secondary">暂无更新记录</Typography.Text>
+            )}
+          </ProCard>
+        </Flex>
+      ) : (
+        loading && (
+          <ProCard>
+            <Skeleton active paragraph={{ rows: 6 }} />
+          </ProCard>
+        )
+      )}
+    </PageContainer>
   );
 }

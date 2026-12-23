@@ -1,50 +1,34 @@
 import type { ReactNode } from "react";
 import type { AdminManagedUserStatus } from "@ai-canvas-cloud/contracts";
-import { Alert, Button, Empty, Skeleton, Tag } from "antd";
-import { ArrowLeft, TriangleAlert } from "lucide-react";
+import { Alert, Empty, Flex, Skeleton, Tag, Typography } from "antd";
+import { TriangleAlert } from "lucide-react";
 import { USER_STATUS_LABELS } from "./uiModel";
-
-export function Brand({ compact = false }: { compact?: boolean }) {
-  return (
-    <div className={`admin-brand${compact ? " admin-brand--compact" : ""}`}>
-      <img src="/brand/ai-canvas-mark.png" alt="" />
-      <div>
-        <strong>AI Canvas</strong>
-        <span>管理控制台</span>
-      </div>
-    </div>
-  );
-}
 
 export function PageHeader({
   title,
   description,
   extra,
-  onBack,
 }: {
   title: string;
   description?: string;
   extra?: ReactNode;
-  onBack?: () => void;
 }) {
   return (
-    <header className="page-header">
-      <div className="page-header__identity">
-        {onBack ? (
-          <Button
-            type="text"
-            icon={<ArrowLeft size={18} />}
-            onClick={onBack}
-            aria-label="返回"
-          />
-        ) : null}
-        <div>
-          <h1>{title}</h1>
-          {description ? <p>{description}</p> : null}
-        </div>
-      </div>
-      {extra ? <div className="page-header__extra">{extra}</div> : null}
-    </header>
+    <Flex
+      justify="space-between"
+      align="center"
+      gap={12}
+      wrap
+      className="admin-summary"
+    >
+      <Flex vertical gap={4}>
+        <Typography.Text strong>{title}</Typography.Text>
+        {description && (
+          <Typography.Text type="secondary">{description}</Typography.Text>
+        )}
+      </Flex>
+      {extra}
+    </Flex>
   );
 }
 

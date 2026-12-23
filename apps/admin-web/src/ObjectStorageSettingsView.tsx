@@ -12,22 +12,18 @@ import {
   Input,
   Modal,
   Skeleton,
-  Space,
+  Descriptions,
+  Flex,
+  Typography,
   Switch,
   Tag,
 } from "antd";
-import {
-  DatabaseZap,
-  HardDrive,
-  RotateCcw,
-  Save,
-  ScanSearch,
-  ShieldCheck,
-  Trash2,
-} from "lucide-react";
+import { DatabaseZap, RotateCcw, Save, ScanSearch, Trash2 } from "lucide-react";
 import { adminApi, AdminApiError } from "./api";
-import { AccessDenied, Feedback, PageHeader } from "./components";
-import { formatBytes } from "./uiModel";
+import { AccessDenied, Feedback } from "./components";
+import { PageContainer, ProCard } from "@ant-design/pro-components";
+import { adminBreadcrumb } from "./adminBreadcrumb";
+import { formatBytes, formatDateTime } from "./uiModel";
 
 interface FormFields {
   endpoint: string;
@@ -90,6 +86,7 @@ export function ObjectStorageSettingsView() {
   const [form] = Form.useForm<FormFields>();
   const [settings, setSettings] =
     useState<ObjectStorageSettingsResponse | null>(null);
+  const [retry, setRetry] = useState(0);
   const [loading, setLoading] = useState(true);
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState<BusyAction>(null);
@@ -101,6 +98,8 @@ export function ObjectStorageSettingsView() {
   useEffect(() => {
     if (!access?.can) return;
     let active = true;
+    setLoading(true);
+    setError(null);
     void adminApi
       .objectStorageSettings()
       .then((value) => {
@@ -116,7 +115,7 @@ export function ObjectStorageSettingsView() {
     return () => {
       active = false;
     };
-  }, [access?.can, form]);
+  }, [access?.can, retry]);
 
   useEffect(() => {
     if (settings && !loading) form.setFieldsValue(formValues(settings));
@@ -165,10 +164,11 @@ export function ObjectStorageSettingsView() {
       const input = await currentInput();
       const updated = await adminApi.publishObjectStorageSettings(input);
       setSettings(updated);
+      setCleanupSummary(null);
       form.setFieldsValue({
         ...formValues(updated),
-        accessKeyId: input.accessKeyId,
-        secretAccessKey: input.secretAccessKey,
+        accessKeyId: "",
+        secretAccessKey: "",
       });
       setDirty(false);
       setNotice("对象存储配置已验证并发布。后端将在数秒内切换。");
@@ -194,7 +194,12 @@ export function ObjectStorageSettingsView() {
             expectedRevisionId: settings.revisionId!,
           });
           setSettings(updated);
-          form.setFieldsValue(formValues(updated));
+          setCleanupSummary(null);
+          form.setFieldsValue({
+            ...formValues(updated),
+            accessKeyId: "",
+            secretAccessKey: "",
+          });
           setDirty(false);
           setNotice("已恢复使用容器环境变量中的对象存储配置。 ");
         } catch (cause) {
@@ -265,43 +270,33 @@ export function ObjectStorageSettingsView() {
   const identityLocked = Boolean(settings?.identityLocked);
 
   return (
-    <section className="admin-page object-storage-settings-page">
-      <PageHeader
-        title="对象存储"
-        description="管理画布图片、视频和迁移包使用的私有 OSS 存储"
-        extra={
-          <Space size={8} wrap>
-            <Tag
-              color={
-                managed ? "success" : unconfigured ? "warning" : "processing"
-              }
-            >
-              {managed ? "后台托管" : unconfigured ? "尚未配置" : "环境配置"}
-            </Tag>
-            <Button
-              icon={<DatabaseZap size={16} />}
-              loading={busy === "test"}
-              disabled={loading || (busy !== null && busy !== "test")}
-              onClick={() => void testConnection()}
-            >
-              测试连接
-            </Button>
-          </Space>
-        }
-      />
+    <PageContainer
+      title="对象存储"
+      breadcrumb={{ items: adminBreadcrumb("storage") }}
+      extra={
+        <Button
+          icon={<DatabaseZap size={16} />}
+          loading={busy === "test"}
+          disabled={!settings || loading || (busy !== null && busy !== "test")}
+          onClick={() => void testConnection()}
+        >
+          测试连接
+        </Button>
+      }
+    >
       <Feedback error={error} success={notice} />
       {unconfigured ? (
         <Alert
-          className="storage-lock-alert"
+          className="page-feedback"
           type="info"
           showIcon
           message="对象存储尚未配置"
-          description="请填写 OSS 连接信息并保存启用；在此之前，图片和视频上传功能不可用。"
+          description="请填写 OSS 连接信息并保存启用。配置完成前，图片和视频上传功能不可用。"
         />
       ) : null}
       {identityLocked ? (
         <Alert
-          className="storage-lock-alert"
+          className="page-feedback"
           type="warning"
           showIcon
           message="存储身份已锁定"
@@ -309,262 +304,306 @@ export function ObjectStorageSettingsView() {
         />
       ) : null}
 
-      <section className="surface-section storage-config-section">
-        <div className="section-heading">
-          <div className="section-heading__icon">
-            <ShieldCheck size={18} />
-          </div>
-          <div>
-            <h2>OSS 连接配置</h2>
-            <p>凭据加密保存且不会回显</p>
-          </div>
-        </div>
-        {loading ? (
+      {loading ? (
+        <ProCard>
           <Skeleton active paragraph={{ rows: 7 }} />
-        ) : (
-          <Form
-            form={form}
-            layout="vertical"
-            requiredMark={false}
-            onValuesChange={() => setDirty(true)}
+        </ProCard>
+      ) : !settings ? (
+        <Button onClick={() => setRetry((value) => value + 1)}>
+          重新加载配置
+        </Button>
+      ) : (
+        <div className="admin-settings-columns">
+          <ProCard
+            title="OSS 连接配置"
+            extra={dirty ? <Tag color="warning">未保存</Tag> : null}
           >
-            <div className="storage-form-grid">
-              <Form.Item
-                className="storage-form-grid__wide"
-                label="OSS Endpoint"
-                name="endpoint"
-                rules={[
-                  {
-                    required: true,
-                    type: "url",
-                    message: "请输入有效的 Endpoint",
-                  },
-                ]}
-              >
-                <Input
-                  disabled={identityLocked}
-                  autoComplete="off"
-                  placeholder="https://oss-cn-hangzhou.aliyuncs.com"
-                />
-              </Form.Item>
-              <Form.Item
-                label="Region"
-                name="region"
-                rules={[{ required: true, message: "请输入 Region" }]}
-              >
-                <Input
-                  disabled={identityLocked}
-                  autoComplete="off"
-                  placeholder="cn-hangzhou"
-                />
-              </Form.Item>
-              <Form.Item
-                label="Bucket"
-                name="bucket"
-                rules={[{ required: true, message: "请输入 Bucket" }]}
-              >
-                <Input
-                  disabled={identityLocked}
-                  autoComplete="off"
-                  placeholder="ai-canvas-assets"
-                />
-              </Form.Item>
-              <Form.Item
-                className="storage-form-grid__wide"
-                label="签名访问 Endpoint"
-                name="publicEndpoint"
-                rules={[
-                  {
-                    required: true,
-                    type: "url",
-                    message: "请输入有效的访问 Endpoint",
-                  },
-                ]}
-              >
-                <Input
-                  autoComplete="off"
-                  placeholder="https://oss-cn-hangzhou.aliyuncs.com"
-                />
-              </Form.Item>
-              <Form.Item
-                className="storage-form-grid__wide"
-                label="浏览器访问 Origin"
-                name="publicOrigin"
-                rules={[
-                  {
-                    required: true,
-                    type: "url",
-                    message: "请输入有效的 HTTPS Origin",
-                  },
-                ]}
-              >
-                <Input
-                  autoComplete="off"
-                  placeholder="https://bucket.oss-cn-hangzhou.aliyuncs.com"
-                />
-              </Form.Item>
-              <Form.Item
-                label="AccessKey ID"
-                name="accessKeyId"
-                rules={
-                  needsCredentials
-                    ? [
-                        {
-                          required: true,
-                          message: "首次托管必须填写 AccessKey ID",
-                        },
-                      ]
-                    : []
-                }
-              >
-                <Input.Password
-                  autoComplete="new-password"
-                  placeholder={
-                    managed ? "已保存，留空不修改" : "请输入 RAM AccessKey ID"
-                  }
-                />
-              </Form.Item>
-              <Form.Item
-                label="AccessKey Secret"
-                name="secretAccessKey"
-                rules={
-                  needsCredentials
-                    ? [
-                        {
-                          required: true,
-                          message: "首次托管必须填写 AccessKey Secret",
-                        },
-                      ]
-                    : []
-                }
-              >
-                <Input.Password
-                  autoComplete="new-password"
-                  placeholder={
-                    managed
-                      ? "已保存，留空不修改"
-                      : "请输入 RAM AccessKey Secret"
-                  }
-                />
-              </Form.Item>
-              <Form.Item
-                className="storage-switch-field"
-                label="路径样式"
-                name="forcePathStyle"
-                valuePropName="checked"
-              >
-                <Switch
-                  disabled={identityLocked}
-                  checkedChildren="Path"
-                  unCheckedChildren="Virtual Host"
-                />
-              </Form.Item>
-            </div>
-            <div className="storage-form-actions">
-              {managed && settings?.environmentFallbackConfigured ? (
-                <Button
-                  icon={<RotateCcw size={16} />}
-                  loading={busy === "restore"}
-                  disabled={busy !== null && busy !== "restore"}
-                  onClick={restoreEnvironment}
+            <Form
+              form={form}
+              layout="vertical"
+              requiredMark={false}
+              disabled={busy !== null}
+              onValuesChange={() => setDirty(true)}
+            >
+              <div className="admin-form-grid">
+                <Form.Item
+                  className="admin-form-grid__wide"
+                  label="OSS Endpoint"
+                  name="endpoint"
+                  rules={[
+                    {
+                      required: true,
+                      type: "url",
+                      message: "请输入有效的 Endpoint",
+                    },
+                  ]}
                 >
-                  恢复环境配置
+                  <Input
+                    disabled={identityLocked}
+                    autoComplete="off"
+                    placeholder="https://oss-cn-hangzhou.aliyuncs.com"
+                  />
+                </Form.Item>
+                <Form.Item
+                  label="区域 Region"
+                  name="region"
+                  rules={[{ required: true, message: "请输入 Region" }]}
+                >
+                  <Input
+                    disabled={identityLocked}
+                    autoComplete="off"
+                    placeholder="cn-hangzhou"
+                  />
+                </Form.Item>
+                <Form.Item
+                  label="存储桶 Bucket"
+                  name="bucket"
+                  rules={[{ required: true, message: "请输入 Bucket" }]}
+                >
+                  <Input
+                    disabled={identityLocked}
+                    autoComplete="off"
+                    placeholder="ai-canvas-assets"
+                  />
+                </Form.Item>
+                <Form.Item
+                  className="admin-form-grid__wide"
+                  label="签名访问 Endpoint"
+                  name="publicEndpoint"
+                  rules={[
+                    {
+                      required: true,
+                      type: "url",
+                      message: "请输入有效的访问 Endpoint",
+                    },
+                  ]}
+                >
+                  <Input
+                    autoComplete="off"
+                    placeholder="https://oss-cn-hangzhou.aliyuncs.com"
+                  />
+                </Form.Item>
+                <Form.Item
+                  className="admin-form-grid__wide"
+                  label="浏览器访问 Origin"
+                  name="publicOrigin"
+                  rules={[
+                    {
+                      required: true,
+                      type: "url",
+                      message: "请输入有效的 HTTPS Origin",
+                    },
+                  ]}
+                >
+                  <Input
+                    autoComplete="off"
+                    placeholder="https://bucket.oss-cn-hangzhou.aliyuncs.com"
+                  />
+                </Form.Item>
+                <Typography.Text
+                  strong
+                  className="admin-form-grid__wide admin-group-title"
+                >
+                  访问凭据
+                </Typography.Text>
+                <Form.Item
+                  label="AccessKey ID"
+                  name="accessKeyId"
+                  dependencies={["secretAccessKey"]}
+                  rules={[
+                    ({ getFieldValue }) => ({
+                      required:
+                        needsCredentials ||
+                        !!getFieldValue("secretAccessKey")?.trim(),
+                      whitespace: true,
+                      message: needsCredentials
+                        ? "首次托管必须填写 AccessKey ID"
+                        : "请同时填写两项访问凭据，或同时留空",
+                    }),
+                  ]}
+                >
+                  <Input.Password
+                    autoComplete="new-password"
+                    placeholder={
+                      managed ? "已保存，留空不修改" : "请输入 RAM AccessKey ID"
+                    }
+                  />
+                </Form.Item>
+                <Form.Item
+                  label="AccessKey Secret"
+                  name="secretAccessKey"
+                  dependencies={["accessKeyId"]}
+                  rules={[
+                    ({ getFieldValue }) => ({
+                      required:
+                        needsCredentials ||
+                        !!getFieldValue("accessKeyId")?.trim(),
+                      whitespace: true,
+                      message: needsCredentials
+                        ? "首次托管必须填写 AccessKey Secret"
+                        : "请同时填写两项访问凭据，或同时留空",
+                    }),
+                  ]}
+                >
+                  <Input.Password
+                    autoComplete="new-password"
+                    placeholder={
+                      managed
+                        ? "已保存，留空不修改"
+                        : "请输入 RAM AccessKey Secret"
+                    }
+                  />
+                </Form.Item>
+                <Form.Item
+                  className="storage-switch-field"
+                  label="路径样式"
+                  name="forcePathStyle"
+                  valuePropName="checked"
+                >
+                  <Switch
+                    disabled={identityLocked}
+                    checkedChildren="Path"
+                    unCheckedChildren="Virtual Host"
+                  />
+                </Form.Item>
+              </div>
+              <Flex align="center" wrap justify="space-between" gap={12}>
+                {managed && settings?.environmentFallbackConfigured ? (
+                  <Button
+                    icon={<RotateCcw size={16} />}
+                    loading={busy === "restore"}
+                    disabled={busy !== null && busy !== "restore"}
+                    onClick={restoreEnvironment}
+                  >
+                    恢复环境配置
+                  </Button>
+                ) : (
+                  <span />
+                )}
+                <Button
+                  type="primary"
+                  icon={<Save size={16} />}
+                  loading={busy === "save"}
+                  disabled={!dirty || (busy !== null && busy !== "save")}
+                  onClick={() => void save()}
+                >
+                  保存并启用
                 </Button>
-              ) : (
-                <span />
-              )}
-              <Button
-                type="primary"
-                icon={<Save size={16} />}
-                loading={busy === "save"}
-                disabled={!dirty || (busy !== null && busy !== "save")}
-                onClick={() => void save()}
-              >
-                保存并启用
-              </Button>
-            </div>
-          </Form>
-        )}
-      </section>
-
-      {!unconfigured ? (
-        <section className="surface-section asset-cleanup-section">
-          <div className="section-heading asset-cleanup-heading">
-            <div className="section-heading__icon">
-              <HardDrive size={18} />
-            </div>
-            <div>
-              <h2>无引用资产清理</h2>
-              <p>仅处理超过 7 天且未被当前画布或有效保存点引用的文件</p>
-            </div>
-          </div>
-
-          <div className="asset-cleanup-summary" aria-live="polite">
-            <div>
-              <span>
-                {cleanupSummary?.mode === "apply" ? "本次删除" : "可清理文件"}
-              </span>
-              <strong>
-                {cleanupSummary
-                  ? cleanupSummary.mode === "apply"
-                    ? cleanupSummary.deletedObjectCount
-                    : cleanupSummary.reclaimableObjectCount
-                  : "--"}
-              </strong>
-            </div>
-            <div>
-              <span>
-                {cleanupSummary?.mode === "apply" ? "已释放" : "预计释放"}
-              </span>
-              <strong>
-                {cleanupSummary
-                  ? formatBytes(
-                      cleanupSummary.mode === "apply"
-                        ? cleanupSummary.deletedBytes
-                        : cleanupSummary.reclaimableBytes,
-                    )
-                  : "--"}
-              </strong>
-            </div>
-            <div>
-              <span>缺失对象记录</span>
-              <strong>{cleanupSummary?.missingObjectCount ?? "--"}</strong>
-            </div>
-          </div>
-
-          {cleanupSummary?.truncated ? (
-            <Alert
-              type="warning"
-              showIcon
-              message="本次扫描达到批次上限，请完成清理后再次扫描。"
-            />
-          ) : null}
-
-          <div className="asset-cleanup-actions">
-            <Button
-              icon={<ScanSearch size={16} />}
-              loading={busy === "cleanup-preview"}
-              disabled={busy !== null && busy !== "cleanup-preview"}
-              onClick={() => void previewCleanup()}
-            >
-              扫描可清理文件
-            </Button>
-            <Button
-              danger
-              icon={<Trash2 size={16} />}
-              loading={busy === "cleanup-apply"}
-              disabled={
-                cleanupSummary?.mode !== "preview" ||
-                !cleanupSummary.reclaimableObjectCount ||
-                (busy !== null && busy !== "cleanup-apply")
+              </Flex>
+            </Form>
+          </ProCard>
+          <Flex vertical gap={16}>
+            <ProCard
+              title="当前存储"
+              extra={
+                <Tag
+                  color={
+                    managed
+                      ? "success"
+                      : unconfigured
+                        ? "warning"
+                        : "processing"
+                  }
+                >
+                  {managed
+                    ? "后台托管"
+                    : unconfigured
+                      ? "尚未配置"
+                      : "环境配置"}
+                </Tag>
               }
-              onClick={applyCleanup}
             >
-              立即清理
-            </Button>
-          </div>
-        </section>
-      ) : null}
-    </section>
+              <Descriptions column={1} size="small" className="admin-record">
+                <Descriptions.Item label="存储桶">
+                  {settings.bucket || "—"}
+                </Descriptions.Item>
+                <Descriptions.Item label="区域">
+                  {settings.region || "—"}
+                </Descriptions.Item>
+                <Descriptions.Item label="访问凭据">
+                  {settings.credentialsConfigured ? "已配置" : "未配置"}
+                </Descriptions.Item>
+                <Descriptions.Item label="上次更新">
+                  {formatDateTime(settings.updatedAt)}
+                </Descriptions.Item>
+              </Descriptions>
+            </ProCard>
+            {!unconfigured && (
+              <ProCard title="无引用资产清理">
+                <Flex vertical gap={16}>
+                  <Typography.Text type="secondary">
+                    仅处理超过 7
+                    天且未被当前画布或有效保存点引用的文件。请先扫描，再确认清理。
+                  </Typography.Text>
+                  {cleanupSummary && (
+                    <Descriptions column={1} size="small" aria-live="polite">
+                      <Descriptions.Item
+                        label={
+                          cleanupSummary.mode === "apply"
+                            ? "本次删除"
+                            : "可清理文件"
+                        }
+                      >
+                        {cleanupSummary.mode === "apply"
+                          ? cleanupSummary.deletedObjectCount
+                          : cleanupSummary.reclaimableObjectCount}{" "}
+                        个
+                      </Descriptions.Item>
+                      <Descriptions.Item
+                        label={
+                          cleanupSummary.mode === "apply"
+                            ? "已释放"
+                            : "预计释放"
+                        }
+                      >
+                        {formatBytes(
+                          cleanupSummary.mode === "apply"
+                            ? cleanupSummary.deletedBytes
+                            : cleanupSummary.reclaimableBytes,
+                        )}
+                      </Descriptions.Item>
+                      <Descriptions.Item label="缺失对象记录">
+                        {cleanupSummary.missingObjectCount} 个
+                      </Descriptions.Item>
+                    </Descriptions>
+                  )}
+                  {cleanupSummary?.truncated ? (
+                    <Alert
+                      type="warning"
+                      showIcon
+                      message="本次扫描达到批次上限，请完成清理后再次扫描。"
+                    />
+                  ) : null}
+
+                  <Flex gap={8} wrap>
+                    <Button
+                      icon={<ScanSearch size={16} />}
+                      loading={busy === "cleanup-preview"}
+                      disabled={busy !== null && busy !== "cleanup-preview"}
+                      onClick={() => void previewCleanup()}
+                    >
+                      扫描可清理文件
+                    </Button>
+                    <Button
+                      danger
+                      icon={<Trash2 size={16} />}
+                      loading={busy === "cleanup-apply"}
+                      disabled={
+                        cleanupSummary?.mode !== "preview" ||
+                        !cleanupSummary.reclaimableObjectCount ||
+                        (busy !== null && busy !== "cleanup-apply")
+                      }
+                      onClick={applyCleanup}
+                    >
+                      立即清理
+                    </Button>
+                  </Flex>
+                </Flex>
+              </ProCard>
+            )}
+          </Flex>
+        </div>
+      )}
+    </PageContainer>
   );
 }

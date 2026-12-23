@@ -20,19 +20,18 @@ import {
   Skeleton,
   Space,
   Switch,
-  Tabs,
+  Modal,
+  Grid,
+  Tag,
+  Typography,
   Tooltip,
   Upload,
 } from "antd";
-import {
-  Check,
-  Image as ImageIcon,
-  RotateCcw,
-  Save,
-  Upload as UploadIcon,
-} from "lucide-react";
+import { RotateCcw, Save, Upload as UploadIcon } from "lucide-react";
 import { adminApi, AdminApiError } from "./api";
-import { AccessDenied, Feedback, PageHeader } from "./components";
+import { AccessDenied, Feedback } from "./components";
+import { PageContainer, ProCard } from "@ant-design/pro-components";
+import { adminBreadcrumb } from "./adminBreadcrumb";
 import { formatDateTime } from "./uiModel";
 
 function errorMessage(error: unknown) {
@@ -125,11 +124,10 @@ function AssetSelector({
   return (
     <section className="asset-row">
       <div className="asset-thumbnail">
-        {selected?.url ? (
-          <img src={selected.url} alt="" />
-        ) : (
-          <ImageIcon size={22} />
-        )}
+        <img
+          src={selected?.url ?? "/brand/ai-canvas-mark.png"}
+          alt={label + "预览"}
+        />
       </div>
       <div className="asset-row__description">
         <strong>{label}</strong>
@@ -139,7 +137,7 @@ function AssetSelector({
             : help}
         </span>
       </div>
-      {candidates.length > 1 ? (
+      {candidates.length > 0 ? (
         <Select
           className="asset-select"
           aria-label={`选择${label}`}
@@ -200,6 +198,11 @@ export function SiteConfigView() {
   const [uploading, setUploading] = useState<SiteAssetKind | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  const { md } = Grid.useBreakpoint();
+  const [currentTab, setCurrentTab] = useState("site");
+  const [published, setPublished] = useState<SiteConfigDocument | null>(null);
+  const [publishing, setPublishing] = useState(false);
+  const [retry, setRetry] = useState(0);
   const savedTimer = useRef<number | null>(null);
 
   useEffect(() => {
@@ -208,10 +211,13 @@ export function SiteConfigView() {
       return;
     }
     let active = true;
+    setLoading(true);
+    setError(null);
     Promise.all([adminApi.siteConfig(), adminApi.siteAssets()])
       .then(([site, assetPage]) => {
         if (!active) return;
-        setConfig(structuredClone(site.config));
+        setConfig(site.config);
+        setPublished(site.config);
         setRevision(
           site.revision
             ? { id: site.revision.id, createdAt: site.revision.createdAt }
@@ -228,7 +234,7 @@ export function SiteConfigView() {
     return () => {
       active = false;
     };
-  }, [access?.can, accessLoading]);
+  }, [access?.can, accessLoading, retry]);
 
   useEffect(
     () => () => {
@@ -271,7 +277,9 @@ export function SiteConfigView() {
         config,
         note: note || null,
       });
-      setConfig(structuredClone(result.config));
+      setConfig(result.config);
+      setPublished(result.config);
+      setPublishing(false);
       setRevision(
         result.revision
           ? { id: result.revision.id, createdAt: result.revision.createdAt }
@@ -293,53 +301,14 @@ export function SiteConfigView() {
 
   const tabItems = [
     {
-      key: "brand",
-      label: "品牌",
-      children: (
-        <div className="tab-form-content">
-          <div className="tab-intro">
-            <h2>品牌资产</h2>
-            <p>只接受服务端支持的 PNG、JPEG、WebP 或 ICO 文件。</p>
-          </div>
-          <div className="asset-list">
-            <AssetSelector
-              kind="logo"
-              label="主 Logo"
-              help="使用内置品牌资产"
-              assets={assets}
-              selectedId={config.logoAssetId}
-              busy={uploading === "logo"}
-              onSelect={(logoAssetId) =>
-                setConfig((current) => ({ ...current, logoAssetId }))
-              }
-              onUpload={(kind, file) => void upload(kind, file)}
-            />
-            <AssetSelector
-              kind="favicon"
-              label="Favicon"
-              help="使用内置站点图标"
-              assets={assets}
-              selectedId={config.faviconAssetId}
-              busy={uploading === "favicon"}
-              onSelect={(faviconAssetId) =>
-                setConfig((current) => ({ ...current, faviconAssetId }))
-              }
-              onUpload={(kind, file) => void upload(kind, file)}
-            />
-          </div>
-        </div>
-      ),
-    },
-    {
       key: "site",
-      label: "站点",
+      label: "站点首页",
       children: (
-        <div className="tab-form-content">
-          <div className="tab-intro">
-            <h2>站点与首页</h2>
-            <p>发布后立即切换公开站点的当前修订。</p>
-          </div>
-          <div className="site-form-grid">
+        <ProCard title="站点与首页">
+          <Typography.Paragraph type="secondary">
+            发布后立即切换公开站点的当前修订。
+          </Typography.Paragraph>
+          <div className="admin-form-grid">
             <Field
               label="网站名称"
               value={config.siteName}
@@ -378,7 +347,7 @@ export function SiteConfigView() {
                 }))
               }
             />
-            <div className="site-form-grid__wide">
+            <div className="admin-form-grid__wide">
               <Field label="首页描述">
                 <Input.TextArea
                   aria-label="首页描述"
@@ -410,18 +379,54 @@ export function SiteConfigView() {
               }
             />
           </div>
-        </div>
+        </ProCard>
+      ),
+    },
+    {
+      key: "brand",
+      label: "品牌素材",
+      children: (
+        <ProCard title="品牌资产">
+          <Typography.Paragraph type="secondary">
+            只接受服务端支持的 PNG、JPEG、WebP 或 ICO 文件。
+          </Typography.Paragraph>
+          <div className="asset-list">
+            <AssetSelector
+              kind="logo"
+              label="主 Logo"
+              help="使用内置品牌资产"
+              assets={assets}
+              selectedId={config.logoAssetId}
+              busy={uploading === "logo"}
+              onSelect={(logoAssetId) =>
+                setConfig((current) => ({ ...current, logoAssetId }))
+              }
+              onUpload={(kind, file) => void upload(kind, file)}
+            />
+            <AssetSelector
+              kind="favicon"
+              label="Favicon"
+              help="使用内置站点图标"
+              assets={assets}
+              selectedId={config.faviconAssetId}
+              busy={uploading === "favicon"}
+              onSelect={(faviconAssetId) =>
+                setConfig((current) => ({ ...current, faviconAssetId }))
+              }
+              onUpload={(kind, file) => void upload(kind, file)}
+            />
+          </div>
+        </ProCard>
       ),
     },
     {
       key: "features",
       label: "主题与功能",
       children: (
-        <div className="tab-form-content">
-          <div className="tab-intro">
-            <h2>主题与功能</h2>
-            <p>这些选项只影响公开站点，不改变 Admin 固定浅色主题。</p>
-          </div>
+        <ProCard title="主题与功能">
+          <Typography.Paragraph type="secondary">
+            设置仅对公开站点生效。
+          </Typography.Paragraph>
           <div className="control-stack">
             <div className="control-row">
               <div>
@@ -552,22 +557,19 @@ export function SiteConfigView() {
               />
             </div>
           </div>
-        </div>
+        </ProCard>
       ),
     },
     {
       key: "links",
-      label: "链接",
+      label: "公开链接",
       children: (
-        <div className="tab-form-content">
-          <div className="tab-intro">
-            <h2>公开链接</h2>
-            <p>
-              四个公共页面留空时使用本站默认路径；填写完整 HTTP(S)
-              地址后，入口将跳转到该地址。
-            </p>
-          </div>
-          <div className="site-form-grid">
+        <ProCard title="公开链接">
+          <Typography.Paragraph type="secondary">
+            前四项留空时使用本站默认路径。填写完整的 HTTP(S)
+            地址可跳转到外部页面。
+          </Typography.Paragraph>
+          <div className="admin-form-grid">
             <NullableField
               label="帮助中心"
               value={config.links.helpUrl}
@@ -628,19 +630,18 @@ export function SiteConfigView() {
               placeholder="https://"
             />
           </div>
-        </div>
+        </ProCard>
       ),
     },
     {
       key: "footer",
       label: "页脚与备案",
       children: (
-        <div className="tab-form-content">
-          <div className="tab-intro">
-            <h2>页脚与备案</h2>
-            <p>已填写 {recordCount} 项主体或备案信息。</p>
-          </div>
-          <div className="site-form-grid">
+        <ProCard title="页脚与备案">
+          <Typography.Paragraph type="secondary">
+            已填写 {recordCount} 项主体或备案信息。
+          </Typography.Paragraph>
+          <div className="admin-form-grid">
             <Field
               label="页脚描述"
               value={config.footer.description}
@@ -696,54 +697,94 @@ export function SiteConfigView() {
               }
               maxLength={120}
             />
-            <Field
-              label="修订备注"
-              value={note}
-              maxLength={500}
-              placeholder="本次调整原因"
-              onChange={setNote}
-            />
           </div>
-        </div>
+        </ProCard>
       ),
     },
   ];
 
+  const changed = !!published && published !== config;
+  const current = tabItems.find((item) => item.key === currentTab);
   return (
-    <section className="admin-page site-config-page">
-      <div className="sticky-page-header">
-        <PageHeader
-          title="网站设置"
-          description={
-            revision
-              ? `当前修订发布于 ${formatDateTime(revision.createdAt)}`
-              : "尚未创建发布修订"
-          }
-          extra={
-            <Button
-              type="primary"
-              icon={saved ? <Check size={16} /> : <Save size={16} />}
-              loading={saving}
-              disabled={loading}
-              onClick={() => void save()}
-            >
-              {saved ? "已发布" : "发布修订"}
-            </Button>
-          }
-        />
-      </div>
-      <Feedback error={error} success={saved ? "网站设置已发布" : null} />
-      {loading ? (
-        <div className="surface-section">
-          <Skeleton active paragraph={{ rows: 9 }} />
-        </div>
-      ) : (
-        <Form component="div" layout="vertical" requiredMark={false}>
-          <section className="settings-tabs">
-            <Tabs items={tabItems} destroyOnHidden={false} />
-          </section>
-        </Form>
+    <PageContainer
+      title="网站设置"
+      breadcrumb={{ items: adminBreadcrumb("site") }}
+      extra={
+        <Space wrap>
+          {md && published && (
+            <Typography.Text type="secondary">
+              {revision
+                ? `上次发布 ${formatDateTime(revision.createdAt)}`
+                : "使用默认配置"}
+            </Typography.Text>
+          )}
+          {changed && <Tag color="warning">待发布</Tag>}
+          <Button
+            type="primary"
+            icon={<Save size={16} />}
+            disabled={!published || loading || !!uploading}
+            loading={saving}
+            onClick={() => {
+              setError(null);
+              setPublishing(true);
+            }}
+          >
+            发布修订
+          </Button>
+        </Space>
+      }
+      tabList={tabItems.map(({ key, label }) => ({ key, tab: label }))}
+      tabActiveKey={currentTab}
+      onTabChange={setCurrentTab}
+      tabProps={{ tabBarGutter: md ? 32 : 16 }}
+    >
+      {!publishing && (
+        <Feedback error={error} success={saved ? "网站设置已发布" : null} />
       )}
-    </section>
+      {loading ? (
+        <ProCard>
+          <Skeleton active paragraph={{ rows: 7 }} />
+        </ProCard>
+      ) : published ? (
+        <Form
+          key={currentTab}
+          component="div"
+          layout="vertical"
+          requiredMark={false}
+          disabled={saving || !!uploading}
+        >
+          {current?.children}
+        </Form>
+      ) : (
+        <Button onClick={() => setRetry((value) => value + 1)}>
+          重新加载配置
+        </Button>
+      )}
+      <Modal
+        title="发布网站修订"
+        open={publishing}
+        okText="确认发布"
+        cancelText="取消"
+        confirmLoading={saving}
+        onCancel={() => {
+          if (!saving) setPublishing(false);
+        }}
+        onOk={() => void save()}
+      >
+        <Feedback error={error} />
+        <Typography.Paragraph>
+          所有标签页的设置将一并发布，立即对公开站点生效。
+        </Typography.Paragraph>
+        <Form component="div" layout="vertical">
+          <Field
+            label="修订备注"
+            value={note}
+            maxLength={500}
+            placeholder="可选，记录本次调整原因"
+            onChange={setNote}
+          />
+        </Form>
+      </Modal>
+    </PageContainer>
   );
 }

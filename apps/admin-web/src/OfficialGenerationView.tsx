@@ -1,11 +1,28 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Navigate, useNavigate, useSearchParams } from "react-router";
+import { adminBreadcrumb } from "./adminBreadcrumb";
+import { ADMIN_PAGES, adminPath, officialTabRedirect } from "./navigation";
+import { PlusOutlined, ReloadOutlined } from "@ant-design/icons";
+import {
+  DrawerForm,
+  ModalForm,
+  PageContainer,
+  ProCard,
+  ProForm,
+  ProFormDigit,
+  ProFormSelect,
+  ProFormText,
+  ProTable,
+  type ProFormInstance,
+} from "@ant-design/pro-components";
+import { matchesModel, type ModelFilters } from "./officialModelFilters";
 import { useCan } from "@refinedev/core";
 import type {
   AdminCreditSettings,
   AdminOfficialModel,
   AdminOfficialProviderSummary,
   AdminRedemptionBatch,
-  OfficialProviderProtocol,
+  AdminCreateOfficialProviderRequest,
   OfficialImageParameterTemplateSetting,
 } from "@ai-canvas-cloud/contracts";
 import {
@@ -23,27 +40,35 @@ import {
   InputNumber,
   Modal,
   Select,
-  Skeleton,
+  Flex,
+  Grid,
+  Popconfirm,
   Space,
   Switch,
-  Table,
-  Tabs,
+  Typography,
   Tag,
 } from "antd";
-import {
-  Download,
-  Pencil,
-  PlugZap,
-  Plus,
-  RefreshCw,
-  Save,
-  ShieldCheck,
-} from "lucide-react";
+import { Download } from "lucide-react";
 import { adminApi, AdminApiError } from "./api";
-import { AccessDenied, Feedback, PageHeader } from "./components";
+import { AccessDenied, Feedback } from "./components";
 import { formatDateTime } from "./uiModel";
 
+type GenerationView = "official-generation" | "providers" | "credits" | "codes";
+
+type BatchDraft = {
+  creditAmount: number;
+  codeCount: number;
+  expiresAt?: string;
+  note?: string;
+};
+
+function priceLabel(item: AdminOfficialModel) {
+  return `${item.prices["1K"] ?? "-"} / ${item.prices["2K"] ?? "-"} / ${item.prices["4K"] ?? "-"}`;
+}
+
 function message(error: unknown) {
+  if (error instanceof AdminApiError && error.status >= 500)
+    return "管理服务暂时不可用，请稍后重试";
   return error instanceof AdminApiError
     ? error.message
     : "请求未完成，请稍后重试";
@@ -77,7 +102,33 @@ function emptyModelDraft(providerRevisionId = ""): ModelDraft {
   };
 }
 
-export function OfficialGenerationView() {
+export function OfficialGenerationView({ view }: { view: GenerationView }) {
+  const [params] = useSearchParams();
+  const [filters, setFilters] = useState<ModelFilters>({});
+  const redirect =
+    view === "official-generation" && officialTabRedirect(params.get("tab"));
+  if (redirect) return <Navigate to={redirect} replace />;
+  return (
+    <GenerationPage
+      key={view}
+      view={view}
+      filters={filters}
+      setFilters={setFilters}
+    />
+  );
+}
+
+function GenerationPage({
+  view,
+  filters,
+  setFilters,
+}: {
+  view: GenerationView;
+  filters: ModelFilters;
+  setFilters: (values: ModelFilters) => void;
+}) {
+  const navigate = useNavigate();
+  const tab = view === "official-generation" ? "models" : view;
   const { data: access, isLoading: accessLoading } = useCan({
     resource: "official-generation",
     action: "official_generation.write",
@@ -90,6 +141,7 @@ export function OfficialGenerationView() {
   const [batches, setBatches] = useState<AdminRedemptionBatch[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [togglingId, setTogglingId] = useState<string | null>(null);
   const [modelOptions, setModelOptions] = useState<
     { id: string; name: string | null }[]
   >([]);
@@ -99,81 +151,88 @@ export function OfficialGenerationView() {
   const [providerOpen, setProviderOpen] = useState(false);
   const [modelOpen, setModelOpen] = useState(false);
   const [codes, setCodes] = useState<string[] | null>(null);
-  const [providerDraft, setProviderDraft] = useState({
-    displayName: "",
-    protocol: "openai-compatible" as OfficialProviderProtocol,
-    baseUrl: "",
-    apiKey: "",
-  });
+  const [batchOpen, setBatchOpen] = useState(false);
   const [modelDraft, setModelDraft] = useState<ModelDraft>(emptyModelDraft());
   const [editingModel, setEditingModel] = useState<AdminOfficialModel | null>(
     null,
   );
-  const [modelStatusFilter, setModelStatusFilter] = useState<
-    "all" | "active" | "disabled"
-  >("all");
+  const searchRef = useRef<ProFormInstance>(undefined);
+  const visibleModels = models.filter((item) => matchesModel(item, filters));
   const [signupBonus, setSignupBonus] = useState(0);
-  const [batchDraft, setBatchDraft] = useState({
-    creditAmount: 100,
-    codeCount: 10,
-    expiresAt: "",
-    note: "",
-  });
+  const requestId = useRef(0);
+  const catalogRequest = useRef(0);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const { md, sm, lg } = Grid.useBreakpoint();
 
   const load = useCallback(async () => {
+    const id = ++requestId.current;
     if (!access?.can) return;
     setLoading(true);
-    setError(null);
+    setLoadError(null);
     try {
-      const [providerPage, modelPage, creditSettings, batchPage] =
-        await Promise.all([
-          adminApi.officialProviders(),
+      if (tab === "models") {
+        const [list, revisions] = await Promise.allSettled([
           adminApi.officialModels(),
-          adminApi.creditSettings(),
-          adminApi.redemptionBatches(),
+          adminApi.officialProviders(),
         ]);
-      setProviders(providerPage.items);
-      setModels(modelPage.items);
-      setSettings(creditSettings);
-      setSignupBonus(creditSettings.signupBonus);
-      setBatches(batchPage.items);
-    } catch (cause) {
-      setError(message(cause));
+        if (requestId.current !== id) return;
+        setProviders(
+          revisions.status === "fulfilled" ? revisions.value.items : [],
+        );
+        setModels(list.status === "fulfilled" ? list.value.items : []);
+        if (list.status === "rejected")
+          setLoadError("模型列表加载失败，请稍后刷新。");
+        else if (revisions.status === "rejected")
+          setLoadError("服务商列表加载失败，暂时无法新建或编辑模型。");
+      } else if (tab === "providers") {
+        const list = await adminApi.officialProviders();
+        if (requestId.current === id) setProviders(list.items);
+      } else if (tab === "credits") {
+        const value = await adminApi.creditSettings();
+        if (requestId.current !== id) return;
+        setSettings(value);
+        setSignupBonus(value.signupBonus);
+      } else {
+        const list = await adminApi.redemptionBatches();
+        if (requestId.current === id) setBatches(list.items);
+      }
+    } catch {
+      if (requestId.current === id) setLoadError("数据加载失败，请稍后刷新。");
     } finally {
-      setLoading(false);
+      if (requestId.current === id) setLoading(false);
     }
-  }, [access?.can]);
+  }, [access?.can, tab]);
 
-  useEffect(() => void load(), [load]);
+  useEffect(() => {
+    setError(null);
+    setNotice(null);
+    void load();
+  }, [load]);
 
-  async function createProvider() {
-    const displayName = providerDraft.displayName.trim();
-    const baseUrl = providerDraft.baseUrl.trim();
-    const apiKey = providerDraft.apiKey.trim();
-    if (!displayName || !baseUrl || !apiKey) {
-      setError("请填写 Provider 名称、HTTPS Endpoint 和 API Key");
-      return;
-    }
+  useEffect(() => {
+    if (tab === "models") searchRef.current?.setFieldsValue(filters);
+  }, [filters, tab]);
+
+  async function createProvider(values: AdminCreateOfficialProviderRequest) {
+    const displayName = values.displayName.trim();
+    const baseUrl = values.baseUrl.trim();
+    const apiKey = values.apiKey.trim();
     setBusy(true);
     setError(null);
     try {
-      await adminApi.createOfficialProvider({
-        ...providerDraft,
+      const created = await adminApi.createOfficialProvider({
         displayName,
+        protocol: values.protocol,
         baseUrl,
         apiKey,
       });
       setProviderOpen(false);
-      setProviderDraft({
-        displayName: "",
-        protocol: "openai-compatible",
-        baseUrl: "",
-        apiKey: "",
-      });
-      setNotice("Provider 修订已创建，密钥不会再次展示");
-      await load();
+      setProviders((items) => [created, ...items]);
+      setNotice("服务商已创建，密钥不会再次展示");
+      return true;
     } catch (cause) {
       setError(message(cause));
+      return false;
     } finally {
       setBusy(false);
     }
@@ -183,7 +242,7 @@ export function OfficialGenerationView() {
     const publicName = modelDraft.publicName.trim();
     const upstreamModelId = modelDraft.upstreamModelId.trim();
     if (!modelDraft.providerRevisionId || !publicName || !upstreamModelId) {
-      setError("请先选择 Provider，并填写公开名称和上游模型 ID");
+      setError("请先选择服务商，并填写公开名称和上游模型 ID");
       return;
     }
     if (
@@ -195,11 +254,11 @@ export function OfficialGenerationView() {
             upstreamModelId.toLowerCase(),
       )
     ) {
-      setError("这个 Provider 已经添加过相同的上游模型 ID");
+      setError("该服务商已添加过这个上游模型 ID");
       return;
     }
     if (!modelDraft.generate && !modelDraft.edit) {
-      setError("至少启用一种模型能力：文生图或图片编辑");
+      setError("请至少勾选文生图或图片编辑中的一项");
       return;
     }
     if (
@@ -230,17 +289,21 @@ export function OfficialGenerationView() {
         },
         status: editingModel?.status ?? "active",
       } as const;
-      if (editingModel) {
-        await adminApi.updateOfficialModel(editingModel.id, input);
-      } else {
-        await adminApi.createOfficialModel(input);
-      }
+      const saved = editingModel
+        ? await adminApi.updateOfficialModel(editingModel.id, input)
+        : await adminApi.createOfficialModel(input);
+      setModels((items) =>
+        editingModel
+          ? items.map((item) => (item.id === saved.id ? saved : item))
+          : [saved, ...items],
+      );
+      catalogRequest.current++;
+      setModelsLoading(false);
       setModelOpen(false);
       setEditingModel(null);
       setModelOptions([]);
       setModelDraft(emptyModelDraft());
       setNotice(editingModel ? "官方模型已更新" : "官方模型已创建");
-      await load();
     } catch (cause) {
       setError(message(cause));
     } finally {
@@ -250,24 +313,26 @@ export function OfficialGenerationView() {
 
   async function discoverProviderModels() {
     if (!modelDraft.providerRevisionId) return;
+    const id = ++catalogRequest.current;
     setModelsLoading(true);
     setError(null);
     try {
       const result = await adminApi.officialProviderModels(
         modelDraft.providerRevisionId,
       );
+      if (catalogRequest.current !== id) return;
       setModelOptions(
         [...new Map(result.items.map((item) => [item.id, item])).values()].sort(
           (left, right) => left.id.localeCompare(right.id),
         ),
       );
       if (result.items.length === 0)
-        setNotice("Provider 未返回可用模型，请手动填写模型 ID");
+        setNotice("服务商未返回可用模型，请手动填写模型 ID");
       else setNotice(`已获取 ${result.items.length} 个模型`);
     } catch (cause) {
-      setError(message(cause));
+      if (catalogRequest.current === id) setError(message(cause));
     } finally {
-      setModelsLoading(false);
+      if (catalogRequest.current === id) setModelsLoading(false);
     }
   }
 
@@ -276,6 +341,7 @@ export function OfficialGenerationView() {
     setModelOptions([]);
     setModelDraft(emptyModelDraft(providers[0]?.id ?? ""));
     setError(null);
+    setNotice(null);
     setModelOpen(true);
   }
 
@@ -295,13 +361,17 @@ export function OfficialGenerationView() {
       price4K: item.prices["4K"] ?? 1,
     });
     setError(null);
+    setNotice(null);
     setModelOpen(true);
   }
 
   async function toggleModel(model: AdminOfficialModel, active: boolean) {
+    setTogglingId(model.id);
     setBusy(true);
+    setNotice(null);
+    setError(null);
     try {
-      await adminApi.updateOfficialModel(model.id, {
+      const updated = await adminApi.updateOfficialModel(model.id, {
         providerRevisionId: model.providerRevisionId,
         publicName: model.name,
         upstreamModelId: model.upstreamModelId,
@@ -310,16 +380,20 @@ export function OfficialGenerationView() {
         prices: model.prices,
         status: active ? "active" : "disabled",
       });
-      await load();
+      setModels((items) =>
+        items.map((item) => (item.id === model.id ? updated : item)),
+      );
     } catch (cause) {
       setError(message(cause));
     } finally {
+      setTogglingId(null);
       setBusy(false);
     }
   }
 
   async function saveSignupBonus() {
     setBusy(true);
+    setError(null);
     try {
       const next = await adminApi.updateCreditSettings({ signupBonus });
       setSettings(next);
@@ -331,8 +405,10 @@ export function OfficialGenerationView() {
     }
   }
 
-  async function createBatch() {
+  async function createBatch(batchDraft: BatchDraft) {
+    const id = requestId.current;
     setBusy(true);
+    setError(null);
     try {
       const created = await adminApi.createRedemptionBatch({
         creditAmount: batchDraft.creditAmount,
@@ -340,11 +416,12 @@ export function OfficialGenerationView() {
         expiresAt: batchDraft.expiresAt
           ? new Date(batchDraft.expiresAt).toISOString()
           : null,
-        note: batchDraft.note.trim() || null,
+        note: batchDraft.note?.trim() || null,
       });
+      setBatchOpen(false);
       setCodes(created.codes);
-      setNotice("兑换码已生成，请立即下载；关闭后无法再次查看明文");
-      await load();
+      setNotice("兑换码已生成，请立即下载。关闭后无法再次查看明文。");
+      if (id === requestId.current) await load();
     } catch (cause) {
       setError(message(cause));
     } finally {
@@ -368,577 +445,749 @@ export function OfficialGenerationView() {
     return <AccessDenied message="当前角色无权管理官方模型与积分" />;
   }
 
+  const tableOptions = {
+    reload: () => void load(),
+    fullScreen: !!sm,
+    density: !!sm,
+    setting: !!sm,
+  };
+  const pagination = {
+    defaultPageSize: 10,
+    showSizeChanger: true,
+    hideOnSinglePage: true,
+  };
+  const providerOptions = providers.map((item) => ({
+    value: item.id,
+    label: item.displayName,
+  }));
   return (
-    <section className="admin-page">
-      <PageHeader
-        title="官方模型与积分"
-        description="管理受控 Provider、模型定价、注册赠送与单次兑换码"
-        extra={
-          <Button icon={<RefreshCw size={16} />} onClick={() => void load()}>
-            刷新
-          </Button>
-        }
-      />
-      <Feedback error={error} success={notice} />
-      {loading ? (
-        <div className="surface-section">
-          <Skeleton active paragraph={{ rows: 10 }} />
-        </div>
-      ) : (
-        <Tabs
-          items={[
-            {
-              key: "models",
-              label: "Provider 与模型",
-              children: (
-                <Space direction="vertical" size={16} style={{ width: "100%" }}>
-                  <section className="surface-section">
-                    <PageHeader
-                      title="Provider 修订"
-                      description="凭据按不可变修订加密保存"
-                      extra={
-                        <Button
-                          type="primary"
-                          icon={<Plus size={16} />}
-                          onClick={() => setProviderOpen(true)}
-                        >
-                          新建 Provider
-                        </Button>
-                      }
-                    />
-                    <Table
-                      rowKey="id"
-                      pagination={false}
-                      dataSource={providers}
-                      columns={[
-                        { title: "名称", dataIndex: "displayName" },
-                        { title: "协议", dataIndex: "protocol" },
+    <PageContainer
+      title={ADMIN_PAGES[view].label}
+      breadcrumb={{ items: adminBreadcrumb(view) }}
+    >
+      {loadError && (
+        <Alert
+          className="page-feedback"
+          type="error"
+          showIcon
+          message={loadError}
+          action={
+            <Button size="small" onClick={() => void load()}>
+              重试
+            </Button>
+          }
+        />
+      )}
+      {!providerOpen && !modelOpen && !batchOpen && (
+        <Feedback error={error} success={notice} />
+      )}
+      {tab === "models" && (
+        <>
+          {!providers.length && !loading && !loadError && (
+            <Alert
+              className="page-feedback"
+              type="info"
+              showIcon
+              message="添加第一个模型前，请先配置服务商。"
+              action={
+                <Button
+                  size="small"
+                  onClick={() => void navigate(adminPath("providers"))}
+                >
+                  配置服务商
+                </Button>
+              }
+            />
+          )}
+          <ProTable<AdminOfficialModel, ModelFilters>
+            key="models"
+            rowKey="id"
+            headerTitle="图片模型"
+            toolbar={{
+              subTitle: sm ? `共 ${visibleModels.length} 个` : undefined,
+            }}
+            toolBarRender={() => [
+              <Button
+                key="new"
+                type="primary"
+                icon={<PlusOutlined />}
+                disabled={!providers.length || busy || loading || !!loadError}
+                onClick={openNewModel}
+              >
+                新建模型
+              </Button>,
+            ]}
+            formRef={searchRef}
+            search={{
+              labelWidth: "auto",
+              span: lg ? 6 : sm ? 12 : 24,
+              searchGutter: sm ? [20, 16] : [16, 12],
+            }}
+            onSubmit={setFilters}
+            onReset={() => setFilters({})}
+            loading={loading}
+            options={tableOptions}
+            pagination={pagination}
+            dataSource={visibleModels}
+            tableLayout="fixed"
+            scroll={lg ? { x: 752 } : undefined}
+            size={md ? "middle" : "small"}
+            locale={{ emptyText: "暂无符合条件的模型" }}
+            columns={[
+              {
+                title: "关键词",
+                dataIndex: "keyword",
+                hideInTable: true,
+                fieldProps: {
+                  placeholder: "名称或上游 ID",
+                  allowClear: true,
+                },
+              },
+              {
+                title: "服务商",
+                dataIndex: "providerRevisionId",
+                hideInTable: true,
+                valueType: "select",
+                fieldProps: {
+                  options: providerOptions,
+                  placeholder: "全部服务商",
+                  showSearch: true,
+                  optionFilterProp: "label",
+                },
+              },
+              {
+                title: "状态",
+                dataIndex: "status",
+                hideInTable: true,
+                valueType: "select",
+                initialValue: "all",
+                fieldProps: { allowClear: false },
+                valueEnum: {
+                  all: "全部状态",
+                  active: "已启用",
+                  disabled: "已停用",
+                },
+              },
+              {
+                title: "模型名称",
+                dataIndex: "name",
+                search: false,
+                render: (_, item) => (
+                  <Flex className="admin-record" vertical gap={2}>
+                    <Typography.Text strong ellipsis={{ tooltip: item.name }}>
+                      {item.name}
+                    </Typography.Text>
+                    <Typography.Text
+                      type="secondary"
+                      ellipsis={{ tooltip: item.upstreamModelId }}
+                    >
+                      {item.upstreamModelId}
+                    </Typography.Text>
+                    {!lg && (
+                      <Typography.Text type="secondary">
+                        {item.providerName} ·{" "}
                         {
-                          title: "Endpoint",
-                          dataIndex: "baseUrl",
-                          ellipsis: true,
-                        },
-                        {
-                          title: "创建时间",
-                          dataIndex: "createdAt",
-                          render: formatDateTime,
-                        },
-                        {
-                          title: "操作",
-                          render: (_, item) => (
-                            <Button
-                              icon={<PlugZap size={15} />}
-                              onClick={() =>
-                                void adminApi
-                                  .testOfficialProvider(item.id)
-                                  .then(() =>
-                                    setNotice("Endpoint 与网络边界检查通过"),
-                                  )
-                                  .catch((cause) => setError(message(cause)))
-                              }
-                            >
-                              连接测试
-                            </Button>
-                          ),
-                        },
-                      ]}
-                    />
-                  </section>
-                  <section className="surface-section">
-                    <PageHeader
-                      title="官方模型"
-                      description="价格按提交时快照结算"
-                      extra={
-                        <Button
-                          type="primary"
-                          icon={<Plus size={16} />}
-                          disabled={!providers.length}
-                          onClick={() => {
-                            openNewModel();
-                          }}
-                        >
-                          新建模型
-                        </Button>
-                      }
-                    />
-                    <Table
-                      rowKey="id"
-                      pagination={false}
-                      dataSource={models.filter(
-                        (item) =>
-                          modelStatusFilter === "all" ||
-                          item.status === modelStatusFilter,
-                      )}
-                      title={() => (
-                        <Space wrap>
-                          <span style={{ color: "#657084" }}>显示状态</span>
-                          <Select
-                            size="small"
-                            value={modelStatusFilter}
-                            options={[
-                              { value: "all", label: "全部" },
-                              { value: "active", label: "已启用" },
-                              { value: "disabled", label: "已停用" },
-                            ]}
-                            onChange={setModelStatusFilter}
-                          />
-                          <Tag color="blue">共 {models.length} 个模型</Tag>
-                        </Space>
-                      )}
-                      columns={[
-                        { title: "公开名称", dataIndex: "name" },
-                        { title: "Provider", dataIndex: "providerName" },
-                        { title: "上游模型 ID", dataIndex: "upstreamModelId" },
-                        {
-                          title: "参数模板",
-                          render: (_, item) =>
-                            OFFICIAL_IMAGE_TEMPLATE_LABELS[
-                              item.parameterTemplate ?? "generic"
-                            ],
-                        },
-                        {
-                          title: "1K / 2K / 4K",
-                          render: (_, item) =>
-                            `${item.prices["1K"] ?? "-"} / ${item.prices["2K"] ?? "-"} / ${item.prices["4K"] ?? "-"}`,
-                        },
-                        {
-                          title: "启用",
-                          render: (_, item) => (
-                            <Switch
-                              checked={item.status === "active"}
-                              loading={busy}
-                              onChange={(checked) =>
-                                void toggleModel(item, checked)
-                              }
-                            />
-                          ),
-                        },
-                        {
-                          title: "操作",
-                          render: (_, item) => (
-                            <Button
-                              type="link"
-                              icon={<Pencil size={14} />}
-                              onClick={() => openEditModel(item)}
-                            >
-                              编辑
-                            </Button>
-                          ),
-                        },
-                      ]}
-                    />
-                  </section>
-                </Space>
-              ),
-            },
-            {
-              key: "credits",
-              label: "积分规则",
-              children: (
-                <section className="surface-section">
-                  <PageHeader
-                    title="新用户注册赠送"
-                    description={
-                      settings?.signupBonusEnabledAt
-                        ? `启用时间 ${formatDateTime(settings.signupBonusEnabledAt)}`
-                        : "当前未启用；存量用户不会补发"
+                          OFFICIAL_IMAGE_TEMPLATE_LABELS[
+                            item.parameterTemplate ?? "generic"
+                          ]
+                        }
+                      </Typography.Text>
+                    )}
+                    {!sm && (
+                      <Typography.Text type="secondary">
+                        {priceLabel(item)} 积分
+                      </Typography.Text>
+                    )}
+                  </Flex>
+                ),
+              },
+              {
+                title: "服务商",
+                dataIndex: "providerName",
+                width: 100,
+                ellipsis: true,
+                search: false,
+                responsive: ["lg"],
+              },
+              {
+                title: "参数模板",
+                dataIndex: "parameterTemplate",
+                width: 164,
+                search: false,
+                responsive: ["lg"],
+                render: (_, item) => (
+                  <Tag>
+                    {
+                      OFFICIAL_IMAGE_TEMPLATE_LABELS[
+                        item.parameterTemplate ?? "generic"
+                      ]
                     }
+                  </Tag>
+                ),
+              },
+              {
+                title: "1K / 2K / 4K",
+                key: "price",
+                width: 144,
+                search: false,
+                responsive: ["sm"],
+                tooltip: "每次生成所需积分，按任务提交时的价格结算",
+                render: (_, item) => `${priceLabel(item)} 积分`,
+              },
+              {
+                title: "状态",
+                key: "enabled",
+                width: sm ? 90 : 72,
+                search: false,
+                render: (_, item) => (
+                  <Switch
+                    aria-label={`启用 ${item.name}`}
+                    checked={item.status === "active"}
+                    checkedChildren={sm ? "启用" : undefined}
+                    unCheckedChildren={sm ? "停用" : undefined}
+                    loading={togglingId === item.id}
+                    disabled={busy || loading}
+                    onChange={(checked) => void toggleModel(item, checked)}
                   />
-                  <Space align="end">
-                    <Form.Item label="赠送积分">
-                      <InputNumber
-                        min={0}
-                        max={1_000_000}
-                        value={signupBonus}
-                        onChange={(value) => setSignupBonus(value ?? 0)}
-                      />
-                    </Form.Item>
-                    <Form.Item>
-                      <Button
-                        type="primary"
-                        icon={<Save size={16} />}
-                        loading={busy}
-                        onClick={() => void saveSignupBonus()}
+                ),
+              },
+              {
+                title: "操作",
+                key: "action",
+                valueType: "option",
+                width: 64,
+                fixed: "right",
+                render: (_, item) => (
+                  <Button
+                    type="link"
+                    className="admin-table-action"
+                    disabled={busy || !!loadError}
+                    onClick={() => openEditModel(item)}
+                  >
+                    编辑
+                  </Button>
+                ),
+              },
+            ]}
+          />
+        </>
+      )}
+      {tab === "providers" && (
+        <ProTable<AdminOfficialProviderSummary>
+          key="providers"
+          rowKey="id"
+          headerTitle="服务商列表"
+          tooltip="每次新建都会保存独立的服务商版本，密钥加密保存。"
+          search={false}
+          loading={loading}
+          dataSource={providers}
+          pagination={pagination}
+          options={tableOptions}
+          toolBarRender={() => [
+            <Button
+              key="add"
+              type="primary"
+              icon={<PlusOutlined />}
+              disabled={loading || busy || !!loadError}
+              onClick={() => {
+                setError(null);
+                setNotice(null);
+                setProviderOpen(true);
+              }}
+            >
+              新建服务商
+            </Button>,
+          ]}
+          scroll={md ? { x: 760 } : undefined}
+          columns={[
+            {
+              title: "服务商名称",
+              dataIndex: "displayName",
+              render: (_, item) => (
+                <Flex vertical className="admin-record">
+                  <Typography.Text strong>{item.displayName}</Typography.Text>
+                  {!md && (
+                    <>
+                      <Typography.Text type="secondary">
+                        {item.protocol}
+                      </Typography.Text>
+                      <Typography.Text
+                        type="secondary"
+                        ellipsis={{ tooltip: item.baseUrl }}
                       >
-                        保存规则
-                      </Button>
-                    </Form.Item>
-                  </Space>
-                </section>
+                        {item.baseUrl}
+                      </Typography.Text>
+                      <Typography.Text type="secondary">
+                        {formatDateTime(item.createdAt)}
+                      </Typography.Text>
+                    </>
+                  )}
+                </Flex>
               ),
             },
             {
-              key: "codes",
-              label: "兑换码",
-              children: (
-                <Space direction="vertical" size={16} style={{ width: "100%" }}>
-                  <section className="surface-section">
-                    <PageHeader
-                      title="生成兑换码"
-                      description="单码单次，明文仅本次展示"
-                    />
-                    <Space wrap align="end">
-                      <Form.Item label="每码积分">
-                        <InputNumber
-                          min={1}
-                          max={1_000_000}
-                          value={batchDraft.creditAmount}
-                          onChange={(value) =>
-                            setBatchDraft((draft) => ({
-                              ...draft,
-                              creditAmount: value ?? 1,
-                            }))
-                          }
-                        />
-                      </Form.Item>
-                      <Form.Item label="数量">
-                        <InputNumber
-                          min={1}
-                          max={10_000}
-                          value={batchDraft.codeCount}
-                          onChange={(value) =>
-                            setBatchDraft((draft) => ({
-                              ...draft,
-                              codeCount: value ?? 1,
-                            }))
-                          }
-                        />
-                      </Form.Item>
-                      <Form.Item label="过期时间">
-                        <Input
-                          type="datetime-local"
-                          value={batchDraft.expiresAt}
-                          onChange={(event) =>
-                            setBatchDraft((draft) => ({
-                              ...draft,
-                              expiresAt: event.target.value,
-                            }))
-                          }
-                        />
-                      </Form.Item>
-                      <Form.Item label="备注">
-                        <Input
-                          value={batchDraft.note}
-                          onChange={(event) =>
-                            setBatchDraft((draft) => ({
-                              ...draft,
-                              note: event.target.value,
-                            }))
-                          }
-                        />
-                      </Form.Item>
-                      <Form.Item>
-                        <Button
-                          type="primary"
-                          icon={<ShieldCheck size={16} />}
-                          loading={busy}
-                          onClick={() => void createBatch()}
-                        >
-                          生成
-                        </Button>
-                      </Form.Item>
-                    </Space>
-                  </section>
-                  <section className="surface-section">
-                    <Table
-                      rowKey="id"
-                      pagination={false}
-                      dataSource={batches}
-                      columns={[
-                        { title: "积分", dataIndex: "creditAmount" },
-                        {
-                          title: "兑换进度",
-                          render: (_, item) =>
-                            `${item.redeemedCount} / ${item.codeCount}`,
-                        },
-                        {
-                          title: "过期时间",
-                          dataIndex: "expiresAt",
-                          render: (value) =>
-                            value ? formatDateTime(value) : "永不过期",
-                        },
-                        {
-                          title: "状态",
-                          dataIndex: "status",
-                          render: (value) => (
-                            <Tag
-                              color={value === "active" ? "green" : "default"}
-                            >
-                              {value === "active" ? "有效" : "已作废"}
-                            </Tag>
-                          ),
-                        },
-                        {
-                          title: "操作",
-                          render: (_, item) => (
-                            <Button
-                              danger
-                              disabled={item.status !== "active"}
-                              onClick={() =>
-                                void adminApi
-                                  .revokeRedemptionBatch(item.id)
-                                  .then(load)
-                                  .catch((cause) => setError(message(cause)))
-                              }
-                            >
-                              作废未兑换码
-                            </Button>
-                          ),
-                        },
-                      ]}
-                    />
-                  </section>
-                </Space>
+              title: "协议",
+              dataIndex: "protocol",
+              width: 168,
+              responsive: ["md"],
+            },
+            {
+              title: "服务地址",
+              dataIndex: "baseUrl",
+              ellipsis: true,
+              responsive: ["md"],
+            },
+            {
+              title: "创建时间",
+              dataIndex: "createdAt",
+              width: 182,
+              responsive: ["md"],
+              render: (_, item) => formatDateTime(item.createdAt),
+            },
+            {
+              title: "操作",
+              key: "actions",
+              valueType: "option",
+              width: 105,
+              fixed: "right",
+              render: (_, item) => (
+                <Button
+                  type="link"
+                  className="admin-table-action"
+                  onClick={() => {
+                    setError(null);
+                    setNotice(null);
+                    void adminApi
+                      .testOfficialProvider(item.id)
+                      .then(() => setNotice("服务地址与网络边界检查通过"))
+                      .catch((cause) => setError(message(cause)));
+                  }}
+                >
+                  连接测试
+                </Button>
               ),
             },
           ]}
         />
       )}
-
-      <Modal
-        title="新建 Provider 修订"
-        open={providerOpen}
-        confirmLoading={busy}
-        okText="创建"
-        onOk={() => void createProvider()}
-        onCancel={() => setProviderOpen(false)}
-      >
-        <Form layout="vertical">
-          <Form.Item label="显示名称">
-            <Input
-              value={providerDraft.displayName}
-              onChange={(event) =>
-                setProviderDraft((draft) => ({
-                  ...draft,
-                  displayName: event.target.value,
-                }))
-              }
+      {tab === "credits" && (
+        <ProCard
+          title="新用户注册赠送"
+          loading={loading}
+          extra={
+            <Button
+              type="text"
+              icon={<ReloadOutlined />}
+              aria-label="刷新积分规则"
+              onClick={() => void load()}
             />
-          </Form.Item>
-          <Form.Item label="协议">
-            <Select
-              value={providerDraft.protocol}
-              options={[
-                { value: "openai-compatible", label: "OpenAI Compatible" },
-                { value: "dashscope", label: "DashScope" },
-              ]}
-              onChange={(protocol) =>
-                setProviderDraft((draft) => ({ ...draft, protocol }))
-              }
-            />
-          </Form.Item>
-          <Form.Item label="HTTPS Endpoint">
-            <Input
-              value={providerDraft.baseUrl}
-              onChange={(event) =>
-                setProviderDraft((draft) => ({
-                  ...draft,
-                  baseUrl: event.target.value,
-                }))
-              }
-            />
-          </Form.Item>
-          <Form.Item label="API Key" extra="保存后不再展示明文">
-            <Input.Password
-              value={providerDraft.apiKey}
-              onChange={(event) =>
-                setProviderDraft((draft) => ({
-                  ...draft,
-                  apiKey: event.target.value,
-                }))
-              }
-            />
-          </Form.Item>
-        </Form>
-      </Modal>
-
-      <Modal
-        title={editingModel ? "编辑官方模型" : "新建官方模型"}
-        open={modelOpen}
-        confirmLoading={busy}
-        okText={editingModel ? "保存修改" : "创建模型"}
-        onOk={() => void createModel()}
-        onCancel={() => setModelOpen(false)}
-      >
-        <Alert
-          type="info"
-          showIcon
-          message="先获取 Provider 模型目录，再选择一个上游模型"
-          description="模型 ID 会原样发送给上游服务；公开名称只用于画布和用户侧展示。没有目录接口时，可直接手动填写。"
-          style={{ marginBottom: 16 }}
+          }
+        >
+          {settings && !loadError && (
+            <Form layout="vertical" onFinish={() => void saveSignupBonus()}>
+              <Form.Item
+                label="赠送积分"
+                extra={
+                  settings.signupBonusEnabledAt
+                    ? `启用时间 ${formatDateTime(settings.signupBonusEnabledAt)}`
+                    : "当前未启用，已有账号不会补发。"
+                }
+              >
+                <InputNumber
+                  min={0}
+                  max={1_000_000}
+                  precision={0}
+                  value={signupBonus}
+                  onChange={(v) => setSignupBonus(v ?? 0)}
+                  style={{ width: 220 }}
+                />
+              </Form.Item>
+              <Button
+                type="primary"
+                htmlType="submit"
+                disabled={loading || signupBonus === settings.signupBonus}
+                loading={busy}
+              >
+                保存规则
+              </Button>
+            </Form>
+          )}
+        </ProCard>
+      )}
+      {tab === "codes" && (
+        <ProTable<AdminRedemptionBatch>
+          key="codes"
+          rowKey="id"
+          headerTitle="兑换码批次"
+          options={tableOptions}
+          search={false}
+          loading={loading}
+          pagination={pagination}
+          dataSource={batches}
+          toolBarRender={() => [
+            <Button
+              key="new"
+              type="primary"
+              icon={<PlusOutlined />}
+              disabled={loading || busy || !!loadError}
+              onClick={() => {
+                setError(null);
+                setNotice(null);
+                setBatchOpen(true);
+              }}
+            >
+              生成兑换码
+            </Button>,
+          ]}
+          scroll={{ x: 850 }}
+          columns={[
+            { title: "每码积分", dataIndex: "creditAmount" },
+            {
+              title: "兑换进度",
+              key: "progress",
+              render: (_, item) => `${item.redeemedCount} / ${item.codeCount}`,
+            },
+            {
+              title: "过期时间",
+              dataIndex: "expiresAt",
+              width: 192,
+              render: (_, item) =>
+                item.expiresAt ? formatDateTime(item.expiresAt) : "永不过期",
+            },
+            { title: "备注", dataIndex: "note", ellipsis: true },
+            {
+              title: "状态",
+              dataIndex: "status",
+              render: (_, item) => (
+                <Tag color={item.status === "active" ? "green" : "default"}>
+                  {item.status === "active" ? "有效" : "已作废"}
+                </Tag>
+              ),
+            },
+            {
+              title: "操作",
+              valueType: "option",
+              key: "action",
+              width: 134,
+              fixed: "right",
+              render: (_, item) => (
+                <Popconfirm
+                  title="确认作废本批次未兑换的兑换码？"
+                  onConfirm={() =>
+                    adminApi
+                      .revokeRedemptionBatch(item.id)
+                      .then((updated) =>
+                        setBatches((items) =>
+                          items.map((batch) =>
+                            batch.id === updated.id ? updated : batch,
+                          ),
+                        ),
+                      )
+                      .catch((cause) => setError(message(cause)))
+                  }
+                >
+                  <Button
+                    type="link"
+                    danger
+                    disabled={
+                      item.status !== "active" || loading || !!loadError
+                    }
+                    className="admin-table-action"
+                  >
+                    作废未兑换码
+                  </Button>
+                </Popconfirm>
+              ),
+            },
+          ]}
         />
-        <Form layout="vertical">
-          <Form.Item label="Provider">
-            <Select
-              value={modelDraft.providerRevisionId}
-              options={providers.map((item) => ({
+      )}
+      <ModalForm<AdminCreateOfficialProviderRequest>
+        title="新建服务商"
+        width={520}
+        open={providerOpen}
+        onOpenChange={(open) => {
+          if (!busy) {
+            setProviderOpen(open);
+            setError(null);
+          }
+        }}
+        modalProps={{ destroyOnHidden: true, maskClosable: false }}
+        preserve={false}
+        autoComplete="off"
+        onFinish={createProvider}
+        submitter={{ searchConfig: { submitText: "创建服务商" } }}
+      >
+        <Feedback error={error} />
+        <ProFormText
+          name="displayName"
+          label="显示名称"
+          rules={[{ required: true, whitespace: true }]}
+        />
+        <ProFormSelect
+          name="protocol"
+          label="协议"
+          initialValue="openai-compatible"
+          options={[
+            { value: "openai-compatible", label: "OpenAI Compatible" },
+            { value: "dashscope", label: "DashScope" },
+          ]}
+          rules={[{ required: true }]}
+        />
+        <ProFormText
+          name="baseUrl"
+          label="HTTPS 服务地址"
+          placeholder="https://"
+          rules={[
+            {
+              required: true,
+              pattern: /^https:\/\/\S+$/i,
+              message: "请填写 HTTPS 服务地址",
+            },
+          ]}
+        />
+        <ProFormText.Password
+          name="apiKey"
+          label="API Key"
+          fieldProps={{ autoComplete: "new-password" }}
+          rules={[{ required: true, whitespace: true }]}
+          extra="密钥加密保存，创建后无法再次查看。"
+        />
+      </ModalForm>
+      <ModalForm<BatchDraft>
+        title="生成兑换码"
+        width={520}
+        open={batchOpen}
+        onOpenChange={(open) => {
+          if (!busy) {
+            setBatchOpen(open);
+            setError(null);
+          }
+        }}
+        modalProps={{ destroyOnHidden: true, maskClosable: false }}
+        preserve={false}
+        onFinish={createBatch}
+        submitter={{ searchConfig: { submitText: "生成兑换码" } }}
+      >
+        <Feedback error={error} />
+        <ProForm.Group>
+          <ProFormDigit
+            label="每码积分"
+            name="creditAmount"
+            initialValue={100}
+            min={1}
+            max={1_000_000}
+            fieldProps={{ precision: 0 }}
+            rules={[{ required: true }]}
+          />
+          <ProFormDigit
+            label="数量"
+            name="codeCount"
+            initialValue={10}
+            min={1}
+            max={10_000}
+            fieldProps={{ precision: 0 }}
+            rules={[{ required: true }]}
+          />
+        </ProForm.Group>
+        <Form.Item label="过期时间" name="expiresAt">
+          <Input type="datetime-local" />
+        </Form.Item>
+        <ProFormText
+          label="备注"
+          name="note"
+          extra="每码仅能使用一次，明文只在生成后展示，请及时下载。"
+        />
+      </ModalForm>
+
+      <DrawerForm
+        title={editingModel ? "编辑官方模型" : "新建官方模型"}
+        width={sm ? 560 : "100%"}
+        open={modelOpen}
+        onOpenChange={(open) => {
+          if (busy) return;
+          if (!open) {
+            catalogRequest.current++;
+            setModelsLoading(false);
+            setError(null);
+            setNotice(null);
+          }
+          setModelOpen(open);
+        }}
+        drawerProps={{ maskClosable: false, destroyOnHidden: true }}
+        onFinish={createModel}
+        submitter={{
+          searchConfig: { submitText: editingModel ? "保存修改" : "创建模型" },
+          submitButtonProps: { disabled: modelsLoading },
+        }}
+      >
+        <Feedback error={error} success={notice} />
+        <Form.Item label="服务商" required>
+          <Select
+            value={modelDraft.providerRevisionId}
+            options={providerOptions}
+            onChange={(providerRevisionId) => {
+              catalogRequest.current++;
+              setModelsLoading(false);
+              setNotice(null);
+              setModelOptions([]);
+              setModelDraft((draft) => ({
+                ...draft,
+                providerRevisionId,
+                upstreamModelId: "",
+                publicName: "",
+                parameterTemplate: "auto",
+              }));
+            }}
+          />
+        </Form.Item>
+        <Form.Item label="公开名称" required>
+          <Input
+            value={modelDraft.publicName}
+            onChange={(event) =>
+              setModelDraft((draft) => ({
+                ...draft,
+                publicName: event.target.value,
+              }))
+            }
+          />
+        </Form.Item>
+        <Form.Item
+          label="上游模型 ID"
+          required
+          extra="向服务商请求时使用此 ID，可获取目录或手动填写。"
+        >
+          <Space.Compact style={{ width: "100%" }}>
+            <AutoComplete
+              showSearch
+              value={modelDraft.upstreamModelId || undefined}
+              placeholder="选择或输入模型 ID"
+              options={modelOptions.map((item) => ({
                 value: item.id,
-                label: item.displayName,
+                label: item.name ? `${item.name} (${item.id})` : item.id,
               }))}
-              onChange={(providerRevisionId) => {
-                setModelOptions([]);
+              onChange={(upstreamModelId) => {
+                const option = modelOptions.find(
+                  (item) => item.id === upstreamModelId,
+                );
                 setModelDraft((draft) => ({
                   ...draft,
-                  providerRevisionId,
-                  upstreamModelId: "",
-                  publicName: "",
-                  parameterTemplate: "auto",
+                  upstreamModelId,
+                  publicName:
+                    draft.publicName || option?.name || upstreamModelId,
                 }));
               }}
+              onSearch={(upstreamModelId) =>
+                setModelDraft((draft) => ({ ...draft, upstreamModelId }))
+              }
+              style={{ flex: 1 }}
             />
-          </Form.Item>
-          <Form.Item label="公开名称">
-            <Input
-              value={modelDraft.publicName}
+            <Button
+              loading={modelsLoading}
+              onClick={() => void discoverProviderModels()}
+              disabled={!modelDraft.providerRevisionId}
+            >
+              获取模型
+            </Button>
+          </Space.Compact>
+        </Form.Item>
+        <Form.Item
+          label="参数模板"
+          extra={
+            modelDraft.parameterTemplate === "auto"
+              ? `当前识别：${OFFICIAL_IMAGE_TEMPLATE_LABELS[resolveOfficialImageParameterTemplate("auto", modelDraft.upstreamModelId)]}，可手动切换`
+              : modelDraft.parameterTemplate === "gpt-image"
+                ? "显示画质与背景，并用于生成请求"
+                : modelDraft.parameterTemplate === "nano-banana"
+                  ? "使用 Nano Banana 的比例、清晰度和参考图参数，适用于兼容图片接口"
+                  : "使用通用比例和清晰度参数"
+          }
+        >
+          <Select<OfficialImageParameterTemplateSetting>
+            value={modelDraft.parameterTemplate}
+            options={(
+              Object.keys(
+                OFFICIAL_IMAGE_TEMPLATE_LABELS,
+              ) as OfficialImageParameterTemplateSetting[]
+            ).map((value) => ({
+              value,
+              label: OFFICIAL_IMAGE_TEMPLATE_LABELS[value],
+            }))}
+            onChange={(parameterTemplate) =>
+              setModelDraft((draft) => ({ ...draft, parameterTemplate }))
+            }
+          />
+        </Form.Item>
+        <Form.Item label="能力">
+          <Space wrap>
+            <Checkbox
+              checked={modelDraft.generate}
               onChange={(event) =>
                 setModelDraft((draft) => ({
                   ...draft,
-                  publicName: event.target.value,
+                  generate: event.target.checked,
                 }))
               }
-            />
-          </Form.Item>
-          <Form.Item
-            label="上游模型 ID"
-            extra="可从 Provider 获取列表，也可以手动填写"
-          >
-            <Space.Compact style={{ width: "100%" }}>
-              <AutoComplete
-                showSearch
-                value={modelDraft.upstreamModelId || undefined}
-                placeholder="选择或输入模型 ID"
-                options={modelOptions.map((item) => ({
-                  value: item.id,
-                  label: item.name ? `${item.name} (${item.id})` : item.id,
-                }))}
-                onChange={(upstreamModelId) => {
-                  const option = modelOptions.find(
-                    (item) => item.id === upstreamModelId,
-                  );
-                  setModelDraft((draft) => ({
-                    ...draft,
-                    upstreamModelId,
-                    publicName:
-                      draft.publicName || option?.name || upstreamModelId,
-                  }));
-                }}
-                onSearch={(upstreamModelId) =>
-                  setModelDraft((draft) => ({ ...draft, upstreamModelId }))
-                }
-                style={{ flex: 1 }}
-              />
-              <Button
-                loading={modelsLoading}
-                onClick={() => void discoverProviderModels()}
-                disabled={!modelDraft.providerRevisionId}
-              >
-                获取模型
-              </Button>
-            </Space.Compact>
-            {modelOptions.length === 0 ? (
-              <div style={{ marginTop: 8, color: "#8a94a5", fontSize: 12 }}>
-                还没有目录结果，可以直接在上方输入模型 ID。
-              </div>
-            ) : null}
-          </Form.Item>
-          <Form.Item
-            label="参数模板"
-            extra={
-              modelDraft.parameterTemplate === "auto"
-                ? `当前识别：${OFFICIAL_IMAGE_TEMPLATE_LABELS[resolveOfficialImageParameterTemplate("auto", modelDraft.upstreamModelId)]}，可手动切换`
-                : modelDraft.parameterTemplate === "gpt-image"
-                  ? "显示画质与背景，并用于生成请求"
-                  : modelDraft.parameterTemplate === "nano-banana"
-                    ? "使用 Nano Banana 的比例、清晰度和参考图参数，适用于兼容图片接口"
-                    : "使用通用比例和清晰度参数"
-            }
-          >
-            <Select<OfficialImageParameterTemplateSetting>
-              value={modelDraft.parameterTemplate}
-              options={(
-                Object.keys(
-                  OFFICIAL_IMAGE_TEMPLATE_LABELS,
-                ) as OfficialImageParameterTemplateSetting[]
-              ).map((value) => ({
-                value,
-                label: OFFICIAL_IMAGE_TEMPLATE_LABELS[value],
-              }))}
-              onChange={(parameterTemplate) =>
-                setModelDraft((draft) => ({ ...draft, parameterTemplate }))
+            >
+              文生图
+            </Checkbox>
+            <Checkbox
+              checked={modelDraft.edit}
+              onChange={(event) =>
+                setModelDraft((draft) => ({
+                  ...draft,
+                  edit: event.target.checked,
+                }))
+              }
+            >
+              图片编辑
+            </Checkbox>
+            <Checkbox
+              checked={modelDraft.references}
+              onChange={(event) =>
+                setModelDraft((draft) => ({
+                  ...draft,
+                  references: event.target.checked,
+                }))
+              }
+            >
+              多参考图
+            </Checkbox>
+          </Space>
+        </Form.Item>
+        <Divider orientation="left" plain>
+          计费价格（提交任务时锁定）
+        </Divider>
+        <Space wrap>
+          <Form.Item label="1K 积分">
+            <InputNumber
+              min={1}
+              value={modelDraft.price1K}
+              onChange={(value) =>
+                setModelDraft((draft) => ({ ...draft, price1K: value ?? 1 }))
               }
             />
           </Form.Item>
-          <Form.Item label="能力">
-            <Space>
-              <Checkbox
-                checked={modelDraft.generate}
-                onChange={(event) =>
-                  setModelDraft((draft) => ({
-                    ...draft,
-                    generate: event.target.checked,
-                  }))
-                }
-              >
-                文生图
-              </Checkbox>
-              <Checkbox
-                checked={modelDraft.edit}
-                onChange={(event) =>
-                  setModelDraft((draft) => ({
-                    ...draft,
-                    edit: event.target.checked,
-                  }))
-                }
-              >
-                图片编辑
-              </Checkbox>
-              <Checkbox
-                checked={modelDraft.references}
-                onChange={(event) =>
-                  setModelDraft((draft) => ({
-                    ...draft,
-                    references: event.target.checked,
-                  }))
-                }
-              >
-                多参考图
-              </Checkbox>
-            </Space>
+          <Form.Item label="2K 积分">
+            <InputNumber
+              min={1}
+              value={modelDraft.price2K}
+              onChange={(value) =>
+                setModelDraft((draft) => ({ ...draft, price2K: value ?? 1 }))
+              }
+            />
           </Form.Item>
-          <Divider orientation="left" plain>
-            计费价格（每次任务提交时锁定快照）
-          </Divider>
-          <Space wrap>
-            <Form.Item label="1K 积分">
-              <InputNumber
-                min={1}
-                value={modelDraft.price1K}
-                onChange={(value) =>
-                  setModelDraft((draft) => ({ ...draft, price1K: value ?? 1 }))
-                }
-              />
-            </Form.Item>
-            <Form.Item label="2K 积分">
-              <InputNumber
-                min={1}
-                value={modelDraft.price2K}
-                onChange={(value) =>
-                  setModelDraft((draft) => ({ ...draft, price2K: value ?? 1 }))
-                }
-              />
-            </Form.Item>
-            <Form.Item label="4K 积分">
-              <InputNumber
-                min={1}
-                value={modelDraft.price4K}
-                onChange={(value) =>
-                  setModelDraft((draft) => ({ ...draft, price4K: value ?? 1 }))
-                }
-              />
-            </Form.Item>
-          </Space>
-        </Form>
-      </Modal>
+          <Form.Item label="4K 积分">
+            <InputNumber
+              min={1}
+              value={modelDraft.price4K}
+              onChange={(value) =>
+                setModelDraft((draft) => ({ ...draft, price4K: value ?? 1 }))
+              }
+            />
+          </Form.Item>
+        </Space>
+      </DrawerForm>
 
       <Modal
         title="兑换码明文"
@@ -962,6 +1211,6 @@ export function OfficialGenerationView() {
           autoSize={{ minRows: 8, maxRows: 16 }}
         />
       </Modal>
-    </section>
+    </PageContainer>
   );
 }

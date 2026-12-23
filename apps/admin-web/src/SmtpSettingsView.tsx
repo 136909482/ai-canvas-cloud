@@ -13,19 +13,17 @@ import {
   Modal,
   Segmented,
   Skeleton,
-  Space,
+  Descriptions,
+  Flex,
+  Typography,
   Tag,
 } from "antd";
-import {
-  CircleStop,
-  MailCheck,
-  PlugZap,
-  Save,
-  Send,
-  ServerCog,
-} from "lucide-react";
+import { CircleStop, PlugZap, Save, Send } from "lucide-react";
+import { formatDateTime } from "./uiModel";
 import { adminApi, AdminApiError } from "./api";
-import { AccessDenied, Feedback, PageHeader } from "./components";
+import { AccessDenied, Feedback } from "./components";
+import { PageContainer, ProCard } from "@ant-design/pro-components";
+import { adminBreadcrumb } from "./adminBreadcrumb";
 
 interface SmtpFormFields {
   host: string;
@@ -92,6 +90,7 @@ export function SmtpSettingsView() {
   const [form] = Form.useForm<SmtpFormFields>();
   const [testForm] = Form.useForm<{ recipient: string }>();
   const [settings, setSettings] = useState<SmtpSettingsResponse | null>(null);
+  const [retry, setRetry] = useState(0);
   const [loading, setLoading] = useState(true);
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState<BusyAction>(null);
@@ -102,6 +101,8 @@ export function SmtpSettingsView() {
   useEffect(() => {
     if (!access?.can) return;
     let active = true;
+    setLoading(true);
+    setError(null);
     void adminApi
       .smtpSettings()
       .then((value) => {
@@ -117,7 +118,7 @@ export function SmtpSettingsView() {
     return () => {
       active = false;
     };
-  }, [access?.can]);
+  }, [access?.can, retry]);
 
   useEffect(() => {
     if (settings) form.setFieldsValue(formValues(settings));
@@ -181,7 +182,7 @@ export function SmtpSettingsView() {
     try {
       const updated = await adminApi.publishSmtpSettings(await currentInput());
       setSettings(updated);
-      form.setFieldsValue({ ...formValues(updated), password: undefined });
+      form.setFieldValue("password", "");
       setDirty(false);
       portEdited.current = false;
       setNotice("SMTP 配置已验证并启用。");
@@ -208,6 +209,8 @@ export function SmtpSettingsView() {
             expectedRevisionId: settings.revisionId!,
           });
           setSettings(updated);
+          form.setFieldValue("password", "");
+          portEdited.current = false;
           setDirty(false);
           setNotice("SMTP 邮件服务已停用。");
         } catch (cause) {
@@ -226,216 +229,245 @@ export function SmtpSettingsView() {
   const canPreservePassword = settings?.source === "managed";
 
   return (
-    <section className="admin-page smtp-settings-page">
-      <PageHeader
-        title="邮件服务"
-        description="管理邮箱验证与密码重置使用的 SMTP 发送通道"
-        extra={
-          <Space size={8} wrap>
-            <Tag color={status.color} className="smtp-status-tag">
-              {status.label}
-            </Tag>
-            <Button
-              icon={<PlugZap size={16} />}
-              loading={busy === "connection"}
-              disabled={loading || (busy !== null && busy !== "connection")}
-              onClick={() => void testConnection()}
-            >
-              测试连接
-            </Button>
-          </Space>
-        }
-      />
+    <PageContainer
+      title="邮件服务"
+      breadcrumb={{ items: adminBreadcrumb("smtp") }}
+      extra={
+        <Button
+          icon={<PlugZap size={16} />}
+          loading={busy === "connection"}
+          disabled={
+            !settings || loading || (busy !== null && busy !== "connection")
+          }
+          onClick={() => void testConnection()}
+        >
+          测试连接
+        </Button>
+      }
+    >
       <Feedback error={error} success={notice} />
 
-      <section className="surface-section smtp-config-section">
-        <div className="section-heading">
-          <div className="section-heading__icon">
-            <ServerCog size={18} />
-          </div>
-          <div>
-            <h2>SMTP 配置</h2>
-            <p>全站认证邮件发送凭据</p>
-          </div>
-        </div>
-        {loading ? (
-          <Skeleton active paragraph={{ rows: 6 }} />
-        ) : (
-          <Form
-            form={form}
-            layout="vertical"
-            requiredMark={false}
-            onValuesChange={() => setDirty(true)}
+      {loading ? (
+        <ProCard>
+          <Skeleton active paragraph={{ rows: 7 }} />
+        </ProCard>
+      ) : !settings ? (
+        <Button onClick={() => setRetry((value) => value + 1)}>
+          重新加载配置
+        </Button>
+      ) : (
+        <div className="admin-settings-columns">
+          <ProCard
+            title="SMTP 配置"
+            extra={dirty ? <Tag color="warning">未保存</Tag> : null}
           >
-            <div className="smtp-form-grid">
-              <Form.Item
-                label="SMTP 主机"
-                name="host"
-                rules={[{ required: true, message: "请输入 SMTP 主机" }]}
-              >
-                <Input autoComplete="off" placeholder="smtp.example.com" />
-              </Form.Item>
-              <Form.Item
-                label="SMTP 端口"
-                name="port"
-                rules={[
-                  { required: true, message: "请输入 SMTP 端口" },
-                  {
-                    validator: (_, value) =>
-                      [25, 465, 587, 2525].includes(value)
-                        ? Promise.resolve()
-                        : Promise.reject(
-                            new Error("仅支持 25、465、587 或 2525 端口"),
-                          ),
-                  },
-                ]}
-              >
-                <InputNumber
-                  controls
-                  min={1}
-                  max={65535}
-                  onChange={() => {
-                    portEdited.current = true;
-                  }}
-                />
-              </Form.Item>
-              <Form.Item
-                label="连接安全"
-                name="securityMode"
-                rules={[{ required: true }]}
-              >
-                <Segmented
-                  block
-                  options={[
-                    { label: "SSL/TLS", value: "implicit_tls" },
-                    { label: "STARTTLS", value: "starttls" },
-                  ]}
-                  onChange={(value) => {
-                    if (!portEdited.current) {
-                      form.setFieldValue(
-                        "port",
-                        value === "implicit_tls" ? 465 : 587,
-                      );
-                    }
-                  }}
-                />
-              </Form.Item>
-              <Form.Item
-                label="SMTP 用户名"
-                name="username"
-                rules={[{ required: true, message: "请输入 SMTP 用户名" }]}
-              >
-                <Input autoComplete="username" placeholder="mail@example.com" />
-              </Form.Item>
-              <Form.Item
-                label="SMTP 密码 / 授权码"
-                name="password"
-                rules={
-                  canPreservePassword
-                    ? []
-                    : [
-                        {
-                          required: true,
-                          message: "首次配置必须填写密码或授权码",
-                        },
-                      ]
-                }
-              >
-                <Input.Password
-                  autoComplete="new-password"
-                  placeholder={
-                    canPreservePassword
-                      ? "已保存，留空不修改"
-                      : "请输入密码或授权码"
-                  }
-                />
-              </Form.Item>
-              <Form.Item
-                label="发件人邮箱"
-                name="fromEmail"
-                rules={[
-                  { required: true, message: "请输入发件人邮箱" },
-                  { type: "email", message: "请输入有效邮箱" },
-                ]}
-              >
-                <Input autoComplete="email" placeholder="noreply@example.com" />
-              </Form.Item>
-              <Form.Item
-                label="发件人名称"
-                name="fromName"
-                rules={[{ required: true, message: "请输入发件人名称" }]}
-              >
-                <Input autoComplete="organization" placeholder="AI Canvas" />
-              </Form.Item>
-            </div>
-            <div className="smtp-form-actions">
-              {settings?.state === "active" && settings.source === "managed" ? (
-                <Button
-                  danger
-                  icon={<CircleStop size={16} />}
-                  loading={busy === "disable"}
-                  disabled={busy !== null && busy !== "disable"}
-                  onClick={disable}
+            <Form
+              form={form}
+              layout="vertical"
+              requiredMark={false}
+              disabled={busy !== null}
+              onValuesChange={() => setDirty(true)}
+            >
+              <div className="admin-form-grid">
+                <Form.Item
+                  label="SMTP 主机"
+                  name="host"
+                  rules={[{ required: true, message: "请输入 SMTP 主机" }]}
                 >
-                  停用
+                  <Input autoComplete="off" placeholder="smtp.example.com" />
+                </Form.Item>
+                <Form.Item
+                  label="SMTP 端口"
+                  name="port"
+                  rules={[
+                    { required: true, message: "请输入 SMTP 端口" },
+                    {
+                      validator: (_, value) =>
+                        [25, 465, 587, 2525].includes(value)
+                          ? Promise.resolve()
+                          : Promise.reject(
+                              new Error("仅支持 25、465、587 或 2525 端口"),
+                            ),
+                    },
+                  ]}
+                >
+                  <InputNumber
+                    style={{ width: "100%" }}
+                    controls
+                    min={1}
+                    max={65535}
+                    onChange={() => {
+                      portEdited.current = true;
+                    }}
+                  />
+                </Form.Item>
+                <Form.Item
+                  className="admin-form-grid__wide"
+                  label="连接安全"
+                  name="securityMode"
+                  rules={[{ required: true }]}
+                >
+                  <Segmented
+                    block
+                    options={[
+                      { label: "SSL/TLS", value: "implicit_tls" },
+                      { label: "STARTTLS", value: "starttls" },
+                    ]}
+                    onChange={(value) => {
+                      if (!portEdited.current) {
+                        form.setFieldValue(
+                          "port",
+                          value === "implicit_tls" ? 465 : 587,
+                        );
+                      }
+                    }}
+                  />
+                </Form.Item>
+                <Form.Item
+                  label="SMTP 用户名"
+                  name="username"
+                  rules={[{ required: true, message: "请输入 SMTP 用户名" }]}
+                >
+                  <Input
+                    autoComplete="username"
+                    placeholder="mail@example.com"
+                  />
+                </Form.Item>
+                <Form.Item
+                  label="SMTP 密码 / 授权码"
+                  name="password"
+                  rules={
+                    canPreservePassword
+                      ? []
+                      : [
+                          {
+                            required: true,
+                            message: "首次配置必须填写密码或授权码",
+                          },
+                        ]
+                  }
+                >
+                  <Input.Password
+                    autoComplete="new-password"
+                    placeholder={
+                      canPreservePassword
+                        ? "已保存，留空不修改"
+                        : "请输入密码或授权码"
+                    }
+                  />
+                </Form.Item>
+                <Typography.Text
+                  strong
+                  className="admin-form-grid__wide admin-group-title"
+                >
+                  发件人信息
+                </Typography.Text>
+                <Form.Item
+                  label="发件人邮箱"
+                  name="fromEmail"
+                  rules={[
+                    { required: true, message: "请输入发件人邮箱" },
+                    { type: "email", message: "请输入有效邮箱" },
+                  ]}
+                >
+                  <Input
+                    autoComplete="email"
+                    placeholder="noreply@example.com"
+                  />
+                </Form.Item>
+                <Form.Item
+                  label="发件人名称"
+                  name="fromName"
+                  rules={[{ required: true, message: "请输入发件人名称" }]}
+                >
+                  <Input autoComplete="organization" placeholder="AI Canvas" />
+                </Form.Item>
+              </div>
+              <Flex align="center" wrap justify="space-between" gap={12}>
+                {settings?.state === "active" &&
+                settings.source === "managed" ? (
+                  <Button
+                    danger
+                    icon={<CircleStop size={16} />}
+                    loading={busy === "disable"}
+                    disabled={busy !== null && busy !== "disable"}
+                    onClick={disable}
+                  >
+                    停用服务
+                  </Button>
+                ) : (
+                  <span />
+                )}
+                <Button
+                  type="primary"
+                  icon={<Save size={16} />}
+                  loading={busy === "save"}
+                  disabled={
+                    (!dirty && settings?.state !== "disabled") ||
+                    (busy !== null && busy !== "save")
+                  }
+                  onClick={() => void save()}
+                >
+                  保存并启用
                 </Button>
-              ) : (
-                <span />
-              )}
-              <Button
-                type="primary"
-                icon={<Save size={16} />}
-                loading={busy === "save"}
-                disabled={
-                  (!dirty && settings?.state !== "disabled") ||
-                  (busy !== null && busy !== "save")
-                }
-                onClick={() => void save()}
+              </Flex>
+            </Form>
+          </ProCard>
+          <Flex vertical gap={16}>
+            <ProCard
+              title="当前服务"
+              extra={<Tag color={status.color}>{status.label}</Tag>}
+            >
+              <Descriptions column={1} size="small" className="admin-record">
+                <Descriptions.Item label="发件人">
+                  {settings.fromName || "—"}
+                </Descriptions.Item>
+                <Descriptions.Item label="发件邮箱">
+                  {settings.fromEmail || "—"}
+                </Descriptions.Item>
+                <Descriptions.Item label="发送凭据">
+                  {settings.passwordConfigured ? "已配置" : "未配置"}
+                </Descriptions.Item>
+                <Descriptions.Item label="上次更新">
+                  {formatDateTime(settings.updatedAt)}
+                </Descriptions.Item>
+              </Descriptions>
+            </ProCard>
+            <ProCard title="邮件测试">
+              <Typography.Paragraph type="secondary">
+                使用当前表单中的配置向指定邮箱发送一封测试邮件，无需先保存。
+              </Typography.Paragraph>
+              <Form
+                form={testForm}
+                disabled={busy !== null}
+                layout="vertical"
+                requiredMark={false}
+                onFinish={() => void sendTestEmail()}
               >
-                保存并启用
-              </Button>
-            </div>
-          </Form>
-        )}
-      </section>
-
-      <section className="surface-section smtp-test-section">
-        <div className="section-heading">
-          <div className="section-heading__icon smtp-test-section__icon">
-            <MailCheck size={18} />
-          </div>
-          <div>
-            <h2>发送测试邮件</h2>
-            <p>使用当前表单内容验证完整投递链路</p>
-          </div>
+                <Form.Item
+                  label="收件人邮箱"
+                  name="recipient"
+                  rules={[
+                    { required: true, message: "请输入收件人邮箱" },
+                    { type: "email", message: "请输入有效邮箱" },
+                  ]}
+                >
+                  <Input autoComplete="email" placeholder="test@example.com" />
+                </Form.Item>
+                <Button
+                  htmlType="submit"
+                  block
+                  icon={<Send size={16} />}
+                  loading={busy === "email"}
+                  disabled={loading || (busy !== null && busy !== "email")}
+                >
+                  发送测试邮件
+                </Button>
+              </Form>
+            </ProCard>
+          </Flex>
         </div>
-        <Form
-          form={testForm}
-          className="smtp-test-form"
-          layout="vertical"
-          requiredMark={false}
-          onFinish={() => void sendTestEmail()}
-        >
-          <Form.Item
-            label="收件人邮箱"
-            name="recipient"
-            rules={[
-              { required: true, message: "请输入收件人邮箱" },
-              { type: "email", message: "请输入有效邮箱" },
-            ]}
-          >
-            <Input autoComplete="email" placeholder="test@example.com" />
-          </Form.Item>
-          <Button
-            htmlType="submit"
-            icon={<Send size={16} />}
-            loading={busy === "email"}
-            disabled={loading || (busy !== null && busy !== "email")}
-          >
-            发送测试邮件
-          </Button>
-        </Form>
-      </section>
-    </section>
+      )}
+    </PageContainer>
   );
 }
