@@ -9,12 +9,13 @@ import {
 } from "react";
 import { useReactFlow } from "@xyflow/react";
 import {
-  AlignHorizontalSpaceAround,
-  AlignVerticalSpaceAround,
   Boxes,
   BookTemplate,
   Check,
+  FolderOpen,
+  Hand,
   Images,
+  MousePointer2,
   Pencil,
   Plus,
   Search,
@@ -27,21 +28,25 @@ import {
 } from "@/features/nodeLibrary/catalog";
 import { getNodeSize, useCanvasStore } from "@/store/useCanvasStore";
 import { useHistoryStore } from "@/store/useHistoryStore";
+import { useProjectDialogStore } from "@/store/useProjectDialogStore";
 import { useWorkflowTemplateStore } from "@/store/useWorkflowTemplateStore";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import { useFeedbackStore } from "@/store/useFeedbackStore";
 import { CanvasImagePreview } from "@/components/CanvasImagePreview";
+import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { CANVAS_NODE_DRAG_MIME_TYPE } from "@/components/canvas/canvasDomUtils";
 import { isImageSourceNodeType, type WorkspaceImageAsset } from "@/types";
 import { themeClasses } from "@/styles/themeClasses";
 import { useShallow } from "zustand/react/shallow";
+import { LibraryBrowser } from "@/features/assetLibrary/LibraryBrowser";
 
 const TOOLBAR_SAFE_OFFSET_X = 28;
 const TOOLBAR_SPAWN_VIEWPORT_X = 0.34;
 const VIEWPORT_FOLLOW_PADDING = 48;
-const TOOLBAR_PANEL_CLASS = `flex flex-col gap-0.5 p-1 ${themeClasses.compactFloatingPanel}`;
-const TOOLBAR_BUTTON_CLASS = `${themeClasses.iconButton} h-7 w-7 rounded-md`;
-const TOOLBAR_DIVIDER_CLASS = `mx-1 my-0.5 h-px ${themeClasses.divider}`;
+const TOOLBAR_PANEL_CLASS = `flex max-h-[calc(100dvh-7rem)] flex-col gap-0.5 overflow-y-auto overscroll-contain p-1 scrollbar-hidden ${themeClasses.compactFloatingPanel}`;
+const TOOLBAR_BUTTON_CLASS = `${themeClasses.iconButton} h-7 w-7 shrink-0 rounded-md align-top`;
+const TOOLBAR_DIVIDER_CLASS = `mx-1 my-0.5 h-px shrink-0 ${themeClasses.divider}`;
+const TOOLBAR_FLYOUT_CLASS = `absolute left-full top-1/2 ml-3 flex max-h-[min(var(--panel-limit),calc(100dvh-7rem))] max-w-[calc(100vw-4.75rem)] -translate-y-1/2 flex-col overflow-hidden ${themeClasses.strongPanel}`;
 
 interface ToolButton {
   id: string;
@@ -157,20 +162,17 @@ function decodeCanvasAssetItem(value: string): CanvasImageAssetItem | null {
 }
 
 const UI_TEXT = {
-  moreNodes: "更多节点",
+  moreNodes: "所有节点",
   nodeLibrary: "节点库",
   nodeLibraryHint: "搜索或从分类里添加节点",
   searchPlaceholder: "搜索节点、能力或关键词...",
   emptySearch: "没有找到匹配的节点",
-  projectManager: "项目管理",
   assetLibrary: "素材库",
   assetLibraryHint: "当前画布图片资产，可拖拽复用",
   assetCountUnit: "张",
   emptyAssets: "当前画布暂无图片素材",
   emptyAssetsHint: "导入图片或生成图片后会显示在这里",
   dragToReuse: "拖拽到画布复用",
-  horizontalLayout: "横向排列",
-  verticalLayout: "纵向排列",
   comingSoon: "即将支持",
   templateLibrary: "工作流模板",
   templateLibraryHint: "保存和复用局部节点组合",
@@ -248,7 +250,13 @@ function getCanvasAssetTitle(
   return nodeType === "generatedPreviewNode" ? "生成图片" : "图片素材";
 }
 
-export function FloatingToolbar() {
+export function FloatingToolbar({
+  handToolActive,
+  onHandToolChange,
+}: {
+  handToolActive: boolean;
+  onHandToolChange: (active: boolean) => void;
+}) {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const toolbarRef = useRef<HTMLDivElement | null>(null);
   const panelTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -257,6 +265,7 @@ export function FloatingToolbar() {
   const draggedToolbarNodeIdRef = useRef<string | null>(null);
   const [isNodeLibraryOpen, setIsNodeLibraryOpen] = useState(false);
   const [isAssetLibraryOpen, setIsAssetLibraryOpen] = useState(false);
+  const [assetTab, setAssetTab] = useState<"canvas" | "personal">("canvas");
   const [isTemplateLibraryOpen, setIsTemplateLibraryOpen] = useState(false);
   const [librarySearch, setLibrarySearch] = useState("");
   const [templateName, setTemplateName] = useState("");
@@ -264,6 +273,7 @@ export function FloatingToolbar() {
     null,
   );
   const [renamingTemplateName, setRenamingTemplateName] = useState("");
+  const openProjectDialog = useProjectDialogStore((state) => state.open);
   const selectNode = useCanvasStore((state) => state.selectNode);
   const updateNodeData = useCanvasStore((state) => state.updateNodeData);
   const addTextNode = useCanvasStore((state) => state.addTextNode);
@@ -291,7 +301,6 @@ export function FloatingToolbar() {
   );
   const addCompareNode = useCanvasStore((state) => state.addCompareNode);
   const addPanoramaNode = useCanvasStore((state) => state.addPanoramaNode);
-  const arrangeAllNodes = useCanvasStore((state) => state.arrangeAllNodes);
   const insertWorkflowTemplate = useCanvasStore(
     (state) => state.insertWorkflowTemplate,
   );
@@ -344,6 +353,7 @@ export function FloatingToolbar() {
       ),
     });
     const createdNodeId = runTracked(() => createNode(preferredPosition));
+    if (createdNodeId) onHandToolChange(false);
 
     if (!createdNodeId || !viewportInitialized) {
       return;
@@ -418,9 +428,12 @@ export function FloatingToolbar() {
       addVideoNode,
     ],
   );
-  const commonTools =
+  const commonTools = (
     nodeLibraryCategories.find((category) => category.id === "common")?.tools ??
-    [];
+    []
+  ).filter((tool) =>
+    ["textNode", "generateNode", "videoGenerateNode"].includes(tool.type),
+  );
 
   const normalizedLibrarySearch = normalizeSearchText(librarySearch);
   const filteredNodeLibraryCategories = useMemo(() => {
@@ -450,7 +463,7 @@ export function FloatingToolbar() {
   );
   const canvasImageAssetKeys = useCanvasStore(
     useShallow((state) =>
-      isAssetLibraryOpen
+      isAssetLibraryOpen && assetTab === "canvas"
         ? state.nodes.flatMap((node) => {
             if (!isImageSourceNodeType(node.type)) {
               return [];
@@ -500,35 +513,8 @@ export function FloatingToolbar() {
     [canvasImageAssetKeys],
   );
 
-  const toolbarControls: ToolButton[] = [
-    {
-      id: "more",
-      icon: <Plus className="h-3.5 w-3.5" />,
-      label: UI_TEXT.moreNodes,
-    },
-    {
-      id: "horizontal-layout",
-      icon: <AlignHorizontalSpaceAround className="h-3.5 w-3.5" />,
-      label: UI_TEXT.horizontalLayout,
-    },
-    {
-      id: "vertical-layout",
-      icon: <AlignVerticalSpaceAround className="h-3.5 w-3.5" />,
-      label: UI_TEXT.verticalLayout,
-    },
-    {
-      id: "asset-library",
-      icon: <Images className="h-3.5 w-3.5" />,
-      label: UI_TEXT.assetLibrary,
-    },
-    {
-      id: "workflow-templates",
-      icon: <BookTemplate className="h-3.5 w-3.5" />,
-      label: UI_TEXT.templateLibrary,
-    },
-  ];
-
   const closeFloatingPanels = (restoreFocus = false) => {
+    setLibrarySearch("");
     setIsNodeLibraryOpen(false);
     setIsAssetLibraryOpen(false);
     setIsTemplateLibraryOpen(false);
@@ -666,6 +652,7 @@ export function FloatingToolbar() {
     }
 
     draggedToolbarNodeIdRef.current = tool.id;
+    onHandToolChange(false);
     closeFloatingPanels();
     event.dataTransfer.effectAllowed = "copy";
     event.dataTransfer.setData(CANVAS_NODE_DRAG_MIME_TYPE, tool.type);
@@ -740,15 +727,17 @@ export function FloatingToolbar() {
     );
   };
 
-  const runLayoutAction = (direction: "horizontal" | "vertical") => {
-    runTracked(() => arrangeAllNodes(direction));
-    closeFloatingPanels();
-  };
-
   useEffect(() => {
+    if (!isNodeLibraryOpen && !isAssetLibraryOpen && !isTemplateLibraryOpen)
+      return;
     const handlePointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null;
-      if (target && rootRef.current?.contains(target)) {
+      if (
+        target &&
+        (rootRef.current?.contains(target) ||
+          (target instanceof Element &&
+            target.closest("[data-asset-library-overlay]")))
+      ) {
         return;
       }
 
@@ -756,18 +745,23 @@ export function FloatingToolbar() {
     };
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !event.defaultPrevented) {
         closeFloatingPanels(true);
       }
     };
 
+    // The asset picker can open project management without an outside click.
+    const unsubscribe = useProjectDialogStore.subscribe(({ isOpen }) => {
+      if (isOpen) closeFloatingPanels();
+    });
     document.addEventListener("pointerdown", handlePointerDown, true);
     window.addEventListener("keydown", handleKeyDown);
     return () => {
+      unsubscribe();
       document.removeEventListener("pointerdown", handlePointerDown, true);
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, []);
+  }, [isNodeLibraryOpen, isAssetLibraryOpen, isTemplateLibraryOpen]);
 
   return (
     <div ref={rootRef} className="fixed left-3 top-1/2 z-20 -translate-y-1/2">
@@ -775,140 +769,116 @@ export function FloatingToolbar() {
         ref={toolbarRef}
         role="toolbar"
         aria-label="画布节点工具"
+        aria-orientation="vertical"
         className={TOOLBAR_PANEL_CLASS}
       >
-        {commonTools.map((tool) => (
-          <div key={tool.id} className="relative">
-            <button
-              type="button"
-              draggable={Boolean(tool.createNode)}
-              onMouseDown={() => {
-                draggedToolbarNodeIdRef.current = null;
-              }}
-              onDragStart={(event) => handleToolbarNodeDragStart(event, tool)}
-              onClick={(event) => {
-                if (draggedToolbarNodeIdRef.current === tool.id) {
-                  draggedToolbarNodeIdRef.current = null;
-                  return;
-                }
+        <TooltipIconButton
+          label={UI_TEXT.moreNodes}
+          icon={
+            <Plus
+              className="h-4 w-4 text-[var(--accent-violet-strong)]"
+              strokeWidth={2.5}
+              aria-hidden="true"
+            />
+          }
+          testId="toolbar-more"
+          className={`${TOOLBAR_BUTTON_CLASS} enabled:bg-[var(--accent-violet-soft)] enabled:hover:bg-[var(--accent-violet-muted)] enabled:aria-expanded:bg-[var(--accent-violet-muted)]`}
+          tooltipPlacement="right"
+          hasPopup="dialog"
+          expanded={isNodeLibraryOpen}
+          controls={isNodeLibraryOpen ? "node-library-panel" : undefined}
+          onClick={(event) => {
+            panelTriggerRef.current = event.currentTarget;
+            closeFloatingPanels();
+            setIsNodeLibraryOpen(!isNodeLibraryOpen);
+          }}
+        />
+        <TooltipIconButton
+          label="选择"
+          icon={<MousePointer2 className="h-3.5 w-3.5" aria-hidden="true" />}
+          testId="toolbar-select"
+          className={`${TOOLBAR_BUTTON_CLASS} ${!handToolActive ? themeClasses.iconButtonActive : ""}`}
+          tooltipPlacement="right"
+          pressed={!handToolActive}
+          onClick={() => {
+            closeFloatingPanels();
+            onHandToolChange(false);
+          }}
+        />
+        <TooltipIconButton
+          label="抓手"
+          icon={<Hand className="h-3.5 w-3.5" aria-hidden="true" />}
+          testId="toolbar-hand"
+          className={`${TOOLBAR_BUTTON_CLASS} ${handToolActive ? themeClasses.iconButtonActive : ""}`}
+          tooltipPlacement="right"
+          pressed={handToolActive}
+          onClick={() => {
+            closeFloatingPanels();
+            onHandToolChange(true);
+          }}
+        />
 
-                closeFloatingPanels();
-                if (tool.createNode) {
-                  createNodeFromToolbar(event, tool.createNode);
-                }
-              }}
-              aria-label={tool.label}
-              aria-describedby="app-tooltip"
-              data-tooltip={tool.label}
-              data-tooltip-placement="right"
-              aria-description="可拖到画布指定位置添加"
-              data-testid={`toolbar-node-${tool.id}`}
-              className={TOOLBAR_BUTTON_CLASS}
-            >
-              {tool.icon}
-            </button>
-          </div>
+        <span className={TOOLBAR_DIVIDER_CLASS} aria-hidden="true" />
+        {commonTools.map((tool) => (
+          <button
+            key={tool.id}
+            type="button"
+            draggable={Boolean(tool.createNode)}
+            onMouseDown={() => {
+              draggedToolbarNodeIdRef.current = null;
+            }}
+            onDragStart={(event) => handleToolbarNodeDragStart(event, tool)}
+            onClick={(event) => {
+              if (draggedToolbarNodeIdRef.current === tool.id) {
+                draggedToolbarNodeIdRef.current = null;
+                return;
+              }
+
+              closeFloatingPanels();
+              if (tool.createNode) {
+                createNodeFromToolbar(event, tool.createNode);
+              }
+            }}
+            aria-label={tool.label}
+            aria-describedby="app-tooltip"
+            data-tooltip={tool.label}
+            data-tooltip-placement="right"
+            aria-description="可拖到画布指定位置添加"
+            data-testid={`toolbar-node-${tool.id}`}
+            className={TOOLBAR_BUTTON_CLASS}
+          >
+            {tool.icon}
+          </button>
         ))}
 
-        <div className={TOOLBAR_DIVIDER_CLASS} />
-
-        {toolbarControls.map((tool) => {
-          const isActive =
-            tool.id === "more"
-              ? isNodeLibraryOpen
-              : tool.id === "asset-library"
-                ? isAssetLibraryOpen
-                : tool.id === "workflow-templates"
-                  ? isTemplateLibraryOpen
-                  : false;
-          return (
-            <div key={tool.id} className="relative">
-              <button
-                type="button"
-                onClick={(event) => {
-                  if (tool.id === "more") {
-                    panelTriggerRef.current = event.currentTarget;
-                    setIsAssetLibraryOpen(false);
-                    setIsTemplateLibraryOpen(false);
-                    setIsNodeLibraryOpen((current) => !current);
-                    return;
-                  }
-
-                  if (tool.id === "asset-library") {
-                    panelTriggerRef.current = event.currentTarget;
-                    setIsNodeLibraryOpen(false);
-                    setIsTemplateLibraryOpen(false);
-                    setIsAssetLibraryOpen((current) => !current);
-                    return;
-                  }
-
-                  if (tool.id === "workflow-templates") {
-                    panelTriggerRef.current = event.currentTarget;
-                    setIsNodeLibraryOpen(false);
-                    setIsAssetLibraryOpen(false);
-                    setIsTemplateLibraryOpen((current) => {
-                      if (!current)
-                        void hydrateTemplates().catch(() => undefined);
-                      return !current;
-                    });
-                    return;
-                  }
-
-                  if (tool.id === "horizontal-layout") {
-                    runLayoutAction("horizontal");
-                    return;
-                  }
-
-                  if (tool.id === "vertical-layout") {
-                    runLayoutAction("vertical");
-                    return;
-                  }
-                }}
-                aria-label={tool.label}
-                aria-describedby="app-tooltip"
-                data-tooltip={tool.label}
-                data-tooltip-placement="right"
-                aria-expanded={
-                  ["more", "asset-library", "workflow-templates"].includes(
-                    tool.id,
-                  )
-                    ? isActive
-                    : undefined
-                }
-                aria-haspopup={
-                  ["more", "asset-library", "workflow-templates"].includes(
-                    tool.id,
-                  )
-                    ? "dialog"
-                    : undefined
-                }
-                aria-controls={
-                  tool.id === "more" && isActive
-                    ? "node-library-panel"
-                    : tool.id === "asset-library" && isActive
-                      ? "asset-library-panel"
-                      : tool.id === "workflow-templates" && isActive
-                        ? "workflow-template-panel"
-                        : undefined
-                }
-                data-testid={
-                  tool.id === "project-manager"
-                    ? "project-manager-button"
-                    : tool.id === "asset-library"
-                      ? "asset-library-button"
-                      : `toolbar-${tool.id}`
-                }
-                className={`${TOOLBAR_BUTTON_CLASS} ${
-                  isActive
-                    ? `${themeClasses.iconButtonActive} shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]`
-                    : ""
-                }`}
-              >
-                {tool.icon}
-              </button>
-            </div>
-          );
-        })}
+        <span className={TOOLBAR_DIVIDER_CLASS} aria-hidden="true" />
+        <TooltipIconButton
+          label="项目管理"
+          icon={<FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />}
+          testId="toolbar-project-manager"
+          className={TOOLBAR_BUTTON_CLASS}
+          tooltipPlacement="right"
+          hasPopup="dialog"
+          onClick={() => {
+            closeFloatingPanels();
+            openProjectDialog();
+          }}
+        />
+        <TooltipIconButton
+          label={UI_TEXT.assetLibrary}
+          icon={<Images className="h-3.5 w-3.5" aria-hidden="true" />}
+          testId="asset-library-button"
+          className={`${TOOLBAR_BUTTON_CLASS} ${isAssetLibraryOpen ? themeClasses.iconButtonActive : ""}`}
+          tooltipPlacement="right"
+          hasPopup="dialog"
+          expanded={isAssetLibraryOpen}
+          controls={isAssetLibraryOpen ? "asset-library-panel" : undefined}
+          onClick={(event) => {
+            panelTriggerRef.current = event.currentTarget;
+            closeFloatingPanels();
+            setIsAssetLibraryOpen(!isAssetLibraryOpen);
+          }}
+        />
       </div>
 
       {isNodeLibraryOpen && (
@@ -916,7 +886,7 @@ export function FloatingToolbar() {
           id="node-library-panel"
           role="dialog"
           aria-label={UI_TEXT.nodeLibrary}
-          className={`absolute left-full top-1/2 ml-3 flex max-h-[min(560px,calc(100dvh-32px))] w-[min(19rem,calc(100vw-4.75rem))] -translate-y-1/2 flex-col overflow-hidden rounded-lg ${themeClasses.strongPanel}`}
+          className={`${TOOLBAR_FLYOUT_CLASS} w-[19rem] [--panel-limit:560px] rounded-lg`}
         >
           <div className="border-b border-[var(--border-subtle)] bg-[var(--control-bg)] px-3 py-2.5">
             <div className="flex items-center gap-2 text-[var(--text-primary)]">
@@ -1017,7 +987,7 @@ export function FloatingToolbar() {
           id="workflow-template-panel"
           role="dialog"
           aria-label={UI_TEXT.templateLibrary}
-          className={`absolute left-full top-1/2 ml-3 flex max-h-[min(640px,calc(100vh-32px))] w-[360px] -translate-y-1/2 flex-col overflow-hidden rounded-xl ${themeClasses.strongPanel}`}
+          className={`${TOOLBAR_FLYOUT_CLASS} w-[360px] [--panel-limit:640px] rounded-xl`}
         >
           <div className="border-b border-[var(--border-subtle)] bg-[var(--control-bg)] px-3.5 py-3">
             <div className="flex items-center gap-2 text-[var(--text-primary)]">
@@ -1193,7 +1163,7 @@ export function FloatingToolbar() {
           role="dialog"
           aria-label={UI_TEXT.assetLibrary}
           tabIndex={-1}
-          className={`absolute left-full top-1/2 ml-3 flex max-h-[min(680px,calc(100vh-32px))] w-[420px] -translate-y-1/2 flex-col overflow-hidden rounded-2xl ${themeClasses.strongPanel}`}
+          className={`${TOOLBAR_FLYOUT_CLASS} w-[420px] [--panel-limit:680px] rounded-2xl`}
         >
           <div className="border-b border-[var(--border-subtle)] bg-[var(--control-bg)] px-3.5 py-3">
             <div className="flex items-center justify-between gap-3">
@@ -1206,69 +1176,104 @@ export function FloatingToolbar() {
                     {UI_TEXT.assetLibrary}
                   </div>
                   <div className="mt-0.5 truncate text-[11px] text-[var(--text-muted)]">
-                    {UI_TEXT.assetLibraryHint}
+                    {assetTab === "canvas"
+                      ? UI_TEXT.assetLibraryHint
+                      : "跨画布保存的成品图片，拖拽到画布复用"}
                   </div>
                 </div>
               </div>
               <span className="shrink-0 rounded-lg border border-[var(--border-subtle)] bg-[var(--control-bg-hover)] px-2 py-1 text-[11px] font-medium text-[var(--text-muted)]">
-                {canvasImageAssets.length} {UI_TEXT.assetCountUnit}
+                {assetTab === "canvas"
+                  ? `${canvasImageAssets.length} ${UI_TEXT.assetCountUnit}`
+                  : "Cloud"}
               </span>
             </div>
           </div>
 
-          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2.5 scrollbar-hidden [contain:content]">
-            {canvasImageAssets.length > 0 ? (
-              <div className="grid grid-cols-4 gap-1.5">
-                {canvasImageAssets.map((asset, index) => (
-                  <button
-                    key={asset.nodeId}
-                    type="button"
-                    draggable
-                    onClick={() => locateCanvasAsset(asset)}
-                    onDragStart={(event) => handleAssetDragStart(event, asset)}
-                    onDragEnd={(event) => handleAssetDragEnd(event, asset)}
-                    className="group min-w-0 overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--control-bg)] text-left transition hover:bg-[var(--control-bg-hover)] focus-visible:border-[var(--accent-violet-strong)] focus-visible:outline-none [contain:content] [content-visibility:auto] [contain-intrinsic-size:104px]"
-                    title={`${asset.title} · ${UI_TEXT.dragToReuse}`}
-                    aria-label={`定位素材 ${asset.title}`}
-                  >
-                    <span className="relative block aspect-square overflow-hidden bg-[var(--control-bg)]">
-                      <CanvasImagePreview
-                        src={asset.imageUrl}
-                        alt=""
-                        imageAsset={asset.imageAsset}
-                        className="h-full w-full object-cover"
-                        draggable={false}
-                      />
-                      <span className="absolute left-1 top-1 rounded bg-black/58 px-1 py-0.5 text-[8px] font-semibold leading-none text-white shadow">
-                        {index + 1}
-                      </span>
-                      <span className="absolute bottom-1 left-1 max-w-[calc(100%-0.5rem)] truncate rounded bg-[var(--panel-bg-strong)] px-1 py-0.5 text-[8px] font-medium leading-none text-[var(--text-secondary)] shadow">
-                        {asset.kindLabel}
-                      </span>
-                    </span>
-                    <span className="block min-w-0 px-1.5 py-1.5">
-                      <span className="block truncate text-[10px] font-semibold leading-4 text-[var(--text-primary)]">
-                        {asset.title}
-                      </span>
-                      <span className="mt-0.5 block truncate text-[9px] leading-3 text-[var(--text-muted)]">
-                        {asset.metaLabel}
-                      </span>
-                    </span>
-                  </button>
-                ))}
-              </div>
-            ) : (
-              <div className="flex h-44 flex-col items-center justify-center rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--control-bg)] px-5 text-center">
-                <Images className="h-6 w-6 text-[var(--text-muted)]" />
-                <div className="mt-2 text-[12px] font-medium text-[var(--text-secondary)]">
-                  {UI_TEXT.emptyAssets}
-                </div>
-                <div className="mt-1 text-[11px] leading-5 text-[var(--text-muted)]">
-                  {UI_TEXT.emptyAssetsHint}
-                </div>
-              </div>
-            )}
+          <div
+            className="flex shrink-0 gap-1 border-b border-[var(--border-subtle)] p-2"
+            role="tablist"
+            aria-label="素材来源"
+          >
+            {(
+              [
+                ["canvas", "当前画布"],
+                ["personal", "个人资产"],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={assetTab === id}
+                onClick={() => setAssetTab(id)}
+                className={`flex-1 rounded-lg px-3 py-2 text-xs transition-colors ${assetTab === id ? "bg-[var(--control-bg-hover)] font-medium text-[var(--text-primary)]" : "text-[var(--text-muted)]"}`}
+              >
+                {label}
+              </button>
+            ))}
           </div>
+          {assetTab === "personal" ? (
+            <div className="flex min-h-0 h-[480px] flex-col">
+              <LibraryBrowser compact />
+            </div>
+          ) : (
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2.5 scrollbar-hidden [contain:content]">
+              {canvasImageAssets.length > 0 ? (
+                <div className="grid grid-cols-4 gap-1.5">
+                  {canvasImageAssets.map((asset, index) => (
+                    <button
+                      key={asset.nodeId}
+                      type="button"
+                      draggable
+                      onClick={() => locateCanvasAsset(asset)}
+                      onDragStart={(event) =>
+                        handleAssetDragStart(event, asset)
+                      }
+                      onDragEnd={(event) => handleAssetDragEnd(event, asset)}
+                      className="group min-w-0 overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--control-bg)] text-left transition hover:bg-[var(--control-bg-hover)] focus-visible:border-[var(--accent-violet-strong)] focus-visible:outline-none [contain:content] [content-visibility:auto] [contain-intrinsic-size:104px]"
+                      title={`${asset.title} · ${UI_TEXT.dragToReuse}`}
+                      aria-label={`定位素材 ${asset.title}`}
+                    >
+                      <span className="relative block aspect-square overflow-hidden bg-[var(--control-bg)]">
+                        <CanvasImagePreview
+                          src={asset.imageUrl}
+                          alt=""
+                          imageAsset={asset.imageAsset}
+                          className="h-full w-full object-cover"
+                          draggable={false}
+                        />
+                        <span className="absolute left-1 top-1 rounded bg-black/58 px-1 py-0.5 text-[8px] font-semibold leading-none text-white shadow">
+                          {index + 1}
+                        </span>
+                        <span className="absolute bottom-1 left-1 max-w-[calc(100%-0.5rem)] truncate rounded bg-[var(--panel-bg-strong)] px-1 py-0.5 text-[8px] font-medium leading-none text-[var(--text-secondary)] shadow">
+                          {asset.kindLabel}
+                        </span>
+                      </span>
+                      <span className="block min-w-0 px-1.5 py-1.5">
+                        <span className="block truncate text-[10px] font-semibold leading-4 text-[var(--text-primary)]">
+                          {asset.title}
+                        </span>
+                        <span className="mt-0.5 block truncate text-[9px] leading-3 text-[var(--text-muted)]">
+                          {asset.metaLabel}
+                        </span>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <div className="flex h-44 flex-col items-center justify-center rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--control-bg)] px-5 text-center">
+                  <Images className="h-6 w-6 text-[var(--text-muted)]" />
+                  <div className="mt-2 text-[12px] font-medium text-[var(--text-secondary)]">
+                    {UI_TEXT.emptyAssets}
+                  </div>
+                  <div className="mt-1 text-[11px] leading-5 text-[var(--text-muted)]">
+                    {UI_TEXT.emptyAssetsHint}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>

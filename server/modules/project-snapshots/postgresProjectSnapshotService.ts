@@ -19,6 +19,7 @@ import {
   type DbPool,
 } from "../../db/postgres.js";
 import { AuthServiceError } from "../auth/service.js";
+import { lockWorkspaceStorageQuota } from "../workspaces/usage.js";
 import {
   collectAssetIdsFromNodeReferenceChanges,
   collectNodeAssetReferenceChangesForNodes,
@@ -705,6 +706,7 @@ export function createPostgresProjectSnapshotService(
       });
 
       return withTransaction(pool, async (client) => {
+        await lockWorkspaceStorageQuota(client, actor.workspaceId);
         const projectResult = await client.query<LockedProjectRow>(
           `
             SELECT
@@ -837,6 +839,7 @@ export function createPostgresProjectSnapshotService(
       });
 
       return withTransaction(pool, async (client) => {
+        await lockWorkspaceStorageQuota(client, actor.workspaceId);
         const projectResult = await client.query<LockedProjectRow>(
           `
             SELECT

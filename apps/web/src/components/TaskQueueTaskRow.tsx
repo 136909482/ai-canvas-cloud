@@ -1,17 +1,13 @@
+import { useEffect, useState } from "react";
 import {
-  AlertCircle,
-  CheckCircle2,
   ImageIcon,
   LocateFixed,
-  LoaderCircle,
   RotateCcw,
   Trash2,
   Video,
   XCircle,
 } from "lucide-react";
-import type { ReactNode } from "react";
-import { TaskQueueIconButton } from "@/components/TaskQueueIconButton";
-import { TASK_QUEUE_COPY } from "@/components/taskQueueCopy";
+import { summarizeImagePrompt } from "@/features/canvasGeneration/generatedImageTitle";
 import {
   cancelQueuedGenerateTask,
   removeGenerateTask,
@@ -21,187 +17,212 @@ import {
   canCancelQueuedTask,
   getTaskProgressLabel,
 } from "@/features/generateQueue/taskQueueView";
+import { useFeedbackStore } from "@/store/useFeedbackStore";
 import type { GenerateTask } from "@/types";
+import styles from "./ActivityPanel.module.css";
 
 type TaskQueueTaskRowProps = {
   task: GenerateTask;
-  now: number;
-  modelDisplayName: ReactNode;
-  queuePosition: number | null;
-  activeProjectId: string | null;
-  projectName: string | null;
+  model: { name: string; source: string; price?: number | null };
+  queuePosition?: number;
+  otherProject: string | null;
   onLocateResult: (task: GenerateTask) => void;
 };
 
-function formatDuration(task: GenerateTask, now: number) {
+function Duration({ task }: { task: GenerateTask }) {
+  const [now, setNow] = useState(() => Date.now());
+  const active = task.status === "running" || task.status === "queued";
+  useEffect(() => {
+    if (!active) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [active]);
   const start = task.startedAt || task.createdAt;
-  const end = task.finishedAt ?? now;
-  const diffMs = Math.max(end - start, 0);
-  const totalSeconds = Math.floor(diffMs / 1000);
-  const minutes = Math.floor(totalSeconds / 60);
-  const seconds = totalSeconds % 60;
-
-  return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
-}
-
-function getStatusMeta(task: GenerateTask) {
-  if (task.status === "done") {
-    return {
-      label: TASK_QUEUE_COPY.done,
-      pillClassName:
-        "border-emerald-400/20 bg-emerald-400/8 text-emerald-600 dark:text-emerald-200",
-      icon: <CheckCircle2 className="h-3 w-3" />,
-    };
-  }
-
-  if (task.status === "error") {
-    return {
-      label: TASK_QUEUE_COPY.error,
-      pillClassName:
-        "border-red-400/25 bg-red-500/10 text-red-500 dark:text-red-200",
-      icon: <AlertCircle className="h-3 w-3" />,
-    };
-  }
-
-  if (task.status === "queued") {
-    return {
-      label: TASK_QUEUE_COPY.queued,
-      pillClassName:
-        "border-amber-400/25 bg-amber-400/10 text-amber-600 dark:text-amber-200",
-      icon: <LoaderCircle className="h-3 w-3" />,
-    };
-  }
-
-  return {
-    label: getTaskProgressLabel(task),
-    pillClassName:
-      "border-[var(--accent-violet-muted)] bg-[var(--accent-violet-soft)] text-[var(--accent-violet-strong)]",
-    icon: <LoaderCircle className="h-3 w-3 animate-spin" />,
-  };
+  const seconds = Math.floor(
+    Math.max((task.finishedAt ?? (active ? now : start)) - start, 0) / 1000,
+  );
+  return (
+    <span
+      className={styles.duration}
+      title={task.status === "queued" ? "等待时长" : "任务耗时"}
+    >
+      {String(Math.floor(seconds / 60)).padStart(2, "0")}:
+      {String(seconds % 60).padStart(2, "0")}
+    </span>
+  );
 }
 
 export function TaskQueueTaskRow({
   task,
-  now,
-  modelDisplayName,
+  model,
   queuePosition,
-  activeProjectId,
-  projectName,
+  otherProject,
   onLocateResult,
 }: TaskQueueTaskRowProps) {
-  const statusMeta = getStatusMeta(task);
-  const isCurrentProject = task.projectId === activeProjectId;
+  const [expanded, setExpanded] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const video = task.kind === "video";
+  const done = task.status === "done";
+  const failed = task.status === "error";
+  const saving = failed && !video && task.phase === "persisting";
+  const retryLabel = saving ? "继续保存结果" : "重试任务";
+  const cancelLabel =
+    task.status === "running" ? "取消平台任务" : "取消排队任务";
+  const title =
+    summarizeImagePrompt(task.prompt) ||
+    (video ? "视频生成" : "图片生成") + " #" + task.displayId;
+  const progress = getTaskProgressLabel(task);
+  const stateLabel = queuePosition
+    ? `排队 #${queuePosition}`
+    : saving
+      ? "保存失败"
+      : failed && task.officialTerminalStatus === "canceled"
+        ? "已取消"
+        : task.status === "running" && task.phase === "polling"
+          ? "生成中"
+          : progress;
+
+  async function act(action: "cancel" | "retry" | "remove") {
+    const { confirm, notify } = useFeedbackStore.getState();
+    setBusy(true);
+    try {
+      if (action === "cancel") await cancelQueuedGenerateTask(task.id);
+      else if (action === "retry") retryGenerateTask(task.id);
+      else {
+        if (
+          saving &&
+          !(await confirm({
+            title: "移除未保存的结果？",
+            message: "移除这项任务后，将无法继续保存生成结果。",
+            tone: "danger",
+            confirmLabel: "移除",
+          }))
+        )
+          return;
+        await removeGenerateTask(task.id);
+      }
+    } catch {
+      notify({
+        tone: "error",
+        title:
+          action === "cancel"
+            ? "未能取消任务，请检查任务状态"
+            : "操作失败，请重试",
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
 
   return (
-    <div
+    <li
       data-testid={`task-row-${task.id}`}
-      className="group/task grid min-h-8 min-w-0 grid-cols-[2.75rem_minmax(0,1fr)_1.25rem_2.75rem_3.5rem_1.5rem_1.5rem] items-center justify-between gap-0 rounded-md border border-[var(--border-subtle)] bg-[var(--control-bg)] px-2 py-1 transition hover:bg-[var(--control-bg-hover)] sm:grid-cols-[3rem_7rem_1.5rem_3rem_4rem_2rem_2rem]"
-      title={`${task.model} ${task.displayId}`}
+      className={styles.task}
+      data-status={task.status}
     >
-      <span className="inline-flex h-5 w-12 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded border border-[var(--accent-violet-muted)] bg-[var(--accent-violet-soft)] px-1 text-[10px] font-semibold leading-none text-[var(--accent-violet-strong)]">
-        {task.kind === "video" ? (
-          <Video className="h-3 w-3 shrink-0" />
-        ) : (
-          <ImageIcon className="h-3 w-3 shrink-0" />
-        )}
-        {task.kind === "video" ? TASK_QUEUE_COPY.video : TASK_QUEUE_COPY.image}
-      </span>
-
-      <span className="flex h-5 min-w-0 items-center overflow-visible">
-        <span className="block min-w-0 truncate text-[11px] font-medium leading-tight text-[var(--text-primary)]">
-          {modelDisplayName}
-        </span>
-      </span>
-
-      <span
-        className={`inline-flex h-5 w-5 items-center justify-center rounded-full ${
-          task.status === "done"
-            ? "text-emerald-300"
-            : task.status === "error"
-              ? "text-red-300"
-              : "text-violet-300"
-        }`}
-      >
-        {task.status === "error" && task.errorMsg ? (
-          <TaskQueueIconButton
-            label={`${TASK_QUEUE_COPY.errorDetail}: ${task.errorMsg}`}
-            onClick={() => undefined}
-            testId={`error-task-${task.id}`}
-            tooltipPlacement="top"
-            className="h-5 w-5 rounded-full text-red-400 hover:border-red-400/20 hover:bg-red-500/10 dark:text-red-300"
-            icon={<AlertCircle className="h-3.5 w-3.5" />}
-          />
-        ) : (
-          statusMeta.icon
-        )}
-      </span>
-
-      <span className="inline-flex w-11 items-center justify-center text-[11px] font-semibold leading-none tabular-nums text-[var(--text-secondary)]">
-        {formatDuration(task, now)}
-      </span>
-
-      <span
-        className={`inline-flex h-5 min-w-12 items-center justify-center gap-1 whitespace-nowrap rounded border px-1 text-[10px] font-semibold leading-none ${statusMeta.pillClassName}`}
-      >
-        {statusMeta.label}
-      </span>
-
-      <span className="flex h-6 w-6 items-center justify-center">
-        {task.status === "done" && task.previewNodeId && isCurrentProject ? (
-          <TaskQueueIconButton
-            label={TASK_QUEUE_COPY.locateResult}
-            onClick={() => onLocateResult(task)}
-            testId={`locate-task-result-${task.id}`}
-            showTooltip={false}
-            icon={<LocateFixed className="h-3.5 w-3.5" />}
-          />
-        ) : task.status === "error" ? (
-          <TaskQueueIconButton
-            label={
-              task.phase === "persisting"
-                ? TASK_QUEUE_COPY.continueSaving
-                : TASK_QUEUE_COPY.retryTask
-            }
-            onClick={() => retryGenerateTask(task.id)}
-            testId={`retry-task-${task.id}`}
-            showTooltip={false}
-            icon={<RotateCcw className="h-3.5 w-3.5" />}
-          />
-        ) : canCancelQueuedTask(task) ? (
-          <TaskQueueIconButton
-            label={TASK_QUEUE_COPY.cancelQueued}
-            onClick={() => void cancelQueuedGenerateTask(task.id)}
-            testId={`cancel-task-${task.id}`}
-            showTooltip={false}
-            className="hover:border-red-400/20 hover:bg-red-500/10 hover:text-red-500 dark:hover:text-red-200"
-            icon={<XCircle className="h-3.5 w-3.5" />}
-          />
-        ) : null}
-      </span>
-
-      <span className="flex h-6 w-6 items-center justify-center">
-        {(task.status === "done" || task.status === "error") &&
-          isCurrentProject && (
-            <TaskQueueIconButton
-              label={TASK_QUEUE_COPY.removeTask}
-              onClick={() => void removeGenerateTask(task.id)}
-              className="hover:border-red-400/20 hover:bg-red-500/10 hover:text-red-500 dark:hover:text-red-200"
-              showTooltip={false}
-              icon={<Trash2 className="h-3.5 w-3.5" />}
-            />
+      <div className={styles.taskLine}>
+        <button
+          type="button"
+          className={styles.summary}
+          aria-expanded={expanded}
+          title={expanded ? "收起详情" : "查看任务详情"}
+          data-testid={failed ? `error-task-${task.id}` : undefined}
+          onClick={() => setExpanded(!expanded)}
+        >
+          {video ? (
+            <Video size={14} aria-label="视频" />
+          ) : (
+            <ImageIcon size={14} aria-label="图片" />
           )}
-      </span>
-
-      {!isCurrentProject ? (
-        <span className="col-span-7 -mt-0.5 block min-w-0 truncate pl-2 text-[10px] leading-none text-[var(--text-muted)]">
-          {projectName ?? TASK_QUEUE_COPY.otherProject}
-        </span>
-      ) : null}
-      {task.status === "queued" && queuePosition ? (
-        <span className="col-span-7 -mt-0.5 block min-w-0 truncate pl-2 text-[10px] leading-none text-[var(--text-muted)]">
-          {TASK_QUEUE_COPY.queuePosition} {queuePosition}
-        </span>
-      ) : null}
-    </div>
+          <span className={expanded ? "wrap-anywhere" : "truncate"}>
+            {title}
+          </span>
+          <Duration task={task} />
+          <span
+            className={styles.status}
+            title={
+              queuePosition
+                ? `排队第 ${queuePosition} 位`
+                : task.status === "running"
+                  ? progress
+                  : undefined
+            }
+          >
+            {stateLabel}
+          </span>
+        </button>
+        {!otherProject &&
+          (done && task.previewNodeId ? (
+            <button
+              className={styles.action}
+              type="button"
+              aria-label="定位生成结果"
+              title="定位生成结果"
+              data-testid={`locate-task-result-${task.id}`}
+              onClick={() => onLocateResult(task)}
+            >
+              <LocateFixed size={14} />
+            </button>
+          ) : failed ? (
+            <button
+              className={styles.action}
+              type="button"
+              disabled={busy}
+              aria-label={retryLabel}
+              title={retryLabel}
+              data-testid={`retry-task-${task.id}`}
+              onClick={() => void act("retry")}
+            >
+              <RotateCcw size={14} />
+            </button>
+          ) : canCancelQueuedTask(task) ? (
+            <button
+              className={styles.action}
+              type="button"
+              disabled={busy}
+              aria-label={cancelLabel}
+              title={cancelLabel}
+              data-testid={`cancel-task-${task.id}`}
+              onClick={() => void act("cancel")}
+            >
+              <XCircle size={14} />
+            </button>
+          ) : null)}
+      </div>
+      {expanded && (
+        <div className={styles.details}>
+          <p>
+            {[
+              otherProject,
+              model.source,
+              model.name !== model.source && model.name,
+              task.resolution,
+              task.ratio,
+              video && task.videoDuration,
+              model.price && `当前单价 ${model.price} 积分`,
+            ]
+              .filter(Boolean)
+              .join(" · ")}
+          </p>
+          {failed && task.errorMsg && <p role="alert">{task.errorMsg}</p>}
+          <div className="flex items-center justify-between">
+            <span>#{task.displayId}</span>
+            {(done || failed) && !otherProject && (
+              <button
+                className={styles.action}
+                data-danger
+                type="button"
+                disabled={busy}
+                aria-label="移除任务"
+                onClick={() => void act("remove")}
+              >
+                <Trash2 size={12} />
+                移除
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+    </li>
   );
 }

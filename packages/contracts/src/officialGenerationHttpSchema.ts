@@ -1,5 +1,49 @@
 import { Type } from "@sinclair/typebox";
 
+export const ChatTurnSchema = Type.Object(
+  {
+    role: Type.Union([Type.Literal("user"), Type.Literal("assistant")]),
+    text: Type.String({ maxLength: 128_000 }),
+    imageAssetIds: Type.Optional(
+      Type.Array(Type.String({ format: "uuid" }), {
+        maxItems: 8,
+        uniqueItems: true,
+      }),
+    ),
+  },
+  { additionalProperties: false },
+);
+export const ChatStreamBodySchema = Type.Object(
+  { messages: Type.Array(ChatTurnSchema, { minItems: 1, maxItems: 64 }) },
+  { additionalProperties: false },
+);
+export const CreateOfficialChatRequestSchema = Type.Object(
+  {
+    id: Type.String({ format: "uuid" }),
+    projectId: Type.String({ format: "uuid" }),
+    modelId: Type.String({ format: "uuid" }),
+    expectedPrice: Type.Integer({ minimum: 1, maximum: 1_000_000 }),
+  },
+  { additionalProperties: false },
+);
+export const AdminSaveOfficialChatModelSchema = Type.Object(
+  {
+    providerRevisionId: Type.String({ format: "uuid" }),
+    publicName: Type.String({ minLength: 1, maxLength: 120, pattern: "\\S" }),
+    upstreamModelId: Type.String({
+      minLength: 1,
+      maxLength: 256,
+      pattern: "\\S",
+    }),
+    supportsVision: Type.Boolean(),
+    contextCharacters: Type.Integer({ minimum: 1000, maximum: 128_000 }),
+    maxOutputTokens: Type.Integer({ minimum: 256, maximum: 16_384 }),
+    price: Type.Integer({ minimum: 1, maximum: 1_000_000 }),
+    status: Type.Union([Type.Literal("active"), Type.Literal("disabled")]),
+  },
+  { additionalProperties: false },
+);
+
 const Uuid = Type.String({ format: "uuid" });
 const NullableString = Type.Union([Type.String(), Type.Null()]);
 const Resolution = Type.Union([
@@ -50,11 +94,25 @@ export const UpdateOfficialGenerationPreferencesRequestSchema = Type.Object(
   { enabled: Type.Boolean() },
   { additionalProperties: false },
 );
+const ImageResolutionOptions = Type.Object(
+  { qualityAndBackground: Type.Boolean(), mask: Type.Boolean() },
+  { additionalProperties: false },
+);
 export const OfficialModelSummarySchema = Type.Object(
   {
     id: Uuid,
     name: Type.String(),
     parameterTemplate: Type.Optional(ParameterTemplate),
+    optionsByResolution: Type.Optional(
+      Type.Object(
+        {
+          "1K": Type.Optional(ImageResolutionOptions),
+          "2K": Type.Optional(ImageResolutionOptions),
+          "4K": Type.Optional(ImageResolutionOptions),
+        },
+        { additionalProperties: false },
+      ),
+    ),
     capabilities: Capabilities,
     prices: Prices,
   },
@@ -64,6 +122,27 @@ export const OfficialModelsResponseSchema = Type.Object(
   {
     preferences: OfficialGenerationPreferencesSchema,
     models: Type.Array(OfficialModelSummarySchema),
+  },
+  { additionalProperties: false },
+);
+const SuccessRate = Type.Union([
+  Type.Number({ minimum: 0, maximum: 100 }),
+  Type.Null(),
+]);
+export const OfficialModelHealthResponseSchema = Type.Object(
+  {
+    asOf: Type.String({ format: "date-time" }),
+    models: Type.Array(
+      Type.Object(
+        {
+          id: Uuid,
+          name: Type.String(),
+          successRate: SuccessRate,
+          hours: Type.Array(SuccessRate, { minItems: 24, maxItems: 24 }),
+        },
+        { additionalProperties: false },
+      ),
+    ),
   },
   { additionalProperties: false },
 );
@@ -193,20 +272,81 @@ export const AdminCreateOfficialProviderRequestSchema = Type.Object(
   },
   { additionalProperties: false },
 );
+export const AdminUpdateOfficialProviderRequestSchema = Type.Object(
+  {
+    ...AdminCreateOfficialProviderRequestSchema.properties,
+    apiKey: Type.Optional(
+      AdminCreateOfficialProviderRequestSchema.properties.apiKey,
+    ),
+  },
+  { additionalProperties: false },
+);
+const expectedUpdatedAt = Type.String({ format: "date-time", maxLength: 40 });
+export const AdminDeleteOfficialModelRequestSchema = Type.Union([
+  Type.Object(
+    {
+      providerRevisionId: Uuid,
+      kind: Type.Literal("image"),
+      expectedUpdatedAt,
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    { providerRevisionId: Uuid, kind: Type.Literal("chat") },
+    { additionalProperties: false },
+  ),
+]);
+const ImageChannelFields = {
+  imageApiProtocol: Type.Optional(
+    Type.Union([
+      Type.Literal("auto"),
+      Type.Literal("gemini-generate-content"),
+      Type.Literal("openai-images"),
+      Type.Literal("openai-chat-completions"),
+    ]),
+  ),
+  parameterTemplate: Type.Optional(
+    Type.Union([Type.Literal("auto"), ParameterTemplate]),
+  ),
+  providerRevisionId: Uuid,
+  upstreamModelId: Type.String({ minLength: 1, maxLength: 256 }),
+};
 export const AdminUpsertOfficialModelRequestSchema = Type.Object(
   {
-    parameterTemplate: Type.Optional(
-      Type.Union([Type.Literal("auto"), ParameterTemplate]),
+    ...ImageChannelFields,
+    primaryEnabled: Type.Optional(Type.Boolean()),
+    fallbackChannels: Type.Optional(
+      Type.Array(
+        Type.Object(
+          {
+            ...ImageChannelFields,
+            enabled: Type.Boolean(),
+          },
+          { additionalProperties: false },
+        ),
+        { maxItems: 11 },
+      ),
     ),
-    providerRevisionId: Uuid,
     publicName: Type.String({ minLength: 1, maxLength: 120 }),
-    upstreamModelId: Type.String({ minLength: 1, maxLength: 256 }),
     capabilities: Capabilities,
     prices: Prices,
     status: Type.Union([Type.Literal("active"), Type.Literal("disabled")]),
   },
   { additionalProperties: false },
 );
+export const AdminUpdateOfficialModelRequestSchema = Type.Union([
+  Type.Object(
+    { ...AdminUpsertOfficialModelRequestSchema.properties, expectedUpdatedAt },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
+      status: AdminUpsertOfficialModelRequestSchema.properties.status,
+      expectedUpdatedAt,
+    },
+    { additionalProperties: false },
+  ),
+]);
 export const AdminUpdateCreditSettingsRequestSchema = Type.Object(
   { signupBonus: Type.Integer({ minimum: 0, maximum: 1_000_000 }) },
   { additionalProperties: false },
@@ -227,5 +367,50 @@ export const AdminCreditAdjustmentRequestSchema = Type.Object(
     delta: Type.Integer({ minimum: -1_000_000, maximum: 1_000_000 }),
     reason: Type.String({ minLength: 3, maxLength: 500 }),
   },
+  { additionalProperties: false },
+);
+
+export const OfficialChatModelSchema = Type.Object(
+  {
+    id: Uuid,
+    name: Type.String(),
+    supportsVision: Type.Boolean(),
+    contextCharacters: Type.Integer(),
+    maxOutputTokens: Type.Integer(),
+    price: Type.Integer(),
+  },
+  { additionalProperties: false },
+);
+export const OfficialChatModelsResponseSchema = Type.Object(
+  {
+    preferences: OfficialGenerationPreferencesSchema,
+    models: Type.Array(OfficialChatModelSchema),
+  },
+  { additionalProperties: false },
+);
+export const OfficialChatRequestSummarySchema = Type.Object(
+  {
+    id: Uuid,
+    projectId: Uuid,
+    modelName: Type.String(),
+    price: Type.Integer(),
+    status: Type.Union([
+      Type.Literal("ready"),
+      Type.Literal("running"),
+      Type.Literal("succeeded"),
+      Type.Literal("failed"),
+      Type.Literal("canceled"),
+    ]),
+    billingStatus: Type.Union([
+      Type.Literal("reserved"),
+      Type.Literal("captured"),
+      Type.Literal("released"),
+    ]),
+    hasOutput: Type.Boolean(),
+  },
+  { additionalProperties: false },
+);
+export const OfficialChatResponseSchema = Type.Object(
+  { request: OfficialChatRequestSummarySchema, balance: CreditBalanceSchema },
   { additionalProperties: false },
 );

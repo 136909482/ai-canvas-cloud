@@ -188,10 +188,19 @@ try {
     `GRANT SELECT, INSERT, UPDATE ON public.announcements TO ${admin}`,
   );
   await client.query(
-    `GRANT SELECT, INSERT ON public.official_provider_revisions TO ${admin}`,
+    `GRANT SELECT, INSERT, UPDATE (status) ON public.official_provider_revisions TO ${admin}`,
   );
   await client.query(
-    `GRANT SELECT, INSERT, UPDATE ON public.official_models TO ${admin}`,
+    `GRANT SELECT, INSERT, UPDATE ON public.official_models, public.official_chat_models TO ${admin}`,
+  );
+  await client.query(
+    `GRANT SELECT, INSERT, UPDATE, DELETE ON public.official_model_fallbacks TO ${admin}`,
+  );
+  await client.query(
+    `GRANT SELECT ON public.official_image_attempts TO ${admin}`,
+  );
+  await client.query(
+    `GRANT SELECT (id,user_id,model_public_name,resolution,operation_type,price,status,billing_status,failure_category,created_at,started_at,completed_at) ON public.official_generation_tasks TO ${admin}`,
   );
   await client.query(
     `GRANT SELECT, UPDATE ON public.credit_settings TO ${admin}`,
@@ -290,6 +299,16 @@ try {
   );
   await client.query(`GRANT DELETE ON public.generation_telemetry TO ${admin}`);
   await client.query(`GRANT DELETE ON public.asset_references TO ${admin}`);
+  for (const table of [
+    "asset_library_items",
+    "asset_library_folders",
+    "asset_derivatives",
+  ]) {
+    await client.query(`REVOKE ALL ON public.${table} FROM ${admin}`);
+    await client.query(
+      `GRANT DELETE, SELECT (workspace_id) ON public.${table} TO ${admin}`,
+    );
+  }
   await client.query(
     `GRANT SELECT (workspace_id) ON public.asset_references TO ${admin}`,
   );

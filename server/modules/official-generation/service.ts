@@ -8,11 +8,15 @@ import type {
   OfficialGenerationTaskPage,
   OfficialGenerationTaskResponse,
   OfficialModelsResponse,
+  OfficialModelHealthResponse,
+  OfficialModelSummary,
   RedeemCreditCodeRequest,
   RedeemCreditCodeResponse,
   UpdateOfficialGenerationPreferencesRequest,
 } from "@ai-canvas-cloud/contracts";
 import {
+  resolveImageApiProtocol,
+  type ImageApiProtocolSetting,
   resolveOfficialImageParameterTemplate,
   type OfficialImageParameterTemplateSetting,
 } from "@ai-canvas-cloud/contracts";
@@ -20,7 +24,59 @@ import type { DbClient, DbPool } from "../../db/postgres.js";
 import { withTransaction } from "../../db/postgres.js";
 import { AuthServiceError } from "../auth/service.js";
 import type { ProjectActor } from "../projects/service.js";
-import { sealSecret, type SecretKeyring } from "./crypto.js";
+import { readyChannels } from "./imageAttempts.js";
+import { createWorkspaceAuthorizationService } from "../workspaces/authorization.js";
+import { createModelHealthReader } from "./modelHealth.js";
+import {
+  channelImageOptions,
+  fitsInputBudget,
+  imageInputIds,
+  supportsImageOptions,
+  supportsResolution,
+} from "./imageRequest.js";
+import {
+  sealSecret,
+  openSecret,
+  type SecretEnvelope,
+  type SecretKeyring,
+} from "./crypto.js";
+
+// Priority 1 stays on the model so existing records and single-provider
+// clients work without a second copy of their configuration.
+const ACTIVE_CHANNELS = `
+  FROM official_models m
+  CROSS JOIN LATERAL (
+    SELECT 1 AS priority,m.provider_revision_id,m.upstream_model_id,m.parameter_template,m.image_api_protocol WHERE m.primary_enabled
+    UNION ALL
+    SELECT f.priority,f.provider_revision_id,f.upstream_model_id,f.parameter_template,f.image_api_protocol
+    FROM official_model_fallbacks f WHERE f.model_id=m.id AND f.enabled
+  ) c
+  JOIN official_provider_revisions p ON p.id=c.provider_revision_id AND p.status='active'
+  WHERE m.deleted_at IS NULL AND m.status='active'`;
+
+function channelFromRow(row: {
+  priority: number;
+  provider_revision_id: string;
+  upstream_model_id: string;
+  image_api_protocol: ImageApiProtocolSetting;
+  parameter_template: OfficialImageParameterTemplateSetting;
+}) {
+  const imageApiProtocol = resolveImageApiProtocol(
+    row.upstream_model_id,
+    row.image_api_protocol,
+  );
+  return {
+    priority: row.priority,
+    providerRevisionId: row.provider_revision_id,
+    upstreamModelId: row.upstream_model_id,
+    imageApiProtocol,
+    parameterTemplate: resolveOfficialImageParameterTemplate(
+      row.parameter_template,
+      row.upstream_model_id,
+      imageApiProtocol,
+    ),
+  };
+}
 
 interface AccountRow {
   available_balance: number;
@@ -52,6 +108,7 @@ export interface OfficialGenerationService {
     actor: ProjectActor,
   ): Promise<OfficialGenerationPreferences>;
   listModels(actor: ProjectActor): Promise<OfficialModelsResponse>;
+  getModelHealth(actor: ProjectActor): Promise<OfficialModelHealthResponse>;
   getBalance(actor: ProjectActor): Promise<CreditBalance>;
   listLedger(
     actor: ProjectActor,
@@ -266,17 +323,43 @@ function nextCursor(
     : null;
 }
 
-const TASK_SELECT = `
-  SELECT id::text, client_task_id::text, project_id::text, model_id::text,
+function taskFingerprint(
+  input: CreateOfficialImageTaskRequest,
+  secret: string,
+) {
+  return createHmac("sha256", secret)
+    .update("official-image-request-v1\0")
+    .update(
+      JSON.stringify([
+        input.clientTaskId.toLowerCase(),
+        input.projectId.toLowerCase(),
+        input.modelId.toLowerCase(),
+        input.operationType,
+        input.resolution,
+        input.prompt,
+        input.negativePrompt ?? null,
+        input.ratio,
+        input.quality ?? "auto",
+        input.background ?? "auto",
+        (input.inputAssetIds ?? []).map((id) => id.toLowerCase()),
+        input.editAssetId?.toLowerCase() ?? null,
+        input.maskAssetId?.toLowerCase() ?? null,
+      ]),
+    )
+    .digest("hex");
+}
+
+const TASK_FIELDS = `workspace_id::text,idempotency_key,id::text, client_task_id::text, project_id::text, model_id::text,
          model_public_name, resolution, price, operation_type, status,
-         failure_category, result_asset_id::text, created_at, started_at, completed_at
-  FROM official_generation_tasks
-`;
+         failure_category, result_asset_id::text, created_at, started_at, completed_at`;
+const TASK_SELECT = `SELECT ${TASK_FIELDS} FROM official_generation_tasks`;
 
 export function createPostgresOfficialGenerationService(
   pool: DbPool,
   options: { keyring: SecretKeyring; redemptionCodePepper: string },
 ): OfficialGenerationService {
+  const authorization = createWorkspaceAuthorizationService(pool);
+  const readHealth = createModelHealthReader(pool);
   async function balanceFor(
     database: Pick<DbPool | DbClient, "query">,
     userId: string,
@@ -342,9 +425,12 @@ export function createPostgresOfficialGenerationService(
       const result = prefs.effectiveEnabled
         ? await pool.query<{
             id: string;
+            priority: number;
+            provider_revision_id: string;
             public_name: string;
             upstream_model_id: string;
             parameter_template: OfficialImageParameterTemplateSetting;
+            image_api_protocol: ImageApiProtocolSetting;
             supports_generate: boolean;
             supports_edit: boolean;
             supports_references: boolean;
@@ -352,32 +438,69 @@ export function createPostgresOfficialGenerationService(
             price_2k: number | null;
             price_4k: number | null;
           }>(`
-            SELECT id::text, public_name, upstream_model_id, parameter_template, supports_generate, supports_edit,
-                   supports_references, price_1k, price_2k, price_4k
-            FROM official_models WHERE status = 'active' ORDER BY created_at, id
+            SELECT m.id::text,c.priority,c.provider_revision_id::text,public_name, c.upstream_model_id, c.parameter_template, c.image_api_protocol,
+                   supports_generate,supports_edit,supports_references,price_1k,price_2k,price_4k
+            ${ACTIVE_CHANNELS} ORDER BY m.created_at,m.id,c.priority
           `)
         : { rows: [] };
-      return {
-        preferences: prefs,
-        models: result.rows.map((row) => ({
+      const candidates = result.rows.map((row) => ({
+        row,
+        modelId: row.id,
+        channel: channelFromRow(row),
+      }));
+      const ready = await readyChannels(pool, candidates);
+      const visible = new Map<string, OfficialModelSummary>();
+      for (const { row, channel } of candidates) {
+        if (!ready.has(channel)) continue;
+        const entry = visible.get(row.id) ?? {
           id: row.id,
           name: row.public_name,
-          parameterTemplate: resolveOfficialImageParameterTemplate(
-            row.parameter_template,
-            row.upstream_model_id,
-          ),
+          parameterTemplate: channel.parameterTemplate,
           capabilities: {
             generate: row.supports_generate,
             edit: row.supports_edit,
             references: row.supports_references,
           },
-          prices: {
-            "1K": row.price_1k,
-            "2K": row.price_2k,
-            "4K": row.price_4k,
-          },
-        })),
-      };
+          prices: { "1K": null, "2K": null, "4K": null },
+          optionsByResolution: {},
+        };
+        const options = (entry.optionsByResolution ??= {});
+        const support = channelImageOptions(channel);
+        for (const [resolution, price] of [
+          ["1K", row.price_1k],
+          ["2K", row.price_2k],
+          ["4K", row.price_4k],
+        ] as const) {
+          if (price === null || !supportsResolution(channel, resolution))
+            continue;
+          entry.prices[resolution] = price;
+          const existing = options[resolution];
+          options[resolution] = {
+            qualityAndBackground:
+              support.qualityAndBackground || !!existing?.qualityAndBackground,
+            mask: (row.supports_edit && support.mask) || !!existing?.mask,
+          };
+          visible.set(row.id, entry);
+        }
+      }
+      return { preferences: prefs, models: [...visible.values()] };
+    },
+
+    async getModelHealth(actor) {
+      await authorization.requireWorkspaceAccess(actor);
+      const prefs = await preferences(pool, actor.userId);
+      if (!prefs.effectiveEnabled) return readHealth([]);
+      // Retain temporarily cooling models here so a run of failures remains visible.
+      const catalog = await pool.query<
+        Pick<OfficialModelSummary, "id" | "name">
+      >(`
+        SELECT id, name FROM (
+          SELECT DISTINCT m.id, m.public_name AS name, m.created_at
+          ${ACTIVE_CHANNELS}
+            AND (m.price_1k IS NOT NULL OR m.price_2k IS NOT NULL OR m.price_4k IS NOT NULL)
+        ) published ORDER BY created_at, id
+      `);
+      return readHealth(catalog.rows);
     },
 
     async getBalance(actor) {
@@ -537,7 +660,70 @@ export function createPostgresOfficialGenerationService(
     },
 
     async createTask(input, actor) {
+      const assetIds = [...new Set(imageInputIds(input))];
+      if (assetIds.length > 8)
+        return error(
+          400,
+          "VALIDATION_FAILED",
+          "参考图、编辑原图和蒙版合计最多使用 8 张不同的图片。",
+        );
       return withTransaction(pool, async (client) => {
+        const account = await ensureAccount(client, actor.userId);
+        // The account lock already serializes reservations. Locking the task
+        // here would invert the task -> account order used by settlement.
+        const fingerprint = taskFingerprint(
+          input,
+          options.redemptionCodePepper,
+        );
+        const existing = await client.query<
+          TaskRow & {
+            idempotency_key: string;
+            workspace_id: string;
+            request_fingerprint: string | null;
+            legacy: SecretEnvelope | null;
+          }
+        >(
+          `SELECT ${TASK_FIELDS},request_fingerprint,CASE WHEN request_fingerprint IS NULL THEN request_envelope END AS legacy
+          FROM official_generation_tasks
+          WHERE user_id = $1 AND (client_task_id = $2 OR idempotency_key = $3)
+          LIMIT 2
+        `,
+          [actor.userId, input.clientTaskId, input.idempotencyKey],
+        );
+        if (existing.rows[0]) {
+          const prior = existing.rows[0];
+          if (
+            existing.rows.length !== 1 ||
+            prior.workspace_id !== actor.workspaceId ||
+            prior.client_task_id !== input.clientTaskId.toLowerCase() ||
+            prior.idempotency_key !== input.idempotencyKey ||
+            prior.project_id !== input.projectId.toLowerCase() ||
+            prior.model_id !== input.modelId.toLowerCase() ||
+            prior.resolution !== input.resolution ||
+            prior.operation_type !== input.operationType ||
+            (prior.request_fingerprint !== null &&
+              prior.request_fingerprint !== fingerprint) ||
+            (prior.legacy &&
+              taskFingerprint(
+                openSecret<CreateOfficialImageTaskRequest>(
+                  prior.legacy,
+                  options.keyring,
+                ),
+                options.redemptionCodePepper,
+              ) !== fingerprint)
+          )
+            return error(
+              409,
+              "VALIDATION_FAILED",
+              "Task identifiers conflict with an existing request",
+            );
+          return {
+            task: toTask(existing.rows[0]),
+            balance: toBalance(account),
+          };
+        }
+        // An identical replay only reads the original reservation, even if
+        // the feature was disabled while the first response was in flight.
         const prefs = await preferences(client, actor.userId);
         if (!prefs.effectiveEnabled)
           return error(
@@ -545,20 +731,17 @@ export function createPostgresOfficialGenerationService(
             "OFFICIAL_GENERATION_DISABLED",
             "Official generation is disabled",
           );
-        const account = await ensureAccount(client, actor.userId);
-        const existing = await client.query<TaskRow>(
-          `${TASK_SELECT}
-          WHERE user_id = $1 AND (client_task_id = $2 OR idempotency_key = $3)
-          LIMIT 1 FOR UPDATE
-        `,
-          [actor.userId, input.clientTaskId, input.idempotencyKey],
-        );
-        if (existing.rows[0]) {
-          return {
-            task: toTask(existing.rows[0]),
-            balance: toBalance(account),
-          };
-        }
+        const mask = input.maskAssetId?.toLowerCase();
+        const hasSource = [
+          input.editAssetId,
+          ...(input.inputAssetIds ?? []),
+        ].some((id) => !!id && id.toLowerCase() !== mask);
+        if ((input.operationType === "edit" || mask) && !hasSource)
+          return error(
+            400,
+            "VALIDATION_FAILED",
+            "图片编辑需要提供原图或参考图。",
+          );
         const project = await client.query(
           `
           SELECT 1 FROM projects p
@@ -573,23 +756,27 @@ export function createPostgresOfficialGenerationService(
           return error(404, "RESOURCE_NOT_FOUND", "Project was not found");
         const model = await client.query<{
           id: string;
+          revision: string;
+          priority: number;
           provider_revision_id: string;
           public_name: string;
           upstream_model_id: string;
           parameter_template: OfficialImageParameterTemplateSetting;
+          image_api_protocol: ImageApiProtocolSetting;
           supports_generate: boolean;
           supports_edit: boolean;
           supports_references: boolean;
           price: number | null;
         }>(
           `
-          SELECT id::text, provider_revision_id::text, public_name, upstream_model_id, parameter_template,
-                 supports_generate, supports_edit, supports_references,
+          SELECT m.id::text,m.updated_at::text AS revision,c.priority,c.provider_revision_id::text, public_name,c.upstream_model_id,c.parameter_template,c.image_api_protocol,
+                 supports_generate,supports_edit,supports_references,
                  CASE $2 WHEN '1K' THEN price_1k WHEN '2K' THEN price_2k WHEN '4K' THEN price_4k END AS price
-          FROM official_models WHERE id = $1 AND status = 'active'
+          ${ACTIVE_CHANNELS} AND m.id=$1 ORDER BY p.id FOR SHARE OF p
         `,
           [input.modelId, input.resolution],
         );
+        model.rows.sort((a, b) => a.priority - b.priority);
         const selected = model.rows[0];
         if (!selected || !selected.price)
           return error(
@@ -597,17 +784,31 @@ export function createPostgresOfficialGenerationService(
             "OFFICIAL_MODEL_UNAVAILABLE",
             "Official model or resolution is unavailable",
           );
-        if (
-          input.maskAssetId &&
-          resolveOfficialImageParameterTemplate(
-            selected.parameter_template,
-            selected.upstream_model_id,
-          ) === "nano-banana"
-        )
+        // Provider rotation locks providers before models. All channel writes
+        // increment the model revision, including a fallback-only change.
+        const locked = await client.query(
+          "SELECT id FROM official_models WHERE id=$1 AND updated_at=$2::timestamptz AND deleted_at IS NULL AND status='active' FOR SHARE",
+          [input.modelId, selected.revision],
+        );
+        if (locked.rowCount !== 1)
           return error(
             409,
             "OFFICIAL_MODEL_UNAVAILABLE",
-            "Nano Banana template does not support masked editing",
+            "模型配置已更新，请刷新后提交。",
+          );
+        const channels = model.rows
+          .map(channelFromRow)
+          .filter((c) => supportsImageOptions(c, input));
+        const ready = await readyChannels(
+          client,
+          channels.map((channel) => ({ modelId: input.modelId, channel })),
+        );
+        const first = channels.find((channel) => ready.has(channel));
+        if (!first)
+          return error(
+            409,
+            "OFFICIAL_MODEL_UNAVAILABLE",
+            "No available channel supports the selected image settings",
           );
         if (input.operationType === "edit" && !selected.supports_edit)
           return error(
@@ -621,15 +822,6 @@ export function createPostgresOfficialGenerationService(
             "OFFICIAL_MODEL_UNAVAILABLE",
             "Official model does not support generation",
           );
-        const assetIds = [
-          ...new Set(
-            [
-              ...(input.inputAssetIds ?? []),
-              input.editAssetId,
-              input.maskAssetId,
-            ].filter((value): value is string => Boolean(value)),
-          ),
-        ];
         if (assetIds.length > 0) {
           if (
             !selected.supports_references &&
@@ -641,9 +833,9 @@ export function createPostgresOfficialGenerationService(
               "Official model does not support reference images",
             );
           }
-          const assets = await client.query<{ id: string }>(
+          const assets = await client.query<{ id: string; byte_size: string }>(
             `
-            SELECT id::text FROM assets
+            SELECT id::text,byte_size FROM assets
             WHERE workspace_id = $1 AND id = ANY($2::uuid[]) AND status = 'completed'
               AND deleted_at IS NULL AND mime_type LIKE 'image/%'
           `,
@@ -654,6 +846,12 @@ export function createPostgresOfficialGenerationService(
               403,
               "OFFICIAL_INPUT_ASSET_NOT_ALLOWED",
               "One or more input assets are not allowed",
+            );
+          if (!fitsInputBudget(input, assets.rows))
+            return error(
+              400,
+              "VALIDATION_FAILED",
+              "参考图、编辑原图和蒙版合计不能超过 12 MiB。",
             );
         }
         const price = Number(selected.price);
@@ -679,8 +877,8 @@ export function createPostgresOfficialGenerationService(
           INSERT INTO official_generation_tasks (
             workspace_id, project_id, user_id, client_task_id, idempotency_key,
             model_id, provider_revision_id, model_public_name, upstream_model_id,
-            resolution, price, operation_type, request_envelope, input_asset_ids
-          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, $14::uuid[])
+            resolution, price, operation_type, request_envelope, input_asset_ids, request_fingerprint
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, $14::uuid[], $15)
           RETURNING id::text, client_task_id::text, project_id::text, model_id::text,
                     model_public_name, resolution, price, operation_type, status,
                     failure_category, result_asset_id::text, created_at, started_at, completed_at
@@ -692,9 +890,9 @@ export function createPostgresOfficialGenerationService(
             input.clientTaskId,
             input.idempotencyKey,
             selected.id,
-            selected.provider_revision_id,
+            first.providerRevisionId,
             selected.public_name,
-            selected.upstream_model_id,
+            first.upstreamModelId,
             input.resolution,
             price,
             input.operationType,
@@ -702,15 +900,15 @@ export function createPostgresOfficialGenerationService(
               sealSecret(
                 {
                   ...input,
-                  parameterTemplate: resolveOfficialImageParameterTemplate(
-                    selected.parameter_template,
-                    selected.upstream_model_id,
-                  ),
+                  channels,
+                  parameterTemplate: first.parameterTemplate,
+                  imageApiProtocol: first.imageApiProtocol,
                 },
                 options.keyring,
               ),
             ),
             assetIds,
+            fingerprint,
           ],
         );
         const task = inserted.rows[0]!;
@@ -854,6 +1052,7 @@ export function createUnavailableOfficialGenerationService(): OfficialGeneration
     getPreferences: unavailable,
     updatePreferences: unavailable,
     listModels: unavailable,
+    getModelHealth: unavailable,
     getBalance: unavailable,
     listLedger: unavailable,
     redeem: unavailable,

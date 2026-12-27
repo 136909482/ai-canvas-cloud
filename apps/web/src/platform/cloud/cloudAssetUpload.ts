@@ -30,6 +30,9 @@ interface CloudAssetWriteDescriptor {
   referenceRole: AssetReferenceRole;
 }
 
+const DIRECT_UPLOAD_RETRY_DELAYS_MS = [400, 1_000];
+const RETRYABLE_DIRECT_UPLOAD_STATUSES = new Set([502, 503, 504]);
+
 const PATH_ASSET_KINDS: Record<string, AssetKind> = {
   uploads: "upload",
   migrated: "upload",
@@ -137,29 +140,84 @@ export function createCloudAssetUploader(options: CloudAssetUploaderOptions) {
         ...(input.height ? { height: input.height } : {}),
         assetKind: descriptor.assetKind,
         referenceRole: descriptor.referenceRole,
-        idempotencyKey: `asset_upload_${createId()}`,
+        purpose:
+          input.purpose ??
+          (descriptor.referenceRole === "mask"
+            ? "mask"
+            : descriptor.assetKind === "thumbnail" ||
+                descriptor.assetKind === "preview" ||
+                descriptor.assetKind === "video"
+              ? descriptor.assetKind
+              : "image"),
+        ...(input.thumbnailParentAssetId
+          ? { thumbnailParentAssetId: input.thumbnailParentAssetId }
+          : {}),
+        ...(input.libraryFolderId
+          ? { libraryFolderId: input.libraryFolderId }
+          : {}),
+        idempotencyKey: input.idempotencyKey ?? `asset_upload_${createId()}`,
       });
 
-      const directUploadExpiresAt = Date.parse(created.directUpload.expiresAt);
+      // A lost completion response must not create a second physical asset.
+      if (
+        created.upload.assetId === created.asset.id &&
+        created.upload.status === "completed" &&
+        created.asset.status === "completed"
+      ) {
+        return {
+          assetId: created.asset.id,
+          projectId: created.asset.projectId,
+          assetKind: created.asset.assetKind,
+          relativePath: createCloudAssetRelativePath(created.asset.id),
+          fileName: created.asset.originalFileName ?? input.fileName,
+          mimeType: created.asset.mimeType,
+        };
+      }
+
+      const directUpload = created.directUpload;
+      const directUploadExpiresAt = Date.parse(directUpload?.expiresAt ?? "");
       if (
         created.upload.assetId !== created.asset.id ||
         created.upload.status !== "pending" ||
         created.asset.status !== "pending" ||
-        !isHttpUrl(created.directUpload.url) ||
+        !directUpload ||
+        !isHttpUrl(directUpload.url) ||
         !Number.isFinite(directUploadExpiresAt) ||
         directUploadExpiresAt <= now()
       ) {
         throw new Error("Cloud 上传会话响应无效");
       }
 
-      const directResponse = await fetchDirectUpload(created.directUpload.url, {
-        method: created.directUpload.method,
-        headers: created.directUpload.headers,
+      const directRequest: RequestInit = {
+        method: directUpload.method,
+        headers: directUpload.headers,
         body: input.blob,
         credentials: "omit",
         cache: "no-store",
         redirect: "error",
-      });
+      };
+      let directResponse = await fetchDirectUpload(
+        directUpload.url,
+        directRequest,
+      );
+      for (const delayMs of DIRECT_UPLOAD_RETRY_DELAYS_MS) {
+        if (
+          !RETRYABLE_DIRECT_UPLOAD_STATUSES.has(directResponse.status) ||
+          now() + delayMs >= directUploadExpiresAt
+        ) {
+          break;
+        }
+
+        await new Promise<void>((resolve) =>
+          globalThis.setTimeout(resolve, delayMs),
+        );
+        if (now() >= directUploadExpiresAt) break;
+
+        directResponse = await fetchDirectUpload(
+          directUpload.url,
+          directRequest,
+        );
+      }
       if (!directResponse.ok) {
         throw new Error(`对象存储直传失败（HTTP ${directResponse.status}）`);
       }

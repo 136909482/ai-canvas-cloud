@@ -21,8 +21,19 @@ test("schema release manifest describes the current baseline and repair", () => 
     "0044_add_official_generation_credits.sql",
     "0045_fix_official_admin_id_types.sql",
     "0046_add_official_model_parameter_templates.sql",
+    "0047_add_official_chat.sql",
+    "0048_add_asset_library_foundation.sql",
+    "0049_add_thumbnail_upload_parent.sql",
+    "0050_add_library_folder_idempotency.sql",
+    "0051_add_official_model_archive.sql",
+    "0052_add_official_image_api_protocol.sql",
+    "0053_add_official_provider_lifecycle.sql",
+    "0054_add_official_model_deletion.sql",
+    "0055_add_official_image_channels.sql",
+    "0056_add_image_request_fingerprint.sql",
+    "0057_add_model_health_indexes.sql",
   ]);
-  assert.equal(result.manifest.migrations.length, 10);
+  assert.equal(result.manifest.migrations.length, result.files.length);
   assert.deepEqual(result.manifest.migrations[0], {
     version: "0001",
     name: "current_schema",
@@ -148,10 +159,21 @@ test("role isolation accepts current and legacy migration histories", () => {
     "0044",
     "0045",
     "0046",
+    "0047",
+    "0048",
+    "0049",
+    "0050",
+    "0051",
+    "0052",
+    "0053",
+    "0054",
+    "0055",
+    "0056",
+    "0057",
   ]);
   assert.deepEqual(
     histories.legacyUpgrade,
-    Array.from({ length: 46 }, (_, index) =>
+    Array.from({ length: 57 }, (_, index) =>
       String(index + 1).padStart(4, "0"),
     ),
   );

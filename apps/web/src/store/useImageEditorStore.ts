@@ -3,10 +3,11 @@ import type { WorkspaceImageAsset } from "@/types";
 
 export interface ImageEditorSession {
   nodeId: string;
-  nodeType: "imageNode" | "generatedPreviewNode";
+  nodeType: "imageNode" | "generateNode" | "generatedPreviewNode";
   imageUrl: string;
   imageAsset?: WorkspaceImageAsset | null;
   title: string;
+  preferredDownloadName?: string;
   sourceImageNodeId?: string | null;
 }
 

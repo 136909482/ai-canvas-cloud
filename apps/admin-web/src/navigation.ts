@@ -63,6 +63,12 @@ export const ADMIN_PAGES = {
     group: "models",
     roles: SUPER_ADMIN,
   },
+  "image-tasks": {
+    label: "任务日志",
+    path: "/models/tasks",
+    group: "models",
+    roles: SUPER_ADMIN,
+  },
   credits: {
     label: "积分规则",
     path: "/credits/rules",

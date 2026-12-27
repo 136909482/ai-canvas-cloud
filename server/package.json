@@ -1,6 +1,6 @@
 {
   "name": "@ai-canvas-cloud/server",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "exports": {
@@ -25,13 +25,17 @@
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "@ai-canvas-cloud/contracts": "0.2.2",
-    "@ai-canvas-cloud/shared": "0.2.2",
+    "@ai-canvas-cloud/contracts": "0.3.0",
+    "@ai-canvas-cloud/shared": "0.3.0",
     "@aws-sdk/client-s3": "^3.1087.0",
     "@aws-sdk/s3-request-presigner": "^3.1087.0",
     "better-auth": "^1.6.23",
+    "image-size": "2.1.0",
+    "ipaddr.js": "2.4.0",
     "nodemailer": "^9.0.3",
-    "pg": "^8.22.0"
+    "pg": "^8.22.0",
+    "sharp": "0.35.6",
+    "undici": "6.29.2"
   },
   "devDependencies": {
     "@better-auth/utils": "^0.4.2",

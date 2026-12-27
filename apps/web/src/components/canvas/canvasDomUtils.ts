@@ -10,6 +10,12 @@ export function hasCanvasNodeDragTransfer(dataTransfer: DataTransfer | null) {
 }
 
 export function isEditableTarget(target: EventTarget | null) {
+  // A retained canvas is inert while a full-page workspace view is active.
+  if (
+    typeof document !== "undefined" &&
+    document.querySelector('[data-canvas-inactive="true"]')
+  )
+    return true;
   if (!(target instanceof Element)) {
     return false;
   }
@@ -22,6 +28,15 @@ export function isEditableTarget(target: EventTarget | null) {
     tagName === "textarea" ||
     tagName === "select" ||
     element.closest('[contenteditable="true"], .ProseMirror'),
+  );
+}
+
+export function shouldIgnoreCanvasPaste(event: ClipboardEvent) {
+  return (
+    event.defaultPrevented ||
+    isEditableTarget(event.target) ||
+    isEditableTarget(document.activeElement) ||
+    Boolean(document.querySelector('[role="dialog"][aria-modal="true"]'))
   );
 }
 

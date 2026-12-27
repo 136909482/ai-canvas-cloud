@@ -18,7 +18,9 @@ export {
 export * from "./communityContent.js";
 export * from "./generationTaskRecord.js";
 export * from "./officialGeneration.js";
+export * from "./imageProtocol.js";
 export * from "./systemUpdate.js";
+export * from "./assetLibrary.js";
 
 export const apiErrorCodes = [
   "AUTH_REQUIRED",
@@ -41,6 +43,9 @@ export const apiErrorCodes = [
   "ASSET_UPLOAD_EXPIRED",
   "ASSET_NOT_READY",
   "ASSET_VALIDATION_FAILED",
+  "ASSET_LIBRARY_STATE_INVALID",
+  "ASSET_LIBRARY_FOLDER_NAME_UNAVAILABLE",
+  "ASSET_LIBRARY_IDEMPOTENCY_CONFLICT",
   "QUOTA_EXCEEDED",
   "CREDIT_INSUFFICIENT",
   "REDEMPTION_CODE_INVALID",
@@ -145,6 +150,8 @@ export interface WorkspaceUsageResponse {
   workspaceId: string;
   storage: WorkspaceStorageUsageSummary;
   projects: WorkspaceProjectStorageSummary[];
+  /** Billable physical assets without an active project, excluding staged import reservations. */
+  unassigned?: { fileCount: number; usedBytes: number; reservedBytes: number };
 }
 
 export interface SessionSummary {
@@ -417,6 +424,7 @@ export type AssetKind =
 export type AssetStatus =
   "pending" | "completed" | "failed" | "quarantined" | "deleted";
 export type AssetUploadStatus = "pending" | "completed" | "expired" | "failed";
+export type AssetPurpose = "image" | "mask" | "thumbnail" | "preview" | "video";
 export type AssetReferenceRole =
   "source" | "result" | "thumbnail" | "preview" | "mask" | "attachment";
 
@@ -445,6 +453,9 @@ export interface CreateAssetUploadRequest {
   height?: number | null;
   assetKind: AssetKind;
   referenceRole?: AssetReferenceRole;
+  purpose?: AssetPurpose;
+  thumbnailParentAssetId?: string | null;
+  libraryFolderId?: string | null;
   idempotencyKey: string;
 }
 
@@ -470,7 +481,7 @@ export interface AssetUploadResponse {
     url: string;
     headers: Record<string, string>;
     expiresAt: string;
-  };
+  } | null;
 }
 
 export interface CompleteAssetUploadResponse {
@@ -593,3 +604,4 @@ export * from "./smtpSettings.ts";
 export * from "./objectStorageSettings.ts";
 export * from "./assetCleanup.ts";
 export * from "./announcements.ts";
+export * from "./officialChat.ts";

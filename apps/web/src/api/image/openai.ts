@@ -1,4 +1,10 @@
 import type { ImageOperationType } from "@/types";
+import {
+  buildChatImageBody,
+  buildGeminiImageConfig,
+  isGptImageModelId,
+  normalizeGeminiImageResolution,
+} from "@ai-canvas-cloud/contracts";
 import { buildChatCompletionsUrl } from "../chatAdapter.ts";
 import {
   SUPPORTED_GENERATE_RATIOS,
@@ -94,19 +100,6 @@ const GPT_IMAGE_2_INITIAL_POLL_DELAY_MS = 10 * 1000;
 
 type OpenAiCompatibleImageRequestFamily = "openai" | "gemini" | "generic";
 
-const GEMINI_25_IMAGE_RATIOS = new Set([
-  "1:1",
-  "2:3",
-  "3:2",
-  "3:4",
-  "4:3",
-  "4:5",
-  "5:4",
-  "9:16",
-  "16:9",
-  "21:9",
-]);
-
 function getOrdinalLabel(order: number) {
   switch (order) {
     case 1:
@@ -163,16 +156,12 @@ function buildOpenAiReferenceAwarePrompt(
 }
 
 export function isGptImageModel(model: string) {
-  return /(?:^|[-_/])gpt[-_]?image(?:[-_/]|$)/.test(model.trim().toLowerCase());
+  return isGptImageModelId(model);
 }
 
 function isGeminiImageModel(model: string) {
   const normalized = model.trim().toLowerCase();
   return normalized.includes("gemini") || /nano[-_ ]?banana/.test(normalized);
-}
-
-function isGemini25FlashImageModel(model: string) {
-  return model.trim().toLowerCase().includes("gemini-2.5-flash-image");
 }
 
 function isNanoBanana2GenerationModel(model: string) {
@@ -218,22 +207,6 @@ function normalizeGptImage2Quality(quality?: string | null) {
       return quality;
     default:
       return "auto";
-  }
-}
-
-function normalizeGeminiImageResolution(resolution?: string) {
-  const normalized = resolution?.trim().toLowerCase();
-
-  switch (normalized) {
-    case "0.5k":
-      return "0.5K";
-    case "2k":
-      return "2K";
-    case "4k":
-      return "4K";
-    case "1k":
-    default:
-      return "1K";
   }
 }
 
@@ -448,20 +421,6 @@ function appendStringFormField(
   formData.append(key, String(value));
 }
 
-function buildGeminiImageConfig(params: GenerateImageParams, size: string) {
-  if (isGemini25FlashImageModel(params.model)) {
-    const requestedRatio = params.ratio?.trim();
-    return requestedRatio && GEMINI_25_IMAGE_RATIOS.has(requestedRatio)
-      ? { aspect_ratio: requestedRatio }
-      : null;
-  }
-
-  return {
-    image_size: normalizeGeminiImageResolution(params.resolution),
-    ...(size === "auto" ? {} : { aspect_ratio: size }),
-  };
-}
-
 function addGeminiImagePayloadFields(
   payload: Record<string, unknown>,
   params: GenerateImageParams,
@@ -629,14 +588,13 @@ async function buildGptImageEditFormData(
   return formData;
 }
 
-async function generateGeminiImageToImageWithChat(
+export async function generateOpenAiChatImage(
   params: GenerateImageParams,
-  size: string,
+  size = params.ratio?.trim() || "auto",
 ) {
-  const referenceImages = normalizeReferenceImages(
-    params.referenceImageUrl,
-    params.referenceImageUrls,
-  );
+  if (params.maskImageUrl)
+    throw new Error("OpenAI 兼容对话生图暂不支持蒙版重绘");
+  const referenceImages = getOpenAiImageEditInputImages(params);
   const inlineImages = await Promise.all(
     referenceImages.map(async (imageUrl, index) => {
       if (imageUrl.startsWith("data:image/")) return imageUrl;
@@ -644,46 +602,28 @@ async function generateGeminiImageToImageWithChat(
       return blobToDataUrl(imageFile);
     }),
   );
-  const imageConfig = buildGeminiImageConfig(params, size);
-  const response = await fetch(buildChatCompletionsUrl(params.apiUrl), {
+  const url = new URL(params.apiUrl);
+  url.pathname = url.pathname
+    .replace(/\/+$/, "")
+    .replace(/\/v1beta(?:\/models(?:\/[^/]+:generateContent)?)?$/, "")
+    .replace(/\/v1\/images\/(?:generations|edits)$/, "/v1");
+  const endpoint = new URL(buildChatCompletionsUrl(url.toString()));
+  endpoint.search = url.search;
+  const response = await fetch(endpoint.toString(), {
     method: "POST",
     headers: {
       Authorization: `Bearer ${params.apiKey}`,
       "Content-Type": "application/json",
     },
-    body: JSON.stringify({
-      model: params.model,
-      messages: [
-        {
-          role: "user",
-          content: [
-            { type: "text", text: params.prompt },
-            ...inlineImages.map((imageUrl) => ({
-              type: "image_url",
-              image_url: { url: imageUrl },
-            })),
-          ],
-        },
-      ],
-      stream: false,
-      modalities: ["text", "image"],
-      ...(imageConfig ? { image_config: imageConfig } : {}),
-    }),
+    body: JSON.stringify(buildChatImageBody(params, inlineImages, size)),
+    redirect: "error",
     signal: params.signal,
   }).catch((error: unknown) => {
-    throw new Error(
-      getNetworkErrorMessage(
-        error,
-        "OpenAI compatible Gemini image generation",
-      ),
-    );
+    throw new Error(getNetworkErrorMessage(error, "OpenAI 兼容对话生图"));
   });
 
   if (!response.ok) {
-    throw await buildApiError(
-      response,
-      "OpenAI compatible Gemini image generation",
-    );
+    throw await buildApiError(response, "OpenAI 兼容对话生图");
   }
 
   const { payload, rawText } = await parseJsonLikeResponse(response);
@@ -806,8 +746,11 @@ export async function generateWithOpenAI(
   const generationsEndpoint = getOpenAiRequestUrl(params.apiUrl, endpointPath);
   const size = await resolveOpenAiRequestSize(params);
 
-  if (shouldUseGeminiChatImageRequest(params)) {
-    return generateGeminiImageToImageWithChat(params, size);
+  if (
+    !params.forceOpenAiImagesEndpoint &&
+    shouldUseGeminiChatImageRequest(params)
+  ) {
+    return generateOpenAiChatImage(params, size);
   }
 
   if (params.requestMode === "async") {

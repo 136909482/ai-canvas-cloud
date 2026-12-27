@@ -8,6 +8,7 @@ import {
 } from "./httpSchema.ts";
 
 test("canvas preferences contract accepts the complete default document", () => {
+  assert.equal(DEFAULT_CANVAS_PREFERENCES.canvasEdgesEnabled, true);
   assert.equal(
     Value.Check(CanvasPreferencesResponseSchema, {
       settings: DEFAULT_CANVAS_PREFERENCES,
@@ -21,6 +22,7 @@ test("canvas preferences patch accepts supported partial updates", () => {
   assert.equal(
     Value.Check(UpdateCanvasPreferencesRequestSchema, {
       canvasPerformanceMode: "performance",
+      canvasEdgesEnabled: false,
       lowQualityPreviewEnabled: false,
     }),
     true,
@@ -42,6 +44,12 @@ test("canvas preferences patch rejects empty, unknown and sensitive fields", () 
   assert.equal(
     Value.Check(UpdateCanvasPreferencesRequestSchema, {
       edgeStyle: "colorful",
+    }),
+    false,
+  );
+  assert.equal(
+    Value.Check(UpdateCanvasPreferencesRequestSchema, {
+      canvasEdgesEnabled: "false",
     }),
     false,
   );

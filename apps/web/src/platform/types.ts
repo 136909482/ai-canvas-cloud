@@ -1,5 +1,6 @@
 import type {
   AssetKind,
+  AssetPurpose,
   AssetReferenceRole,
   DeleteProjectResponse,
 } from "@ai-canvas-cloud/contracts";
@@ -14,12 +15,17 @@ import type {
 export type ProjectCheckpointRequestType = "manual" | "periodic";
 
 export interface WriteWorkspaceAssetInput {
+  /** Stable within an explicit upload retry; never reuse for a different file. */
+  idempotencyKey?: string;
   pathSegments: string[];
   fileName: string;
   blob: Blob;
   projectId?: string | null;
   assetKind?: AssetKind;
   referenceRole?: AssetReferenceRole;
+  purpose?: AssetPurpose;
+  thumbnailParentAssetId?: string | null;
+  libraryFolderId?: string | null;
   width?: number;
   height?: number;
 }

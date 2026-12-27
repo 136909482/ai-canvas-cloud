@@ -4,13 +4,13 @@ import { FolderKanban, PencilLine } from "lucide-react";
 import { useCanvasStore } from "@/store/useCanvasStore";
 import { useHistoryStore } from "@/store/useHistoryStore";
 import type { AppNodeProps, GroupNodeColor } from "@/types";
-import { NodeDeleteButton, NodeResizerPreset } from "../nodeShell";
+import { getNodeHeaderScale } from "../nodeHeaderStyles";
+import { NodeResizerPreset } from "../nodeShell";
 import { areNodeContentPropsEqual } from "../nodePropComparators";
 
 type GroupNodeProps = AppNodeProps<"groupNode">;
 
 const UI_TEXT = {
-  deleteNode: "\u5220\u9664\u7F16\u7EC4",
   fallbackLabel: "\u7F16\u7EC4",
   renameGroup: "\u91CD\u547D\u540D\u7F16\u7EC4",
 } as const;
@@ -79,7 +79,7 @@ const DEFAULT_GROUP_COLOR: GroupNodeColor = "violet";
 const selectZoom = (state: { transform: [number, number, number] }) =>
   state.transform[2];
 const GROUP_NODE_BASE_CLASS =
-  "node-shell group relative flex h-full w-full flex-col overflow-visible rounded-lg border bg-[var(--group-surface)] text-[var(--text-primary)] shadow-none [contain:paint] [backface-visibility:hidden]";
+  "node-shell group relative flex h-full w-full flex-col overflow-visible rounded-lg border bg-[var(--group-surface)] text-[var(--text-primary)] shadow-none [backface-visibility:hidden]";
 const GROUP_NODE_SELECTED_CLASS = "border-[color:var(--group-accent-border)]";
 const GROUP_NODE_UNSELECTED_CLASS =
   "border-[color:var(--group-accent-border-muted)]";
@@ -91,27 +91,21 @@ function getGroupColorPreset(color: unknown) {
   );
 }
 
-function clamp(value: number, min: number, max: number) {
-  return Math.min(max, Math.max(min, value));
-}
-
 export const GroupNode = memo(function GroupNode({
   id,
   data,
   selected,
 }: GroupNodeProps) {
   const zoom = useStore(selectZoom);
-  const deleteNode = useCanvasStore((s) => s.deleteNode);
   const updateNodeData = useCanvasStore((s) => s.updateNodeData);
-  const beginTransaction = useHistoryStore((s) => s.beginTransaction);
-  const commitTransaction = useHistoryStore((s) => s.commitTransaction);
   const runTracked = useHistoryStore((s) => s.runTracked);
   const label =
     typeof data.label === "string" && data.label.trim()
       ? data.label
       : UI_TEXT.fallbackLabel;
-  const [isEditing, setIsEditing] = useState(false);
-  const [draftLabel, setDraftLabel] = useState(label);
+  const [draftLabel, setDraftLabel] = useState<string | null>(null);
+  const isEditing = draftLabel !== null;
+  const renameActiveRef = useRef(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const colorPreset = getGroupColorPreset(data.color ?? DEFAULT_GROUP_COLOR);
   const groupStyle = {
@@ -123,16 +117,12 @@ export const GroupNode = memo(function GroupNode({
     "--group-surface": colorPreset.surface,
     "--group-icon-color": colorPreset.iconColor,
   } as CSSProperties;
-  const labelScale = clamp(1 / Math.max(zoom, 0.01), 0.55, 24);
+  const labelScale = getNodeHeaderScale(zoom);
   const containerClassName = [
     GROUP_NODE_BASE_CLASS,
     selected ? GROUP_NODE_SELECTED_CLASS : GROUP_NODE_UNSELECTED_CLASS,
     "cursor-grab active:cursor-grabbing",
   ].join(" ");
-
-  useEffect(() => {
-    setDraftLabel(label);
-  }, [label]);
 
   useEffect(() => {
     if (!isEditing) {
@@ -143,25 +133,21 @@ export const GroupNode = memo(function GroupNode({
     inputRef.current?.select();
   }, [isEditing]);
 
-  const commitRename = () => {
-    const nextLabel = draftLabel.trim() || UI_TEXT.fallbackLabel;
-    updateNodeData(id, { label: nextLabel });
-    setDraftLabel(nextLabel);
-    setIsEditing(false);
-    commitTransaction();
-  };
+  const finishRename = (value?: string) => {
+    if (!renameActiveRef.current) return;
+    renameActiveRef.current = false;
+    setDraftLabel(null);
 
-  const cancelRename = () => {
-    setDraftLabel(label);
-    updateNodeData(id, { label });
-    setIsEditing(false);
-    commitTransaction();
+    const nextLabel = value?.trim();
+    if (nextLabel && nextLabel !== label.trim()) {
+      runTracked(() => updateNodeData(id, { label: nextLabel }));
+    }
   };
 
   const beginRename = () => {
-    beginTransaction();
+    if (renameActiveRef.current) return;
+    renameActiveRef.current = true;
     setDraftLabel(label);
-    setIsEditing(true);
   };
 
   return (
@@ -170,13 +156,6 @@ export const GroupNode = memo(function GroupNode({
       className={containerClassName}
       style={groupStyle}
     >
-      <NodeDeleteButton
-        id={id}
-        selected={selected}
-        ariaLabel={UI_TEXT.deleteNode}
-        onDelete={() => runTracked(() => deleteNode(id))}
-      />
-
       <NodeResizerPreset
         selected={selected}
         minWidth={280}
@@ -184,75 +163,82 @@ export const GroupNode = memo(function GroupNode({
         hideVisuals
       />
 
-      <div
-        className="nodrag nopan absolute left-0 top-0 z-20 flex items-center gap-1.5 px-0 pb-1 text-[12px] font-medium text-[var(--text-primary)]"
-        style={{
-          transform: `translateY(-100%) scale(${labelScale})`,
-          transformOrigin: "left bottom",
-        }}
-      >
-        <FolderKanban className="h-3.5 w-3.5 text-[var(--group-icon-color)]" />
-        {isEditing ? (
-          <input
-            ref={inputRef}
-            value={draftLabel}
-            onChange={(event) => {
-              const nextLabel = event.target.value;
-              setDraftLabel(nextLabel);
-              updateNodeData(id, { label: nextLabel });
-            }}
-            onBlur={commitRename}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") {
-                event.preventDefault();
-                commitRename();
-                return;
-              }
-
-              if (event.key === "Escape") {
-                event.preventDefault();
-                cancelRename();
-              }
-            }}
-            onPointerDown={(event) => event.stopPropagation()}
-            onDoubleClick={(event) => event.stopPropagation()}
-            className="nodrag h-6 w-40 max-w-[220px] rounded border border-[var(--border-subtle)] bg-[var(--panel-bg-strong)] px-2 text-[12px] font-medium leading-none tracking-normal text-[var(--text-primary)] outline-none ring-0 placeholder:text-[var(--text-muted)] focus:border-[var(--accent-violet-strong)]"
-            aria-label={UI_TEXT.renameGroup}
+      <div className="pointer-events-none absolute inset-x-0.5 bottom-full z-20 mb-1">
+        <div
+          className="group/title flex h-6 max-w-[220px] items-center gap-1.5 text-[12px] font-medium text-[var(--text-primary)]"
+          style={{
+            width: `${100 / labelScale}%`,
+            transform: `scale(${labelScale})`,
+            transformOrigin: "left bottom",
+          }}
+        >
+          <FolderKanban
+            aria-hidden="true"
+            className="h-3.5 w-3.5 shrink-0 text-[var(--group-icon-color)]"
           />
-        ) : (
-          <button
-            type="button"
-            onPointerDown={(event) => event.stopPropagation()}
-            onClick={(event) => {
-              event.stopPropagation();
-              beginRename();
-            }}
-            onDoubleClick={(event) => {
-              event.stopPropagation();
-              beginRename();
-            }}
-            className="nodrag flex h-5 max-w-[220px] shrink-0 items-center rounded px-0 text-left leading-none tracking-normal outline-none transition-colors hover:text-[var(--accent-violet-strong)] focus-visible:text-[var(--accent-violet-strong)]"
-            aria-label={UI_TEXT.renameGroup}
-          >
-            <span className="block min-w-0 truncate">{label}</span>
-          </button>
-        )}
-        {!isEditing && (
-          <button
-            type="button"
-            onPointerDown={(event) => event.stopPropagation()}
-            onClick={(event) => {
-              event.stopPropagation();
-              beginRename();
-            }}
-            className={`flex h-5 w-5 items-center justify-center rounded border border-transparent text-[var(--text-muted)] transition-all hover:border-[var(--accent-violet-muted)] hover:bg-[var(--accent-violet-soft)] hover:text-[var(--accent-violet-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-violet-soft)] ${
-              selected ? "opacity-100" : "opacity-0 group-hover:opacity-100"
-            }`}
-            aria-label={UI_TEXT.renameGroup}
-          >
-            <PencilLine className="h-3 w-3" />
-          </button>
-        )}
+          {isEditing ? (
+            <input
+              ref={inputRef}
+              value={draftLabel}
+              onChange={(event) => setDraftLabel(event.currentTarget.value)}
+              onBlur={(event) => finishRename(event.currentTarget.value)}
+              onKeyDown={(event) => {
+                event.stopPropagation();
+                if (event.nativeEvent.isComposing || event.keyCode === 229) {
+                  return;
+                }
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  finishRename(event.currentTarget.value);
+                } else if (event.key === "Escape") {
+                  event.preventDefault();
+                  finishRename();
+                }
+              }}
+              onPointerDown={(event) => event.stopPropagation()}
+              onDoubleClick={(event) => event.stopPropagation()}
+              className="nodrag nopan pointer-events-auto h-6 w-40 min-w-0 rounded border border-[var(--border-subtle)] bg-[var(--panel-bg-strong)] px-2 text-[12px] font-medium leading-none outline-none focus:border-[var(--group-icon-color)]"
+              aria-label={UI_TEXT.renameGroup}
+            />
+          ) : (
+            <>
+              <button
+                type="button"
+                onPointerDown={(event) => event.stopPropagation()}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  if (event.detail === 0) beginRename();
+                }}
+                onDoubleClick={(event) => {
+                  event.stopPropagation();
+                  beginRename();
+                }}
+                className="nodrag nopan pointer-events-auto flex h-5 min-w-0 cursor-text items-center rounded px-0 text-left leading-none outline-none transition-colors hover:text-[var(--group-icon-color)] focus-visible:text-[var(--group-icon-color)]"
+                data-tooltip={label}
+              >
+                <span className="block min-w-0 truncate">{label}</span>
+              </button>
+              <button
+                type="button"
+                onPointerDown={(event) => event.stopPropagation()}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  beginRename();
+                }}
+                onDoubleClick={(event) => event.stopPropagation()}
+                className={`nodrag nopan flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--text-muted)] transition-[color,opacity,background-color] hover:bg-[var(--accent-violet-soft)] hover:text-[var(--group-icon-color)] focus-visible:pointer-events-auto focus-visible:opacity-100 focus-visible:outline focus-visible:outline-[var(--group-icon-color)] ${
+                  selected
+                    ? "pointer-events-auto opacity-100"
+                    : "pointer-events-none opacity-0 group-hover/title:pointer-events-auto group-hover/title:opacity-100"
+                }`}
+                aria-label={UI_TEXT.renameGroup}
+                data-tooltip={UI_TEXT.renameGroup}
+              >
+                <PencilLine aria-hidden="true" className="h-3 w-3" />
+              </button>
+            </>
+          )}
+        </div>
       </div>
 
       <div className="pointer-events-none flex h-full min-h-0 flex-1" />

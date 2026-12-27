@@ -46,15 +46,22 @@ import type {
   SystemUpdateRequestResponse,
   SystemUpdateStatusResponse,
   AdminCreateOfficialProviderRequest,
+  AdminDeleteOfficialModelRequest,
+  AdminUpdateOfficialProviderRequest,
   AdminCreateRedemptionBatchRequest,
   AdminCreatedRedemptionBatch,
   AdminCreditAdjustmentRequest,
   AdminCreditSettings,
+  AdminImageTaskPage,
+  AdminImageTaskQuery,
   AdminOfficialModel,
+  AdminOfficialChatModel,
+  AdminSaveOfficialChatModel,
   AdminOfficialProviderSummary,
   AdminRedemptionBatch,
   AdminUpdateCreditSettingsRequest,
   AdminUpsertOfficialModelRequest,
+  AdminUpdateOfficialModelRequest,
   CreditBalance,
   CreditLedgerEntry,
 } from "@ai-canvas-cloud/contracts";
@@ -136,6 +143,17 @@ function post<T>(path: string, body: Record<string, unknown> = {}) {
 }
 
 export const adminApi = {
+  officialChatModels() {
+    return request<{ items: AdminOfficialChatModel[] }>(
+      "/admin/v1/official-chat-models",
+    );
+  },
+  saveOfficialChatModel(id: string | null, input: AdminSaveOfficialChatModel) {
+    return post<AdminOfficialChatModel>(
+      `/admin/v1/official-chat-models${id ? `/${encodeURIComponent(id)}` : ""}`,
+      { ...input },
+    );
+  },
   captcha() {
     return request<AdminCaptchaResponse>("/admin/v1/auth/captcha");
   },
@@ -415,6 +433,25 @@ export const adminApi = {
       input as unknown as Record<string, unknown>,
     );
   },
+  updateOfficialProvider(
+    id: string,
+    input: AdminUpdateOfficialProviderRequest,
+  ) {
+    return post<AdminOfficialProviderSummary>(
+      `/admin/v1/official-providers/${encodeURIComponent(id)}`,
+      input,
+    );
+  },
+  setOfficialProviderEnabled(id: string, enabled: boolean) {
+    return post<AdminOfficialProviderSummary>(
+      `/admin/v1/official-providers/${encodeURIComponent(id)}/${enabled ? "enable" : "disable"}`,
+    );
+  },
+  deleteOfficialProvider(id: string) {
+    return post<{ ok: true }>(
+      `/admin/v1/official-providers/${encodeURIComponent(id)}/delete`,
+    );
+  },
   testOfficialProvider(id: string) {
     return post<{ ok: true }>(
       `/admin/v1/official-providers/${encodeURIComponent(id)}/test`,
@@ -423,6 +460,18 @@ export const adminApi = {
   officialProviderModels(id: string) {
     return request<{ items: { id: string; name: string | null }[] }>(
       `/admin/v1/official-providers/${encodeURIComponent(id)}/models`,
+    );
+  },
+  officialImageTasks(filters: AdminImageTaskQuery) {
+    const params = new URLSearchParams();
+    if (filters.detailId) params.set("detailId", filters.detailId);
+    if (filters.page) params.set("page", String(filters.page));
+    if (filters.status) params.set("status", filters.status);
+    if (filters.keyword?.trim()) params.set("keyword", filters.keyword.trim());
+    if (filters.withFailures) params.set("withFailures", "true");
+    if (filters.skipTotal) params.set("skipTotal", "true");
+    return request<AdminImageTaskPage>(
+      `/admin/v1/official-image-tasks?${params}`,
     );
   },
   officialModels() {
@@ -436,10 +485,26 @@ export const adminApi = {
       input as unknown as Record<string, unknown>,
     );
   },
-  updateOfficialModel(id: string, input: AdminUpsertOfficialModelRequest) {
+  updateOfficialModel(id: string, input: AdminUpdateOfficialModelRequest) {
     return post<AdminOfficialModel>(
       `/admin/v1/official-models/${encodeURIComponent(id)}`,
       input as unknown as Record<string, unknown>,
+    );
+  },
+  deleteOfficialModel(id: string, input: AdminDeleteOfficialModelRequest) {
+    return post<{ ok: true }>(
+      `/admin/v1/official-models/${encodeURIComponent(id)}/delete`,
+      { ...input },
+    );
+  },
+  setOfficialModelArchived(
+    id: string,
+    archived: boolean,
+    expectedUpdatedAt: string,
+  ) {
+    return post<AdminOfficialModel>(
+      `/admin/v1/official-models/${encodeURIComponent(id)}/${archived ? "archive" : "restore"}`,
+      { expectedUpdatedAt },
     );
   },
   creditSettings() {

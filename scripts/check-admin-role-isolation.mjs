@@ -19,6 +19,11 @@ if (!connections.app || !connections.admin)
 
 const expectedPermissions = {
   app: {
+    assetLibraryContentRead: true,
+    assetLibraryContentWrite: true,
+    officialProviderStatusWrite: true,
+    officialChatModelWrite: true,
+    officialChatRequestRead: true,
     isSuperuser: false,
     adminSchemaUsage: false,
     adminIdentityRead: false,
@@ -53,6 +58,11 @@ const expectedPermissions = {
     communityContentWrite: true,
   },
   admin: {
+    assetLibraryContentRead: false,
+    assetLibraryContentWrite: false,
+    officialProviderStatusWrite: true,
+    officialChatModelWrite: true,
+    officialChatRequestRead: false,
     isSuperuser: false,
     adminSchemaUsage: true,
     adminIdentityRead: true,
@@ -307,6 +317,15 @@ for (const [connection, connectionString] of Object.entries(connections)) {
         `DELETE FROM public.asset_uploads
          WHERE workspace_id IS NULL AND false`,
       );
+      for (const table of [
+        "asset_library_items",
+        "asset_library_folders",
+        "asset_derivatives",
+      ]) {
+        await client.query(
+          `DELETE FROM public.${table} WHERE workspace_id IS NULL AND false`,
+        );
+      }
       await client.query(
         `DELETE FROM public.auth_devices WHERE user_id = '' AND false`,
       );
@@ -370,7 +389,44 @@ for (const [connection, connectionString] of Object.entries(connections)) {
         "live migration history must match the current baseline or legacy upgrade path",
       );
     }
+    const providerPermissions = await client.query(
+      `SELECT has_column_privilege(current_user,'public.official_provider_revisions','status','UPDATE') AS status_write,
+              has_column_privilege(current_user,'public.official_provider_revisions','credential_envelope','UPDATE') AS credential_write`,
+    );
+    if (connection === "admin")
+      assert.equal(providerPermissions.rows[0].credential_write, false);
+    if (connection === "admin") {
+      const logAccess = await client.query(`SELECT
+        has_column_privilege(current_user,'public.official_generation_tasks','status','SELECT') AS task_status,
+        has_column_privilege(current_user,'public.official_generation_tasks','request_envelope','SELECT') AS request_body,
+        has_column_privilege(current_user,'public.official_generation_tasks','request_fingerprint','SELECT') AS request_fingerprint,
+        has_table_privilege(current_user,'public.official_image_attempts','SELECT') AS log_read,
+        has_table_privilege(current_user,'public.official_image_attempts','UPDATE,DELETE,INSERT') AS log_write`);
+      assert.deepEqual(logAccess.rows[0], {
+        task_status: true,
+        request_body: false,
+        request_fingerprint: false,
+        log_read: true,
+        log_write: false,
+      });
+    }
+    const chatPermissions = await client.query(
+      `SELECT has_table_privilege(current_user,'public.official_chat_models','SELECT,INSERT,UPDATE') AS model_write, has_table_privilege(current_user,'public.official_chat_requests','SELECT') AS request_read`,
+    );
     const permissions = {
+      assetLibraryContentRead: (
+        await client.query(
+          `SELECT has_column_privilege(current_user,'public.asset_library_items','name','SELECT') AND has_column_privilege(current_user,'public.asset_library_folders','name','SELECT') AND has_column_privilege(current_user,'public.asset_derivatives','parent_asset_id','SELECT') AS allowed`,
+        )
+      ).rows[0]?.allowed,
+      assetLibraryContentWrite: (
+        await client.query(
+          `SELECT has_table_privilege(current_user,'public.asset_library_items','INSERT') AND has_table_privilege(current_user,'public.asset_library_items','UPDATE') AND has_table_privilege(current_user,'public.asset_library_folders','INSERT') AND has_table_privilege(current_user,'public.asset_derivatives','INSERT') AS allowed`,
+        )
+      ).rows[0]?.allowed,
+      officialProviderStatusWrite: providerPermissions.rows[0].status_write,
+      officialChatModelWrite: chatPermissions.rows[0]?.model_write,
+      officialChatRequestRead: chatPermissions.rows[0]?.request_read,
       isSuperuser: identity.rows[0]?.rolsuper,
       adminSchemaUsage: identity.rows[0]?.admin_usage,
       adminIdentityRead,

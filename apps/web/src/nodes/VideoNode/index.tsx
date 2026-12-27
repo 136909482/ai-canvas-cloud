@@ -34,7 +34,6 @@ import type { AppNodeProps } from "@/types";
 import { readMediaUrlAsBlob } from "@/utils/mediaDataUrl";
 import { themeClasses } from "@/styles/themeClasses";
 import {
-  NodeDeleteButton,
   NodeEmptyState,
   NodeResizerPreset,
   NodeStatusSurface,
@@ -47,7 +46,6 @@ type VideoNodeProps = AppNodeProps<"videoNode">;
 
 const UI_TEXT = {
   invalidVideo: "请上传视频文件",
-  deleteNode: "删除视频节点",
   videoFallbackName: "视频",
   replaceVideo: "替换视频",
   previewVideo: "放大预览",
@@ -189,7 +187,6 @@ export const VideoNode = memo(function VideoNode({
   const MIN_VIDEO_NODE_WIDTH = 220;
   const MIN_VIDEO_NODE_HEIGHT = 160;
   const updateNodeData = useCanvasStore((s) => s.updateNodeData);
-  const deleteNode = useCanvasStore((s) => s.deleteNode);
   const beginTransaction = useHistoryStore((s) => s.beginTransaction);
   const runTracked = useHistoryStore((s) => s.runTracked);
   const workspaceConfigured = useSettingsStore(
@@ -551,13 +548,6 @@ export const VideoNode = memo(function VideoNode({
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
       >
-        <NodeDeleteButton
-          id={id}
-          selected={selected}
-          ariaLabel={UI_TEXT.deleteNode}
-          onDelete={() => runTracked(() => deleteNode(id))}
-        />
-
         <NodeResizerPreset
           selected={selected}
           minWidth={MIN_VIDEO_NODE_WIDTH}

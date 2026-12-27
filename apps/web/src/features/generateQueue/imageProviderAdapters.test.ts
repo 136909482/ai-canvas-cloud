@@ -5,6 +5,7 @@ import {
   createProviderBindingFingerprint,
   getImageProviderAdapter,
   resolveTaskAdapterId,
+  resolveTaskExecutionMode,
 } from "./imageProviderAdapters.ts";
 
 function runtimeConfig(
@@ -128,4 +129,34 @@ test("provider binding fingerprint changes with private routing configuration", 
     originalFingerprint,
     createProviderBindingFingerprint(original, 11, "image"),
   );
+});
+
+test("image routing defaults to native for Gemini and honors per-model overrides", () => {
+  for (const modelId of [
+    "gemini-nano-banana-3",
+    "gemini-3-pro-image-preview",
+    "relay/nanobanana-pro",
+  ]) {
+    const automatic = runtimeConfig({ modelId, requestMode: "async" });
+    const images = { ...automatic, imageApiProtocol: "openai-images" as const };
+    const chat = {
+      ...automatic,
+      imageApiProtocol: "openai-chat-completions" as const,
+    };
+    assert.equal(
+      resolveTaskAdapterId(automatic, "image"),
+      "gemini-generate-content",
+    );
+    assert.equal(
+      resolveTaskAdapterId(images, "image"),
+      "openai-compatible-task-polling",
+    );
+    assert.equal(resolveTaskAdapterId(chat, "image"), "openai-chat-image-sync");
+    assert.equal(resolveTaskExecutionMode(automatic, "image"), "sync");
+    assert.equal(resolveTaskExecutionMode(chat, "image"), "sync");
+    assert.notEqual(
+      createProviderBindingFingerprint(chat, 10, "image"),
+      createProviderBindingFingerprint(automatic, 10, "image"),
+    );
+  }
 });

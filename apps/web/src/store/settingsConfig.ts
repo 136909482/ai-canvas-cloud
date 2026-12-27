@@ -1,3 +1,4 @@
+import { normalizeImageApiProtocol } from "../features/settings/imageApiProtocol.ts";
 import { normalizeLocalModelBindings } from "../features/settings/localModelReferences.ts";
 import { normalizeStoredCustomImageProviderManifest } from "../features/settings/customImageProviderManifest.ts";
 import {
@@ -49,16 +50,37 @@ export function createModelEntry(
   const providerProfileId = overrides.providerProfileId?.trim() || null;
   const modelId = overrides.modelId?.trim() ?? "";
   const status = normalizeStatus(overrides.status, providerProfileId);
+  const category = normalizeCategory(overrides.category);
+  const imageApiProtocol =
+    category === "image"
+      ? normalizeImageApiProtocol(overrides.imageApiProtocol)
+      : undefined;
 
   return {
     id: overrides.id?.trim() || createEntityId(),
     providerProfileId,
     modelId,
     displayName: overrides.displayName?.trim() || modelId,
-    category: normalizeCategory(overrides.category),
+    category,
     source: normalizeSource(overrides.source),
     status,
     enabled: overrides.enabled ?? true,
+    ...(imageApiProtocol ? { imageApiProtocol } : {}),
+    ...(typeof overrides.supportsVision === "boolean"
+      ? { supportsVision: overrides.supportsVision }
+      : {}),
+    ...(typeof overrides.contextCharacters === "number" &&
+    Number.isInteger(overrides.contextCharacters) &&
+    overrides.contextCharacters >= 1000 &&
+    overrides.contextCharacters <= 128000
+      ? { contextCharacters: overrides.contextCharacters }
+      : {}),
+    ...(typeof overrides.maxOutputTokens === "number" &&
+    Number.isInteger(overrides.maxOutputTokens) &&
+    overrides.maxOutputTokens >= 256 &&
+    overrides.maxOutputTokens <= 16384
+      ? { maxOutputTokens: overrides.maxOutputTokens }
+      : {}),
     createdAt: normalizeTimestamp(overrides.createdAt, now),
     updatedAt: normalizeTimestamp(overrides.updatedAt, now),
     ...(typeof overrides.lastSeenAt === "number" &&
@@ -183,6 +205,7 @@ export function normalizeStorageConfig(
     themeMode,
     canvasPerformanceMode,
     canvasGridEnabled: config?.canvasGridEnabled !== false,
+    canvasEdgesEnabled: config?.canvasEdgesEnabled !== false,
     edgeStyle,
     lowQualityPreviewEnabled: config?.lowQualityPreviewEnabled !== false,
     workspaceDirectoryName: config?.workspaceDirectoryName?.trim() ?? "",
@@ -332,6 +355,7 @@ export function toWorkspaceConfigFile(config: ApiConfig): WorkspaceConfigFile {
       themeMode: storage.themeMode,
       canvasPerformanceMode: storage.canvasPerformanceMode,
       canvasGridEnabled: storage.canvasGridEnabled,
+      canvasEdgesEnabled: storage.canvasEdgesEnabled,
       edgeStyle: storage.edgeStyle,
       lowQualityPreviewEnabled: storage.lowQualityPreviewEnabled,
     },

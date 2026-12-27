@@ -29,7 +29,7 @@ import {
   type WorkspaceImageAsset,
 } from "@/types";
 import { useShallow } from "zustand/react/shallow";
-import { NodeDeleteButton, NodeHeader, NodeResizerPreset } from "../nodeShell";
+import { NodeHeader, NodeResizerPreset } from "../nodeShell";
 import { getNodeShellClassName } from "../nodeShellClassName";
 import { areNodeContentPropsEqual } from "../nodePropComparators";
 
@@ -39,7 +39,6 @@ const MIN_BRUSH_SIZE = 4;
 const MAX_BRUSH_SIZE = 96;
 
 const UI_TEXT = {
-  deleteNode: "删除局部编辑节点",
   title: "局部编辑",
   baseImage: "主图",
   noBaseImage: "连接一张主图后开始局部编辑",
@@ -301,10 +300,9 @@ export const ImageEditNode = memo(function ImageEditNode({
       return { imageUrl, label, thumbnailRelativePath };
     }),
   );
-  const { updateNodeData, deleteNode } = useCanvasStore(
+  const { updateNodeData } = useCanvasStore(
     useShallow((state) => ({
       updateNodeData: state.updateNodeData,
-      deleteNode: state.deleteNode,
     })),
   );
   const runTracked = useHistoryStore((s) => s.runTracked);
@@ -359,13 +357,6 @@ export const ImageEditNode = memo(function ImageEditNode({
         maxWidth={820}
         maxHeight={760}
         hideVisuals
-      />
-
-      <NodeDeleteButton
-        id={id}
-        selected={selected}
-        ariaLabel={UI_TEXT.deleteNode}
-        onDelete={() => runTracked(() => deleteNode(id))}
       />
 
       <Handle

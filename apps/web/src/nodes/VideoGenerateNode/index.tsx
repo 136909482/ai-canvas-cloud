@@ -44,7 +44,7 @@ import type { AppNodeProps, WorkspaceImageAsset } from "@/types";
 import { useShallow } from "zustand/react/shallow";
 import { themeClasses } from "@/styles/themeClasses";
 import { NodeModelSelector } from "../NodeModelSelector";
-import { NodeDeleteButton, NodeHeader, NodeResizerPreset } from "../nodeShell";
+import { NodeHeader, NodeResizerPreset } from "../nodeShell";
 import { getNodeShellClassName } from "../nodeShellClassName";
 import { areNodeContentPropsEqual } from "../nodePropComparators";
 
@@ -60,7 +60,6 @@ const MODES = [
 ] as const;
 
 const UI_TEXT = {
-  deleteNode: "删除 AI 视频节点",
   title: "AI视频",
   promptInput: "提示词",
   imageInput: "图片输入",
@@ -234,7 +233,6 @@ export const VideoGenerateNode = memo(function VideoGenerateNode({
   const officialRuntime = useOfficialGenerationRuntime();
   recordComponentRender("VideoGenerateNode");
   const updateNodeData = useCanvasStore((s) => s.updateNodeData);
-  const deleteNode = useCanvasStore((s) => s.deleteNode);
   const deleteEdgesBySourceTarget = useCanvasStore(
     (s) => s.deleteEdgesBySourceTarget,
   );
@@ -448,13 +446,6 @@ export const VideoGenerateNode = memo(function VideoGenerateNode({
         maxWidth={820}
         maxHeight={720}
         hideVisuals
-      />
-
-      <NodeDeleteButton
-        id={id}
-        selected={selected}
-        ariaLabel={UI_TEXT.deleteNode}
-        onDelete={() => runTracked(() => deleteNode(id))}
       />
 
       <Handle

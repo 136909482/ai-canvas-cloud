@@ -147,6 +147,7 @@ test(
         },
         actorA,
       );
+      assert(generated.directUpload);
       assert.match(
         decodeURIComponent(generated.directUpload.url),
         /\/generated\/\d{4}-\d{2}-\d{2}\//,

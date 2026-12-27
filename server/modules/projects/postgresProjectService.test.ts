@@ -59,6 +59,9 @@ function createMockPool(handler: (call: QueryCall) => { rows: unknown[] }) {
   return {
     calls,
     pool: {
+      async connect() {
+        return { query: this.query.bind(this), release() {} };
+      },
       async query(text: string, values?: unknown[]) {
         const call = { text, values };
         calls.push(call);
@@ -171,11 +174,13 @@ test("project metadata mutations and soft delete remain workspace-scoped", async
     releasedBytes: 2048,
   });
 
-  assert(calls.every((call) => call.values?.[1] === "workspace-a"));
-  assert.match(calls[3]!.text, /SET deleted_at = now\(\)/);
-  assert.match(calls[3]!.text, /UPDATE workspace_user_state/);
-  assert.match(calls[3]!.text, /UPDATE project_snapshots/);
-  assert.match(calls[3]!.text, /DELETE FROM asset_references/);
+  const mutations = calls.filter((call) => call.values?.[1] === "workspace-a");
+  assert.equal(mutations.length, 4);
+  assert.match(mutations[3]!.text, /SET deleted_at = now\(\)/);
+  assert.match(mutations[3]!.text, /UPDATE workspace_user_state/);
+  assert.match(mutations[3]!.text, /UPDATE project_snapshots/);
+  assert.match(mutations[3]!.text, /DELETE FROM asset_references/);
+  assert.match(calls[4]!.text, /FROM workspaces/);
 });
 
 test("project service rejects invalid names, ids, filters, and cursors", async () => {

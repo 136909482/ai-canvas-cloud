@@ -205,7 +205,7 @@ function getTaskModelConfig(task: GenerateTask) {
 
 function requireOfficialResolution(value: string) {
   if (value === "1K" || value === "2K" || value === "4K") return value;
-  throw new Error("官方模型仅支持 1K、2K 或 4K 分辨率");
+  throw new Error("平台模型仅支持 1K、2K 或 4K 分辨率");
 }
 
 function requireCloudAssetId(
@@ -291,13 +291,13 @@ async function finalizeOfficialTask(
   });
 }
 
-async function runOfficialGenerationTask(
+async function submitOfficialGenerationTask(
   task: GenerateTask,
   modelId: string,
   runtimeVersion: number,
 ) {
   if (task.kind !== "image" || !task.projectId) {
-    throw new Error("官方图片任务必须关联当前云项目");
+    throw new Error("平台图片任务必须关联当前云项目");
   }
 
   const inputAssetIds = task.referenceImages.map((source, index) =>
@@ -311,11 +311,12 @@ async function runOfficialGenerationTask(
     : null;
   if (!maskAssetId && task.maskImageUrl) {
     if (!task.maskImageUrl.startsWith("data:image/")) {
-      throw new Error("官方任务的蒙版必须来自当前画布并先上传到云工作区");
+      throw new Error("平台任务的蒙版必须来自当前画布并先上传到云工作区");
     }
     const blob = await fetch(task.maskImageUrl).then((response) =>
       response.blob(),
     );
+    if (!isTaskQueueRuntimeCurrent(runtimeVersion)) return;
     if (!blob.type.startsWith("image/")) throw new Error("蒙版图片格式无效");
     const uploaded = await platformBridge.writeWorkspaceAsset({
       pathSegments: ["official-task-inputs"],
@@ -324,31 +325,54 @@ async function runOfficialGenerationTask(
       projectId: task.projectId,
       assetKind: "upload",
       referenceRole: "mask",
+      idempotencyKey: `official-image-mask:${task.id}`,
     });
     maskAssetId =
       uploaded.assetId ??
       getCloudAssetIdFromRelativePath(uploaded.relativePath);
     if (!maskAssetId) throw new Error("蒙版上传后未返回有效的云资产 ID");
   }
+  if (!isTaskQueueRuntimeCurrent(runtimeVersion)) return;
+  return createOfficialImageTask({
+    projectId: task.projectId,
+    clientTaskId: task.id,
+    idempotencyKey: `official-image:${task.id}`,
+    modelId,
+    resolution: requireOfficialResolution(task.resolution),
+    operationType: task.operationType === "text-to-image" ? "generate" : "edit",
+    prompt: task.prompt,
+    negativePrompt: task.negativePrompt || null,
+    ratio: task.ratio,
+    ...(task.quality ? { quality: task.quality } : {}),
+    ...(task.background ? { background: task.background } : {}),
+    inputAssetIds,
+    editAssetId,
+    maskAssetId,
+  });
+}
+
+class OfficialTaskTerminalError extends Error {
+  readonly status: "failed" | "canceled";
+
+  constructor(status: "failed" | "canceled") {
+    super(
+      status === "canceled"
+        ? "平台任务已取消，预留积分已退回"
+        : "图片生成失败，预留积分已退回",
+    );
+    this.status = status;
+  }
+}
+
+async function runOfficialGenerationTask(
+  task: GenerateTask,
+  modelId: string,
+  runtimeVersion: number,
+) {
   let response = task.remoteTaskId
     ? await fetchOfficialImageTask(task.remoteTaskId)
-    : await createOfficialImageTask({
-        projectId: task.projectId,
-        clientTaskId: task.id,
-        idempotencyKey: `official-image:${task.id}`,
-        modelId,
-        resolution: requireOfficialResolution(task.resolution),
-        operationType:
-          task.operationType === "text-to-image" ? "generate" : "edit",
-        prompt: task.prompt,
-        negativePrompt: task.negativePrompt || null,
-        ratio: task.ratio,
-        ...(task.quality ? { quality: task.quality } : {}),
-        ...(task.background ? { background: task.background } : {}),
-        inputAssetIds,
-        editAssetId,
-        maskAssetId,
-      });
+    : await submitOfficialGenerationTask(task, modelId, runtimeVersion);
+  if (!response || !isTaskQueueRuntimeCurrent(runtimeVersion)) return;
 
   if (!task.remoteTaskId) {
     useTaskQueueStore.getState().attachRemoteTask(task.id, response.task.id);
@@ -369,9 +393,16 @@ async function runOfficialGenerationTask(
     await delay(OFFICIAL_TASK_POLL_INTERVAL_MS);
     if (!isTaskQueueRuntimeCurrent(runtimeVersion)) return;
     response = await fetchOfficialImageTask(response.task.id);
+    if (!isTaskQueueRuntimeCurrent(runtimeVersion)) return;
   }
 
-  if (response.task.status === "succeeded" && response.task.resultAssetId) {
+  if (response.task.status === "succeeded") {
+    if (!response.task.resultAssetId) {
+      useTaskQueueStore.getState().setRemoteTaskStatus(task.id, "FAILURE");
+      throw new Error(
+        "任务已生成，但结果文件不可用。请查看任务记录和积分明细。",
+      );
+    }
     useTaskQueueStore.getState().setRemoteTaskStatus(task.id, "SUCCESS");
     await finalizeOfficialTask(
       task,
@@ -379,16 +410,14 @@ async function runOfficialGenerationTask(
       response.task.modelName,
       runtimeVersion,
     );
+    if (!isTaskQueueRuntimeCurrent(runtimeVersion)) return;
     await acknowledgeOfficialImageTask(response.task.id);
     return;
   }
 
-  useTaskQueueStore.getState().setRemoteTaskStatus(task.id, "FAILURE");
-  throw new Error(
-    response.task.status === "canceled"
-      ? "官方任务已取消，预留数量已退回"
-      : `官方任务失败${response.task.failureCategory ? `：${response.task.failureCategory}` : ""}`,
-  );
+  if (response.task.status === "failed" || response.task.status === "canceled")
+    throw new OfficialTaskTerminalError(response.task.status);
+  throw new Error("平台任务状态未知，请重试查询。");
 }
 
 function buildTaskRequestParams(task: GenerateTask) {
@@ -454,6 +483,8 @@ function buildTaskRequestParams(task: GenerateTask) {
       customManifest: modelConfig.customManifest,
       requestMode: modelConfig.requestMode,
       responseFormat: modelConfig.imageResponseFormat,
+      forceOpenAiImagesEndpoint:
+        modelConfig.imageApiProtocol === "openai-images",
       operationType: task.operationType,
     } as const,
   };
@@ -956,6 +987,14 @@ export async function runGenerateTask(taskId: string) {
     return;
   }
 
+  const officialRunId =
+    parseModelSelectionRef(claimedTask.model).source === "official"
+      ? `${runtimeVersion}:${taskId}`
+      : null;
+  if (officialRunId) {
+    if (activeRemoteResumeTaskIds.has(officialRunId)) return;
+    activeRemoteResumeTaskIds.add(officialRunId);
+  }
   let telemetryAttempt: GenerationTelemetryAttempt | null = null;
 
   try {
@@ -976,6 +1015,7 @@ export async function runGenerateTask(taskId: string) {
         modelReference.modelId,
         runtimeVersion,
       );
+      if (!isTaskQueueRuntimeCurrent(runtimeVersion)) return;
       completeGenerationTelemetry(telemetryAttempt, {
         status: "succeeded",
         resultCount: 1,
@@ -1195,7 +1235,13 @@ export async function runGenerateTask(taskId: string) {
     ) {
       useTaskQueueStore.getState().markTaskPersistError(taskId, errorMessage);
     } else {
-      useTaskQueueStore.getState().markTaskError(taskId, errorMessage);
+      useTaskQueueStore
+        .getState()
+        .markTaskError(
+          taskId,
+          errorMessage,
+          error instanceof OfficialTaskTerminalError ? error.status : null,
+        );
     }
     if (latestTask) {
       syncSourceNodeAfterTaskSettles(latestTask, {
@@ -1203,5 +1249,7 @@ export async function runGenerateTask(taskId: string) {
         errorMsg: errorMessage,
       });
     }
+  } finally {
+    if (officialRunId) activeRemoteResumeTaskIds.delete(officialRunId);
   }
 }

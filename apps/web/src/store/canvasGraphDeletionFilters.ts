@@ -1,3 +1,6 @@
+import type { Edge, Node } from "@xyflow/react";
+import { getInlineImageResultIds } from "@/features/canvasGeneration/imageNodePresentation";
+
 type GraphNode = {
   id: string;
   selected?: boolean;
@@ -11,15 +14,33 @@ type GraphEdge = {
   selected?: boolean;
 };
 
-export function filterNodeDeletedGraph<
-  TNode extends GraphNode,
-  TEdge extends GraphEdge,
->(nodes: TNode[], edges: TEdge[], nodeId: string) {
-  const nodeIdsToDelete = new Set([nodeId]);
+export function filterNodesDeletedGraph(
+  nodes: Node[],
+  edges: Edge[],
+  removed: ReadonlySet<string>,
+  selectedEdgeIds?: ReadonlySet<string>,
+) {
+  const nodeIdsToDelete = new Set(removed);
+  // Compute visibility before removing the source and its edges. A result
+  // with a downstream consumer or a separately displayed batch must survive.
+  if (
+    nodes.some((node) => node.type === "generateNode" && removed.has(node.id))
+  ) {
+    const inline = getInlineImageResultIds(nodes, edges);
+    for (const node of nodes) {
+      if (
+        inline.has(node.id) &&
+        removed.has(String(node.data.sourceGenerateNodeId))
+      )
+        nodeIdsToDelete.add(node.id);
+    }
+  }
   const nextNodes = nodes.filter((node) => !nodeIdsToDelete.has(node.id));
   const nextEdges = edges.filter(
     (edge) =>
-      !nodeIdsToDelete.has(edge.source) && !nodeIdsToDelete.has(edge.target),
+      !selectedEdgeIds?.has(edge.id) &&
+      !nodeIdsToDelete.has(edge.source) &&
+      !nodeIdsToDelete.has(edge.target),
   );
 
   return { nodes: nextNodes, edges: nextEdges };
@@ -93,10 +114,10 @@ export function filterEdgesDeletedBySourceTargetExceptHandleGraph<
   };
 }
 
-export function filterSelectedElementsDeletedGraph<
-  TNode extends GraphNode,
-  TEdge extends GraphEdge,
->(nodes: TNode[], edges: TEdge[]) {
+export function filterSelectedElementsDeletedGraph(
+  nodes: Node[],
+  edges: Edge[],
+) {
   const selectedNodeIds = new Set(
     nodes.filter((node) => node.selected).map((node) => node.id),
   );
@@ -108,13 +129,10 @@ export function filterSelectedElementsDeletedGraph<
     return null;
   }
 
-  const nextNodes = nodes.filter((node) => !selectedNodeIds.has(node.id));
-  const nextEdges = edges.filter(
-    (edge) =>
-      !selectedEdgeIds.has(edge.id) &&
-      !selectedNodeIds.has(edge.source) &&
-      !selectedNodeIds.has(edge.target),
+  return filterNodesDeletedGraph(
+    nodes,
+    edges,
+    selectedNodeIds,
+    selectedEdgeIds,
   );
-
-  return { nodes: nextNodes, edges: nextEdges };
 }

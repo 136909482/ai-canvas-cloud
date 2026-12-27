@@ -1,4 +1,5 @@
 import { Type, type Static } from "@sinclair/typebox";
+export * from "./assetLibraryHttpSchema.js";
 import { apiErrorCodes } from "./index.js";
 import type {
   ApiErrorCode,
@@ -649,6 +650,7 @@ export const CanvasPreferencesSchema = Type.Object(
       Type.Literal("performance"),
     ]),
     canvasGridEnabled: Type.Boolean(),
+    canvasEdgesEnabled: Type.Boolean(),
     edgeStyle: Type.Union([
       Type.Literal("animated"),
       Type.Literal("solid"),
@@ -678,6 +680,16 @@ const NonNegativeIntegerSchema = Type.Integer({ minimum: 0 });
 export const WorkspaceUsageResponseSchema = Type.Object(
   {
     workspaceId: Type.String(),
+    unassigned: Type.Optional(
+      Type.Object(
+        {
+          fileCount: NonNegativeIntegerSchema,
+          usedBytes: NonNegativeIntegerSchema,
+          reservedBytes: NonNegativeIntegerSchema,
+        },
+        { additionalProperties: false },
+      ),
+    ),
     storage: Type.Object(
       {
         usedBytes: NonNegativeIntegerSchema,
@@ -918,6 +930,9 @@ export const CreateAssetUploadRequestSchema =
       height: { type: ["number", "null"] },
       assetKind: AssetKindSchema,
       referenceRole: { anyOf: [AssetReferenceRoleSchema, { type: "null" }] },
+      purpose: { enum: ["image", "mask", "thumbnail", "preview", "video"] },
+      thumbnailParentAssetId: { type: ["string", "null"] },
+      libraryFolderId: { type: ["string", "null"] },
       idempotencyKey: { type: "string" },
     },
     required: [
@@ -934,15 +949,18 @@ export const AssetUploadResponseSchema = Type.Object(
   {
     upload: AssetUploadSummarySchema,
     asset: AssetSummarySchema,
-    directUpload: Type.Object(
-      {
-        method: Type.Union([Type.Literal("PUT"), Type.Literal("POST")]),
-        url: Type.String(),
-        headers: Type.Record(Type.String(), Type.String()),
-        expiresAt: Type.String(),
-      },
-      { additionalProperties: false },
-    ),
+    directUpload: Type.Union([
+      Type.Object(
+        {
+          method: Type.Union([Type.Literal("PUT"), Type.Literal("POST")]),
+          url: Type.String(),
+          headers: Type.Record(Type.String(), Type.String()),
+          expiresAt: Type.String(),
+        },
+        { additionalProperties: false },
+      ),
+      Type.Null(),
+    ]),
   },
   { additionalProperties: false },
 );

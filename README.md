@@ -4,6 +4,10 @@ AI Canvas Cloud 是 AI Canvas 的独立账号网站端。它提供账号、个�
 
 仓库使用 npm workspaces，常驻应用只有 Web、API、Admin Web 和 Admin API。当前阶段与剩余工作以 [`docs/ROADMAP.md`](docs/ROADMAP.md) 为准，用户可见版本变化记录在 [`CHANGELOG.md`](CHANGELOG.md)。
 
+个人资产库一期的实施决策、阶段门禁与上线顺序见 [`docs/ASSET_LIBRARY.md`](docs/ASSET_LIBRARY.md)。
+
+画布素材库可切换「当前画布 / 个人资产」，通过「管理资产」进入 `/assets`，支持图片整理、上传、预览和跨画布复用。进入管理页前会保存画布；保存失败时保留当前画布。
+
 ## 快速开始
 
 使用 Node.js 20 或更高版本。安装依赖，复制 `.env.example` 为未跟踪的 `.env`，再启动本地 PostgreSQL、Redis 和 MinIO：
@@ -128,6 +132,7 @@ npm run db:migrate:test
 npm run db:migrate:compat
 npm run db:repair:checkpoint-assets
 npm run db:maintain:assets
+npm run db:maintain:asset-library -- --workspace-id <uuid> [--cursor <uuid>] [--limit 60] [--apply]
 npm run db:maintain:accounts
 ```
 
@@ -148,3 +153,9 @@ npm run deploy:local:restore:drill
 `deploy:local:restore:drill` 使用随机凭据、独立 Compose 项目和独立卷，在本机完成 PostgreSQL 与对象存储的备份、隔离恢复、数据审计和源端未变更校验，并在结束后自动清理。它用于提前发现恢复链路问题，不能替代真实 staging 环境验收。
 
 生产应用启动不自动迁移。当前数据库从 `0001_current_schema.sql` 创建；首次正式运营前必须重建空库并完成角色配置，不支持从已删除的开发期迁移链原地升级。正式运营后只允许追加新的显式迁移，不再压缩基线。执行、回滚和前向修复要求见 [`docs/DATA_MODEL.md`](docs/DATA_MODEL.md)。
+
+## 画布 AI 创作助手
+
+画布顶部对话图标打开右侧悬浮助手，支持多轮文本/识图对话、项目内多会话、画布素材引用、回答创建文本节点和预览后填入图片/视频提示词。侧栏覆盖画布，收起不停止回答；切换项目或会话会停止。历史只保存在当前 Origin 和账号隔离的加密 IndexedDB，不进入项目图、检查点、目录包或云聊天历史。
+
+自定义模型在设置的文本模型中配置，调用仍由浏览器直连；图片理解需明确启用模型识图能力。官方文本模型在 Admin「官方生成 → AI 对话模型」中单独配置，复用官方服务商修订和全站/个人开关，按每次回答固定积分计费。成功扣除，失败退回；主动停止且已有正文时扣除，无正文退回。重新生成按新请求计费。首次部署此能力须执行新增迁移并重新配置数据库角色，再启动两个 API。

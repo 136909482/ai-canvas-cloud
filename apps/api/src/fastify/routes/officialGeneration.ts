@@ -6,6 +6,7 @@ import {
   OfficialGenerationPreferencesSchema,
   OfficialGenerationTaskPageSchema,
   OfficialGenerationTaskResponseSchema,
+  OfficialModelHealthResponseSchema,
   OfficialModelsResponseSchema,
   RedeemCreditCodeRequestSchema,
   RedeemCreditCodeResponseSchema,
@@ -114,6 +115,23 @@ export function registerOfficialGenerationRoutes(
     (request, reply) =>
       guarded(request, reply, async () =>
         reply.send(await options.service.listModels(await actor(request))),
+      ),
+  );
+
+  app.get(
+    "/api/v1/official-models/health",
+    {
+      schema: {
+        operationId: "getOfficialModelHealth",
+        tags: ["official-generation"],
+        response: { 200: OfficialModelHealthResponseSchema, ...errors },
+      },
+    },
+    (request, reply) =>
+      guarded(request, reply, async () =>
+        reply
+          .header("Cache-Control", "private, no-store")
+          .send(await options.service.getModelHealth(await actor(request))),
       ),
   );
 

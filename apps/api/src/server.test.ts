@@ -60,6 +60,7 @@ import type { CanvasPreferencesService } from "@ai-canvas-cloud/server/modules/s
 import type { WorkspaceUsageService } from "@ai-canvas-cloud/server/modules/workspaces";
 import { createMetricsRegistry, type Logger } from "@ai-canvas-cloud/shared";
 import { createFastifyApiServer } from "../dist/fastify/server.js";
+import { createUnavailableOfficialGenerationService } from "@ai-canvas-cloud/server/modules/official-generation";
 import { closeApiServer } from "../dist/serverLifecycle.js";
 import type { ApiConfig } from "./config.ts";
 import type { RateLimiter } from "./rateLimit.ts";
@@ -1026,6 +1027,58 @@ test("community profile routes derive the active user and reject identity fields
     });
     assert.equal(rejected.statusCode, 400);
     assert.equal(calls.length, 2);
+  } finally {
+    await closeApiServer(server, config.shutdownTimeoutMs);
+  }
+});
+
+test("model health authenticates the session and returns only public rates", async () => {
+  const published = {
+    asOf: "2026-12-25T07:00:00.000Z",
+    models: [
+      {
+        id: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+        name: "Image",
+        successRate: 75,
+        hours: [...Array(23).fill(null), 75],
+      },
+    ],
+  };
+  const server = await createFastifyApiServer({
+    config,
+    authService: createFakeAuthService(),
+    officialGenerationService: {
+      ...createUnavailableOfficialGenerationService(),
+      async getModelHealth(actor) {
+        assert.deepEqual(actor, {
+          userId: "user_1",
+          workspaceId: "workspace_1",
+        });
+        return {
+          ...published,
+          models: published.models.map((model) => ({
+            ...model,
+            providerName: "private",
+          })),
+        };
+      },
+    },
+  });
+  const port = await listen(server);
+  try {
+    const path = "/api/v1/official-models/health";
+    assert.equal(
+      (await requestJson(port, { method: "GET", path })).statusCode,
+      401,
+    );
+    const result = await requestJson(port, {
+      method: "GET",
+      path,
+      cookie: `${BETTER_AUTH_SESSION_COOKIE_NAME}=signed_session`,
+    });
+    assert.equal(result.statusCode, 200);
+    assert.deepEqual(result.body, published);
+    assert.match(String(result.headers["cache-control"]), /no-store/);
   } finally {
     await closeApiServer(server, config.shutdownTimeoutMs);
   }
@@ -3214,5 +3267,33 @@ test("single-host public runtime does not expose metrics beside the static site"
     assert.equal((await requestText(port, "/")).statusCode, 200);
   } finally {
     await closeApiServer(server, 1_000);
+  }
+});
+
+test("deferred official chat routes remain unavailable for signed-in users", async () => {
+  const server = await createFastifyApiServer({
+    config,
+    authService: createFakeAuthService(),
+  });
+  const port = await listen(server);
+  const id = "123e4567-e89b-42d3-a456-426614174000";
+  try {
+    for (const [method, path] of [
+      ["GET", "/api/v1/official-chat-models"],
+      ["POST", "/api/v1/official-chat-requests"],
+      ["GET", `/api/v1/official-chat-requests/${id}`],
+      ["POST", `/api/v1/official-chat-requests/${id}/cancel`],
+      ["POST", `/api/v1/official-chat-requests/${id}/stream`],
+    ] as const) {
+      const response = await requestJson(port, {
+        method,
+        path,
+        cookie: `${BETTER_AUTH_SESSION_COOKIE_NAME}=signed-session`,
+        ...(method === "POST" ? { body: {} } : {}),
+      });
+      assert.equal(response.statusCode, 404, `${method} ${path}`);
+    }
+  } finally {
+    await closeApiServer(server, config.shutdownTimeoutMs);
   }
 });

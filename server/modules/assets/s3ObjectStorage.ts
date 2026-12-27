@@ -220,26 +220,46 @@ export function createS3ObjectStorage(
       return hash.digest("hex");
     },
 
-    async getObjectBytes(input) {
+    async getObjectBytes(input: {
+      objectKey: string;
+      maxBytes: number;
+      signal?: AbortSignal;
+    }) {
       const result = await client.send(
         new GetObjectCommand({ Bucket: options.bucket, Key: input.objectKey }),
+        { abortSignal: input.signal },
       );
       if (!result.Body || !(Symbol.asyncIterator in Object(result.Body))) {
         throw new Error("Object body is not readable");
       }
       const chunks: Uint8Array[] = [];
       let byteSize = 0;
-      for await (const chunk of result.Body as AsyncIterable<Uint8Array>) {
-        byteSize += chunk.byteLength;
-        if (byteSize > input.maxBytes) {
-          throw new Error("Object exceeds maximum input size");
+      const stream = result.Body as AsyncIterable<Uint8Array> & {
+        destroy?: () => void;
+      };
+      const abort = () => stream.destroy?.();
+      input.signal?.addEventListener("abort", abort, { once: true });
+      try {
+        if (input.signal?.aborted) abort();
+        for await (const chunk of stream) {
+          byteSize += chunk.byteLength;
+          if (byteSize > input.maxBytes) {
+            throw new Error("Object exceeds maximum input size");
+          }
+          chunks.push(chunk);
         }
-        chunks.push(chunk);
+        return Buffer.concat(chunks, byteSize);
+      } finally {
+        input.signal?.removeEventListener("abort", abort);
       }
-      return Buffer.concat(chunks, byteSize);
     },
 
-    async putObject(input) {
+    async putObject(input: {
+      objectKey: string;
+      body: Uint8Array;
+      mimeType: string;
+      signal?: AbortSignal;
+    }) {
       await client.send(
         new PutObjectCommand({
           Bucket: options.bucket,
@@ -248,6 +268,7 @@ export function createS3ObjectStorage(
           ContentType: input.mimeType,
           ContentLength: input.body.byteLength,
         }),
+        { abortSignal: input.signal },
       );
     },
 
@@ -293,9 +314,10 @@ export function createS3ObjectStorage(
       };
     },
 
-    async deleteObject(objectKey) {
+    async deleteObject(objectKey: string, signal?: AbortSignal) {
       await client.send(
         new DeleteObjectCommand({ Bucket: options.bucket, Key: objectKey }),
+        { abortSignal: signal },
       );
     },
   };

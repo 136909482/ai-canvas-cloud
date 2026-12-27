@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, type CSSProperties } from "react";
 import {
   BezierEdge,
   SimpleBezierEdge,
@@ -26,6 +26,24 @@ const edgeRenderers = {
   straight: StraightEdge,
 };
 
+// Overlapping, tapered strokes feather the tail along the actual curve, even
+// on folded edges. No full-edge blur surface or per-frame React work is needed.
+const generationFlowLayers = [
+  { span: 12, width: 16, alpha: 0.035, ink: "aura" },
+  { span: 9, width: 10, alpha: 0.08, ink: "aura" },
+  { span: 6, width: 6, alpha: 0.2, ink: "aura" },
+  { span: 32, width: 0.7, alpha: 0.18, ink: "tail" },
+  { span: 28, width: 1, alpha: 0.16, ink: "tail" },
+  { span: 24, width: 1.2, alpha: 0.18, ink: "tail" },
+  { span: 20, width: 1.5, alpha: 0.2, ink: "tail" },
+  { span: 16, width: 1.8, alpha: 0.24, ink: "tail" },
+  { span: 12, width: 2, alpha: 0.3, ink: "body" },
+  { span: 8, width: 2.2, alpha: 0.38, ink: "body" },
+  { span: 5, width: 2.4, alpha: 0.5, ink: "body" },
+  { span: 2.8, width: 2.6, alpha: 0.65, ink: "head" },
+  { span: 1.2, width: 2.8, alpha: 1, ink: "head" },
+] as const;
+
 export function CanvasBorderEdge(props: EdgeProps) {
   // EdgeWrapper already rerenders when either endpoint moves or resizes.
   // Read its node bounds without adding subscriptions per edge.
@@ -42,14 +60,68 @@ export function CanvasBorderEdge(props: EdgeProps) {
   );
   const Renderer =
     edgeRenderers[props.type as keyof typeof edgeRenderers] ?? BezierEdge;
+  const pathParams = {
+    sourceX: source.x,
+    sourceY: source.y,
+    targetX: target.x,
+    targetY: target.y,
+    sourcePosition: props.sourcePosition,
+    targetPosition: props.targetPosition,
+  };
+  const generationFlow = props.data?.canvasGenerationFlow === true;
+  // Use the same path options and border anchors as the underlying edge.
+  const flowPath = !generationFlow
+    ? null
+    : props.type === "straight"
+      ? getStraightPath(pathParams)[0]
+      : props.type === "simplebezier"
+        ? getSimpleBezierPath(pathParams)[0]
+        : props.type === "step" || props.type === "smoothstep"
+          ? getSmoothStepPath({
+              ...pathParams,
+              ...props.pathOptions,
+              ...(props.type === "step" ? { borderRadius: 0 } : {}),
+            })[0]
+          : getBezierPath({ ...pathParams, ...props.pathOptions })[0];
   return (
-    <Renderer
-      {...props}
-      sourceX={source.x}
-      sourceY={source.y}
-      targetX={target.x}
-      targetY={target.y}
-    />
+    <>
+      <Renderer {...props} {...pathParams} />
+      {flowPath ? (
+        <g
+          className="canvas-generation-edge-flow"
+          aria-hidden="true"
+          data-testid="generation-edge-flow"
+        >
+          {generationFlowLayers.map((layer, index) => (
+            <path
+              key={index}
+              d={flowPath}
+              pathLength={100}
+              className={
+                index === generationFlowLayers.length - 1
+                  ? "canvas-generation-edge-flow__core"
+                  : "canvas-generation-edge-flow__trail"
+              }
+              style={
+                {
+                  "--flow-span": layer.span,
+                  "--flow-end": layer.span - 132,
+                  strokeWidth: layer.width,
+                  strokeOpacity: layer.alpha,
+                  stroke: `var(--generation-flow-${layer.ink})`,
+                } as CSSProperties
+              }
+            />
+          ))}
+          <circle
+            cx={target.x}
+            cy={target.y}
+            r={5}
+            className="canvas-generation-edge-flow__arrival"
+          />
+        </g>
+      ) : null}
+    </>
   );
 }
 

@@ -350,6 +350,30 @@ export const ADMIN_ROUTE_INVENTORY = [
   },
   {
     method: "POST",
+    path: "/admin/v1/official-providers/:id",
+    operationId: "updateAdminOfficialProvider",
+    group: "official-generation",
+  },
+  {
+    method: "POST",
+    path: "/admin/v1/official-providers/:id/enable",
+    operationId: "enableAdminOfficialProvider",
+    group: "official-generation",
+  },
+  {
+    method: "POST",
+    path: "/admin/v1/official-providers/:id/disable",
+    operationId: "disableAdminOfficialProvider",
+    group: "official-generation",
+  },
+  {
+    method: "POST",
+    path: "/admin/v1/official-providers/:id/delete",
+    operationId: "deleteAdminOfficialProvider",
+    group: "official-generation",
+  },
+  {
+    method: "POST",
     path: "/admin/v1/official-providers/:id/test",
     operationId: "testAdminOfficialProvider",
     group: "official-generation",
@@ -358,6 +382,12 @@ export const ADMIN_ROUTE_INVENTORY = [
     method: "GET",
     path: "/admin/v1/official-providers/:id/models",
     operationId: "listAdminOfficialProviderModels",
+    group: "official-generation",
+  },
+  {
+    method: "GET",
+    path: "/admin/v1/official-image-tasks",
+    operationId: "listAdminOfficialImageTasks",
     group: "official-generation",
   },
   {
@@ -376,6 +406,24 @@ export const ADMIN_ROUTE_INVENTORY = [
     method: "POST",
     path: "/admin/v1/official-models/:id",
     operationId: "updateAdminOfficialModel",
+    group: "official-generation",
+  },
+  {
+    method: "POST",
+    path: "/admin/v1/official-models/:id/delete",
+    operationId: "deleteAdminOfficialModel",
+    group: "official-generation",
+  },
+  {
+    method: "POST",
+    path: "/admin/v1/official-models/:id/archive",
+    operationId: "archiveAdminOfficialModel",
+    group: "official-generation",
+  },
+  {
+    method: "POST",
+    path: "/admin/v1/official-models/:id/restore",
+    operationId: "restoreAdminOfficialModel",
     group: "official-generation",
   },
   {

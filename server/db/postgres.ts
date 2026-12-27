@@ -7,6 +7,7 @@ export interface PostgresPoolOptions {
   connectionString: string;
   schema?: string;
   max?: number;
+  operationTimeoutMs?: number;
 }
 
 export function createPostgresPool(options: PostgresPoolOptions) {
@@ -16,6 +17,13 @@ export function createPostgresPool(options: PostgresPoolOptions) {
   return new pg.Pool({
     connectionString: options.connectionString,
     max: options.max,
+    ...(options.operationTimeoutMs
+      ? {
+          connectionTimeoutMillis: options.operationTimeoutMs,
+          statement_timeout: options.operationTimeoutMs,
+          query_timeout: options.operationTimeoutMs + 1000,
+        }
+      : {}),
     options: options.schema ? `-c search_path=${options.schema}` : undefined,
   });
 }
@@ -25,6 +33,7 @@ export async function withTransaction<T>(
   operation: (client: DbClient) => Promise<T>,
 ) {
   const client = await pool.connect();
+  let discardConnection = false;
 
   try {
     await client.query("BEGIN");
@@ -32,9 +41,13 @@ export async function withTransaction<T>(
     await client.query("COMMIT");
     return result;
   } catch (error) {
-    await client.query("ROLLBACK");
+    try {
+      await client.query("ROLLBACK");
+    } catch {
+      discardConnection = true;
+    }
     throw error;
   } finally {
-    client.release();
+    client.release(discardConnection);
   }
 }

@@ -167,6 +167,18 @@ async function completeJob(
         [workspaceIds],
       );
       await client.query(
+        `DELETE FROM public.asset_library_items WHERE workspace_id = ANY($1::uuid[])`,
+        [workspaceIds],
+      );
+      await client.query(
+        `DELETE FROM public.asset_derivatives WHERE workspace_id = ANY($1::uuid[])`,
+        [workspaceIds],
+      );
+      await client.query(
+        `DELETE FROM public.asset_library_folders WHERE workspace_id = ANY($1::uuid[])`,
+        [workspaceIds],
+      );
+      await client.query(
         `DELETE FROM public.assets WHERE workspace_id = ANY($1::uuid[])`,
         [workspaceIds],
       );

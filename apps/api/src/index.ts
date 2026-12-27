@@ -3,6 +3,7 @@ import {
   createManagedSmtpAuthEmailService,
   createSmtpCredentialKeyring,
   createPostgresAssetService,
+  createPostgresAssetLibraryService,
   createPostgresAssetMaintenanceService,
   createAssetCleanupService,
   createPostgresAuthService,
@@ -48,6 +49,7 @@ const dbPool = createPostgresPool({
   connectionString: config.databaseUrl,
   max: config.databasePoolMax,
 });
+dbPool.on("error", () => logger.warn("postgres.idle_connection_lost"));
 const rateLimiter = createRedisRateLimiter(config.redisUrl, config.env);
 const authEmailService =
   config.authEmailTransport === "managed"
@@ -112,13 +114,27 @@ const assetService = createPostgresAssetService(dbPool, {
   authorizationService: workspaceAuthorizationService,
   objectStorage,
 });
+const assetLibraryService = createPostgresAssetLibraryService(dbPool);
 const assetCleanupService = createAssetCleanupService(
   createPostgresAssetMaintenanceService(dbPool, objectStorage),
 );
+// Give the worker bounded connection and statement waits without changing
+// timeouts for unrelated API transactions.
+const generationPool = createPostgresPool({
+  connectionString: config.databaseUrl,
+  max: Math.min(2, config.databasePoolMax ?? 2),
+  operationTimeoutMs: 5000,
+});
+generationPool.on("error", () =>
+  logger.warn("official_generation.connection_lost"),
+);
 const officialGenerationWorker = createOfficialGenerationWorker({
-  pool: dbPool,
+  pool: generationPool,
   storage: objectStorage,
   keyring: officialGenerationKeyring,
+  onPollError: () => logger.warn("official_generation.poll_failed"),
+  onAttemptLogError: () =>
+    logger.warn("official_generation.attempt_log_failed"),
 });
 const projectGraphService = createPostgresProjectGraphService(dbPool, {
   authorizationService: workspaceAuthorizationService,
@@ -178,6 +194,7 @@ const serverOptions = {
   generationTaskRecordService,
   officialGenerationService,
   assetService,
+  assetLibraryService,
   assetCleanupService,
   projectGraphService,
   projectSnapshotService,
@@ -246,8 +263,17 @@ async function shutdown(signal: NodeJS.Signals) {
   clearInterval(migrationMaintenanceTimer);
 
   try {
-    await closeApiServer(server, config.shutdownTimeoutMs);
-    await officialGenerationWorker.stop();
+    // Stop claiming immediately. Reserve part of the shutdown budget for
+    // settlement and connection cleanup after aborting slow relay requests.
+    const draining = officialGenerationWorker.stop(
+      Math.floor(config.shutdownTimeoutMs * 0.6),
+    );
+    try {
+      await closeApiServer(server, config.shutdownTimeoutMs);
+    } finally {
+      await draining;
+      await generationPool.end();
+    }
     await rateLimiter.close();
     objectStorage.destroy();
     await dbPool.end();

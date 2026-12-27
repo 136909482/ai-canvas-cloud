@@ -5,10 +5,18 @@ import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import pg from "pg";
+import type {
+  AssetLibraryItemsResponse,
+  AssetUploadResponse,
+  AssetUrlResponse,
+  ProjectGraphResponse,
+  WorkspaceUsageResponse,
+} from "@ai-canvas-cloud/contracts";
 import { createFastifyApiServer } from "../dist/fastify/server.js";
 import { closeApiServer } from "../dist/serverLifecycle.js";
 import {
   createPostgresAssetService,
+  createPostgresAssetLibraryService,
   createPostgresAuthService,
   createPostgresMigrationAssetUploadService,
   createPostgresMigrationExportService,
@@ -283,6 +291,7 @@ async function runCloudE2E() {
         config,
         authService,
         assetService,
+        assetLibraryService: createPostgresAssetLibraryService(pool!),
         projectService,
         projectGraphService,
         projectSnapshotService,
@@ -612,6 +621,7 @@ async function runCloudE2E() {
         byteSize: png.byteLength,
         sha256: createHash("sha256").update(png).digest("hex"),
         assetKind: "upload",
+        purpose: "image",
         idempotencyKey: `asset-${runId}`,
       },
     );
@@ -639,6 +649,26 @@ async function runCloudE2E() {
     );
     assert.equal(completedAsset.statusCode, 200);
     const assetId = assetBody.asset.id;
+    const completedRetry = await accountA.request(
+      port,
+      "POST",
+      "/api/v1/assets/uploads",
+      {
+        projectId: projectA,
+        originalFileName: `p7-6-${runId}.png`,
+        mimeType: "image/png",
+        byteSize: png.byteLength,
+        sha256: createHash("sha256").update(png).digest("hex"),
+        assetKind: "upload",
+        purpose: "image",
+        idempotencyKey: `asset-${runId}`,
+      },
+    );
+    assert.equal(completedRetry.statusCode, 201);
+    const retriedAsset = completedRetry.body as AssetUploadResponse;
+    assert.equal(retriedAsset.asset.id, assetId);
+    assert.equal(retriedAsset.upload.status, "completed");
+    assert.equal(retriedAsset.directUpload, null);
     assert.equal(
       (await accountA.request(port, "GET", `/api/v1/assets/${assetId}/url`))
         .statusCode,
@@ -651,6 +681,86 @@ async function runCloudE2E() {
     );
     assert.equal(assetForbidden.statusCode, 404);
     assert.equal("url" in (assetForbidden.body as object), false);
+
+    const libraryPath = "/api/v1/asset-library";
+    const libraryList = await accountA.request(
+      port,
+      "GET",
+      `${libraryPath}/items`,
+    );
+    assert.equal(libraryList.statusCode, 200, JSON.stringify(libraryList.body));
+    assert.equal(libraryList.headers["cache-control"], "no-store");
+    const libraryItem = (
+      libraryList.body as { items: Array<{ id: string; assetId: string }> }
+    ).items.find((i) => i.assetId === assetId)!;
+    assert(libraryItem);
+    assert.equal(
+      (
+        (await accountB.request(port, "GET", `${libraryPath}/items`)).body as {
+          items: unknown[];
+        }
+      ).items.length,
+      0,
+    );
+    assert.equal(
+      (
+        await accountB.request(
+          port,
+          "PATCH",
+          `${libraryPath}/items/${libraryItem.id}`,
+          { name: "cross-account" },
+        )
+      ).statusCode,
+      404,
+    );
+    const folderCreated = await accountA.request(
+      port,
+      "POST",
+      `${libraryPath}/folders`,
+      { name: "E2E Assets", idempotencyKey: randomUUID() },
+    );
+    assert.equal(
+      folderCreated.statusCode,
+      201,
+      JSON.stringify(folderCreated.body),
+    );
+    const folderId = (folderCreated.body as { folder: { id: string } }).folder
+      .id;
+    assert.equal(
+      (
+        await accountA.request(
+          port,
+          "PATCH",
+          `${libraryPath}/items/${libraryItem.id}`,
+          { name: "跨设备图片.png", folderId, favorite: true },
+        )
+      ).statusCode,
+      200,
+    );
+    assert.equal(
+      (
+        await accountB.request(port, "POST", `${libraryPath}/items/batch`, {
+          ids: [libraryItem.id],
+          action: "trash",
+        })
+      ).statusCode,
+      404,
+    );
+    assert.equal(
+      (
+        await accountA.request(
+          port,
+          "GET",
+          `${libraryPath}/items?userId=forged`,
+        )
+      ).statusCode,
+      400,
+    );
+    assert.equal(
+      (await accountA.request(port, "GET", `${libraryPath}/items?favorite=yes`))
+        .statusCode,
+      400,
+    );
 
     const sessionsA = await accountA.request(
       port,
@@ -745,6 +855,50 @@ async function runCloudE2E() {
     );
 
     const secondDeviceGraph = await takeover.request(port, "GET", graphPath);
+    const secondDeviceLibrary = await takeover.request(
+      port,
+      "GET",
+      `${libraryPath}/items?favorite=true`,
+    );
+    assert.equal(secondDeviceLibrary.statusCode, 200);
+    const secondDeviceItem = (
+      secondDeviceLibrary.body as {
+        items: Array<{ id: string; name: string; folderId: string }>;
+      }
+    ).items.find((i) => i.id === libraryItem.id)!;
+    assert.equal(secondDeviceItem.name, "跨设备图片.png");
+    assert.equal(secondDeviceItem.folderId, folderId);
+    assert.equal(
+      (
+        await takeover.request(port, "POST", `${libraryPath}/items/batch`, {
+          ids: [libraryItem.id],
+          action: "trash",
+        })
+      ).statusCode,
+      200,
+    );
+    assert.equal(
+      (
+        (await takeover.request(port, "GET", `${libraryPath}/items`)).body as {
+          items: unknown[];
+        }
+      ).items.some((i) => (i as { id: string }).id === libraryItem.id),
+      false,
+    );
+    assert.equal(
+      (await takeover.request(port, "GET", `/api/v1/assets/${assetId}/url`))
+        .statusCode,
+      200,
+    );
+    assert.equal(
+      (
+        await takeover.request(port, "POST", `${libraryPath}/items/batch`, {
+          ids: [libraryItem.id],
+          action: "restore",
+        })
+      ).statusCode,
+      200,
+    );
     assert.equal(secondDeviceGraph.statusCode, 200);
     assert.deepEqual(
       (
@@ -762,6 +916,248 @@ async function runCloudE2E() {
       ).nodes.find((node) => node.id === previewNodeId)?.data,
       generatedPreviewData,
     );
+
+    // Exercise library retention through HTTP and real object reads, including
+    // both physical files; service-only fixtures cannot catch route/URL gaps.
+    const thumbnailUpload = await takeover.request(
+      port,
+      "POST",
+      "/api/v1/assets/uploads",
+      {
+        projectId: projectA,
+        originalFileName: `thumbnail-${runId}.png`,
+        mimeType: "image/png",
+        byteSize: png.byteLength,
+        sha256: createHash("sha256").update(png).digest("hex"),
+        assetKind: "thumbnail",
+        purpose: "thumbnail",
+        referenceRole: "thumbnail",
+        thumbnailParentAssetId: assetId,
+        idempotencyKey: `thumbnail-${runId}`,
+      },
+    );
+    assert.equal(thumbnailUpload.statusCode, 201);
+    const thumbnail = thumbnailUpload.body as AssetUploadResponse;
+    assert(thumbnail.directUpload);
+    assert.ok(
+      (
+        await fetch(thumbnail.directUpload.url, {
+          method: thumbnail.directUpload.method,
+          headers: thumbnail.directUpload.headers,
+          body: png,
+          redirect: "error",
+        })
+      ).ok,
+    );
+    assert.equal(
+      (
+        await takeover.request(
+          port,
+          "POST",
+          `/api/v1/assets/uploads/${thumbnail.upload.id}/complete`,
+        )
+      ).statusCode,
+      200,
+    );
+    const readLibrary = async () => {
+      const response = await takeover.request(
+        port,
+        "GET",
+        `${libraryPath}/items`,
+      );
+      assert.equal(response.statusCode, 200);
+      const items = (response.body as AssetLibraryItemsResponse).items;
+      assert.equal(items.length, 1, "thumbnail must not appear independently");
+      assert.equal(items[0]!.id, libraryItem.id);
+      assert.equal(items[0]!.assetId, assetId);
+      assert.equal(items[0]!.thumbnailAssetId, thumbnail.asset.id);
+      return items[0]!;
+    };
+    const readUsage = async () => {
+      const response = await takeover.request(
+        port,
+        "GET",
+        "/api/v1/workspaces/current/usage",
+      );
+      assert.equal(response.statusCode, 200);
+      const usage = response.body as WorkspaceUsageResponse;
+      assert.equal(usage.storage.totalBytes, png.byteLength * 2);
+      assert.equal(usage.storage.reservedBytes, 0);
+      return usage;
+    };
+    const readOriginals = async () => {
+      for (const id of [assetId, thumbnail.asset.id]) {
+        const response = await takeover.request(
+          port,
+          "GET",
+          `/api/v1/assets/${id}/url`,
+        );
+        assert.equal(response.statusCode, 200);
+        const signed = response.body as AssetUrlResponse;
+        assert.equal(signed.assetId, id);
+        const downloaded = await fetch(signed.url, { redirect: "error" });
+        assert.ok(downloaded.ok);
+        assert.deepEqual(Buffer.from(await downloaded.arrayBuffer()), png);
+        assert.equal(
+          (await accountB.request(port, "GET", `/api/v1/assets/${id}/url`))
+            .statusCode,
+          404,
+        );
+      }
+    };
+    await readLibrary();
+    await readUsage();
+    await readOriginals();
+    const reusedProject = await takeover.request(
+      port,
+      "POST",
+      "/api/v1/projects",
+      {
+        name: `Library reuse ${runId}`,
+      },
+    );
+    assert.equal(reusedProject.statusCode, 201);
+    const reusedProjectId = (reusedProject.body as { project: { id: string } })
+      .project.id;
+    const reusedGraphPath = `/api/v1/projects/${reusedProjectId}/graph`;
+    const reusedNodeId = `library-reuse-${runId}`;
+    const reuseBody = graphBody(0, "library-reuse", [
+      {
+        type: "upsertNode",
+        node: {
+          id: reusedNodeId,
+          nodeType: "imageNode",
+          position: { x: 0, y: 0 },
+          dataSchemaVersion: 1,
+          data: {
+            name: "跨设备图片.png",
+            imageAsset: {
+              assetId,
+              relativePath: `cloud-assets/${assetId}`,
+              thumbnailRelativePath: `cloud-assets/${thumbnail.asset.id}`,
+            },
+          },
+        },
+      },
+    ]);
+    const reused = await takeover.request(
+      port,
+      "PATCH",
+      reusedGraphPath,
+      reuseBody,
+    );
+    assert.equal(reused.statusCode, 200);
+    const retried = await takeover.request(
+      port,
+      "PATCH",
+      reusedGraphPath,
+      reuseBody,
+    );
+    assert.equal(retried.statusCode, 200);
+    assert.deepEqual(
+      retried.body,
+      reused.body,
+      "graph retries must not duplicate the node",
+    );
+    assert.equal(
+      (
+        await takeover.request(
+          port,
+          "PATCH",
+          graphPath,
+          graphBody(
+            currentVersion,
+            "library-source-reference",
+            reuseBody.operations,
+          ),
+        )
+      ).statusCode,
+      200,
+    );
+    await readLibrary();
+    await readUsage();
+    // Delete the original canvas, then remove the reused node as an undo would.
+    const deletedSource = await takeover.request(
+      port,
+      "DELETE",
+      `/api/v1/projects/${projectA}`,
+    );
+    assert.equal(deletedSource.statusCode, 200);
+    assert.equal(
+      (deletedSource.body as { releasedBytes: number }).releasedBytes,
+      0,
+    );
+    await readOriginals();
+    const removed = await takeover.request(
+      port,
+      "PATCH",
+      reusedGraphPath,
+      graphBody(1, "library-undo", [
+        { type: "deleteNode", nodeId: reusedNodeId },
+      ]),
+    );
+    assert.equal(removed.statusCode, 200);
+    const undone = await takeover.request(port, "GET", reusedGraphPath);
+    assert.equal(undone.statusCode, 200);
+    assert.equal((undone.body as ProjectGraphResponse).nodes.length, 0);
+    await readLibrary();
+    const unassigned = await readUsage();
+    assert.equal(unassigned.unassigned?.usedBytes, png.byteLength * 2);
+    assert.equal(unassigned.unassigned?.fileCount, 2);
+    await readOriginals();
+    // Reinsert the original physical assets after all canvas references are gone.
+    assert.equal(
+      (
+        await takeover.request(port, "PATCH", reusedGraphPath, {
+          ...reuseBody,
+          baseVersion: 2,
+          batchId: "library-reinsert",
+          idempotencyKey: "graph-library-reinsert",
+        })
+      ).statusCode,
+      200,
+    );
+    const trashed = await takeover.request(
+      port,
+      "POST",
+      `${libraryPath}/items/batch`,
+      {
+        ids: [libraryItem.id],
+        action: "trash",
+      },
+    );
+    assert.equal(trashed.statusCode, 200);
+    await readUsage();
+    await readOriginals();
+    const retainedGraph = await takeover.request(port, "GET", reusedGraphPath);
+    assert.equal(retainedGraph.statusCode, 200);
+    assert.equal(
+      (retainedGraph.body as ProjectGraphResponse).nodes[0]?.id,
+      reusedNodeId,
+    );
+    assert.equal(
+      (
+        await takeover.request(
+          port,
+          "DELETE",
+          `${libraryPath}/folders/${folderId}`,
+        )
+      ).statusCode,
+      200,
+    );
+    const restored = await takeover.request(
+      port,
+      "POST",
+      `${libraryPath}/items/batch`,
+      {
+        ids: [libraryItem.id],
+        action: "restore",
+      },
+    );
+    assert.equal(restored.statusCode, 200);
+    assert.equal((await readLibrary()).folderId, null);
+    await readUsage();
+    await readOriginals();
 
     await pool.query(
       `

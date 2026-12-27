@@ -1,5 +1,6 @@
 import {
-  Brush,
+  Activity,
+  History,
   HardDrive,
   ImageIcon,
   Layers3,
@@ -13,10 +14,7 @@ import {
   Zap,
   type LucideIcon,
 } from "lucide-react";
-import {
-  EXPOSED_SETTINGS_CATEGORY_IDS,
-  type SettingsCategoryId,
-} from "@/store/useSettingsDialogStore";
+import type { SettingsCategoryId } from "@/store/useSettingsDialogStore";
 import type {
   CanvasPerformanceMode,
   CustomModelKind,
@@ -82,29 +80,6 @@ export const MODEL_NAME_LABEL = "显示名称";
 export const API_URL_HELP_TEXT =
   "推荐填写站点根地址或 /v1。系统会按文生图 / 图生图 / 图像编辑自动选择接口后缀，也兼容完整接口地址。";
 
-export const CANVAS_EXPERIENCE_TEXT = {
-  section: "\u753b\u5e03\u4f53\u9a8c",
-  performanceMode: "\u753b\u5e03\u6027\u80fd\u6a21\u5f0f",
-  performanceModeHint:
-    "\u9ad8\u8d28\u91cf\u4fdd\u7559\u5b8c\u6574\u753b\u5e03\u4f53\u9a8c\uff1b\u9ad8\u6027\u80fd\u51cf\u5c11\u5c0f\u5730\u56fe\u3001\u8fb9\u52a8\u753b\u548c\u91cd\u9634\u5f71\u7b49\u975e\u6838\u5fc3\u89c6\u89c9\u3002",
-  canvasGrid: "\u753b\u5e03\u7f51\u683c",
-  canvasGridHint:
-    "\u663e\u793a\u753b\u5e03\u80cc\u666f\u7f51\u683c\uff1b\u9ad8\u6027\u80fd\u6a21\u5f0f\u4e0b\u4f1a\u81ea\u52a8\u9690\u85cf\u4ee5\u51cf\u5c11\u6e32\u67d3\u8d1f\u62c5\u3002",
-  lowQualityPreview: "\u9ad8\u6e05\u56fe\u7247\u9884\u89c8",
-  lowQualityPreviewHint:
-    "\u5f00\u542f\u65f6\u753b\u5e03\u56fe\u7247\u59cb\u7ec8\u663e\u793a\u539f\u56fe\uff1b\u5173\u95ed\u65f6\u59cb\u7ec8\u4f7f\u7528\u8f83\u5c0f\u7684\u672c\u5730\u7f29\u7565\u56fe\uff0c\u964d\u4f4e\u5927\u56fe\u6e32\u67d3\u8d1f\u62c5\u3002",
-  alignmentGuides: "\u62d6\u62fd\u5bf9\u9f50\u53c2\u8003\u7ebf",
-  alignmentGuidesHint:
-    "\u79fb\u52a8\u5230\u9644\u8fd1\u8282\u70b9\u5e76\u63a5\u8fd1\u5bf9\u9f50\u65f6\u663e\u793a\u8f85\u52a9\u7ebf",
-  incomingEdgeAnimation: "选中节点连线动效",
-  incomingEdgeAnimationHint:
-    "选中单个节点时，以流动虚线突出与它直接连接的上游和下游连线；高性能模式下暂停动画。",
-  edgeStyle: "节点连线样式",
-  edgeStyleHint: "虚线、实线、直角折线与圆角折线均静态显示。",
-  appearanceTheme: "外观主题",
-  appearanceThemeHint: "和画布左上角工具栏的主题按钮同步。",
-} as const;
-
 export const CANVAS_PERFORMANCE_OPTIONS: Array<{
   id: CanvasPerformanceMode;
   label: string;
@@ -164,9 +139,9 @@ export const AUTOSAVE_INTERVAL_OPTIONS = [
 ] as const;
 
 export const MODEL_TABS: Array<{ id: CustomModelKind; label: string }> = [
-  { id: "chat", label: "Chat" },
-  { id: "image", label: "Image" },
-  { id: "video", label: "Video" },
+  { id: "chat", label: "文本" },
+  { id: "image", label: "图片" },
+  { id: "video", label: "视频" },
 ];
 
 export const MODEL_TAB_ICONS: Record<CustomModelKind, LucideIcon> = {
@@ -175,71 +150,21 @@ export const MODEL_TAB_ICONS: Record<CustomModelKind, LucideIcon> = {
   video: Video,
 };
 
-export const SETTINGS_CATEGORIES: Array<{
-  id: SettingsCategoryId;
-  label: string;
-  description: string;
-  Icon: LucideIcon;
-}> = [
-  {
-    id: "account",
-    label: "个人资料",
-    description: "用户名、账号信息与安全设置",
-    Icon: UserRound,
-  },
-  {
-    id: "community",
-    label: "社区投稿",
-    description: "投稿须知与我的投稿记录",
-    Icon: Send,
-  },
-  {
-    id: "devices",
-    label: "设备管理",
-    description: "当前设备与登录历史",
-    Icon: MonitorCheck,
-  },
-  {
-    id: "models",
-    label: "模型管理",
-    description: "API、模型库与默认模型",
-    Icon: SlidersHorizontal,
-  },
-  {
-    id: "credits",
-    label: "官方接口服务",
-    description: "官方模型开关、兑换与使用记录",
-    Icon: Zap,
-  },
-  {
-    id: "storage",
-    label: "存储管理",
-    description: "容量与项目存储用量",
-    Icon: HardDrive,
-  },
-  {
-    id: "canvas",
-    label: "画布管理",
-    description: "性能、预览、对齐与自动保存",
-    Icon: Layers3,
-  },
-  {
-    id: "appearance",
-    label: "外观设置",
-    description: "主题、网格与连线样式",
-    Icon: Palette,
-  },
-  {
-    id: "tasks",
-    label: "任务记录",
-    description: "云端保存的脱敏生成任务历史",
-    Icon: Brush,
-  },
-];
-
-export const EXPOSED_SETTINGS_CATEGORIES = SETTINGS_CATEGORIES.filter(
-  (category) => EXPOSED_SETTINGS_CATEGORY_IDS.includes(category.id),
-);
+export const SETTINGS_CATEGORIES: Record<
+  SettingsCategoryId,
+  { label: string; Icon: LucideIcon }
+> = {
+  account: { label: "个人资料", Icon: UserRound },
+  devices: { label: "设备管理", Icon: MonitorCheck },
+  models: { label: "模型管理", Icon: SlidersHorizontal },
+  credits: { label: "平台模型与积分", Icon: Zap },
+  modelHealth: { label: "官方模型状态", Icon: Activity },
+  canvas: { label: "画布管理", Icon: Layers3 },
+  appearance: { label: "外观设置", Icon: Palette },
+  storage: { label: "存储管理", Icon: HardDrive },
+  tasks: { label: "任务记录", Icon: History },
+  community: { label: "社区投稿", Icon: Send },
+};
 
 export const FIELD_INPUT_CLASS =
   "h-8.5 w-full rounded-[9px] border border-[var(--border-subtle)] bg-[var(--control-bg)] px-3 text-[13px] text-[var(--text-primary)] transition placeholder:text-[var(--text-muted)] focus:border-violet-400/60 focus:bg-[var(--control-bg-hover)] focus:outline-none";
@@ -252,13 +177,6 @@ export const READONLY_FIELD_CLASS =
 export const SWITCH_OPTION_CLASS =
   "inline-flex items-center justify-center rounded-[7px] text-[11px] font-medium transition";
 
-export const CANVAS_OPTION_GROUP_CLASS =
-  "flex shrink-0 flex-wrap items-center justify-end gap-1.5";
-export const CANVAS_OPTION_BUTTON_CLASS =
-  "inline-flex h-7 min-w-16 items-center justify-center rounded-[9px] px-3 text-xs font-medium leading-none transition-colors";
-export const CANVAS_SETTINGS_ROW_CLASS =
-  "flex min-h-16 items-center justify-between gap-4 border-b border-[var(--border-subtle)] px-4 last:border-b-0";
-
 export const MODEL_SETTINGS_PANEL_CLASS =
   "relative overflow-hidden rounded-[10px] border border-[var(--border-subtle)] bg-[var(--control-bg)]";
 
@@ -266,19 +184,11 @@ export function cx(...parts: Array<string | false | null | undefined>) {
   return parts.filter(Boolean).join(" ");
 }
 
-function createDraftId() {
-  return `draft-model-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-}
-
-function createProviderDraftId() {
-  return `draft-provider-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-}
-
 export function createEmptyDraft(kind: CustomModelKind): DraftModelCard {
   return {
-    id: createDraftId(),
+    id: crypto.randomUUID(),
     modelId: "",
-    displayName: "New Model",
+    displayName: "",
     category: kind,
     providerProfileId: null,
     source: "manual",
@@ -297,7 +207,19 @@ export function toDraftModel(model: ModelEntry): DraftModelCard {
     source: model.source,
     status: model.status,
     enabled: model.enabled,
+    ...(model.imageApiProtocol
+      ? { imageApiProtocol: model.imageApiProtocol }
+      : {}),
     ...(model.lastSeenAt ? { lastSeenAt: model.lastSeenAt } : {}),
+    ...(typeof model.supportsVision === "boolean"
+      ? { supportsVision: model.supportsVision }
+      : {}),
+    ...(model.contextCharacters
+      ? { contextCharacters: model.contextCharacters }
+      : {}),
+    ...(model.maxOutputTokens
+      ? { maxOutputTokens: model.maxOutputTokens }
+      : {}),
   };
 }
 
@@ -306,7 +228,7 @@ export function createEmptyProviderDraft(
 ): DraftProviderProfile {
   const now = Date.now();
   return {
-    id: createProviderDraftId(),
+    id: crypto.randomUUID(),
     name: `New ${category} Provider`,
     apiKey: "",
     protocol: "openai-compatible",

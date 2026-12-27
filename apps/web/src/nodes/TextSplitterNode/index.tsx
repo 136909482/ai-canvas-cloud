@@ -5,14 +5,13 @@ import { useCanvasStore } from "@/store/useCanvasStore";
 import { useHistoryStore } from "@/store/useHistoryStore";
 import type { AppNodeProps } from "@/types";
 import { themeClasses } from "@/styles/themeClasses";
-import { NodeDeleteButton, NodeHeader, NodeResizerPreset } from "../nodeShell";
+import { NodeHeader, NodeResizerPreset } from "../nodeShell";
 import { getNodeShellClassName } from "../nodeShellClassName";
 import { areNodeContentPropsEqual } from "../nodePropComparators";
 
 type TextSplitterNodeProps = AppNodeProps<"textSplitterNode">;
 
 const UI_TEXT = {
-  deleteNode: "删除文本分割节点",
   title: "文本分割",
   linked: "已连接文本",
   unlinked: "等待文本输入",
@@ -32,7 +31,6 @@ export const TextSplitterNode = memo(function TextSplitterNode({
   selected,
 }: TextSplitterNodeProps) {
   const updateNodeData = useCanvasStore((s) => s.updateNodeData);
-  const deleteNode = useCanvasStore((s) => s.deleteNode);
   const syncTextSplitterOutputs = useCanvasStore(
     (s) => s.syncTextSplitterOutputs,
   );
@@ -54,13 +52,6 @@ export const TextSplitterNode = memo(function TextSplitterNode({
       data-testid={`node-${id}`}
       className={getNodeShellClassName({ selected })}
     >
-      <NodeDeleteButton
-        id={id}
-        selected={selected}
-        ariaLabel={UI_TEXT.deleteNode}
-        onDelete={() => runTracked(() => deleteNode(id))}
-      />
-
       <NodeResizerPreset
         selected={selected}
         minWidth={320}

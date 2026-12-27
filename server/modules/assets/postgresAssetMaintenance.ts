@@ -4,6 +4,12 @@ import {
   type DbPool,
 } from "../../db/postgres.js";
 import {
+  assetDerivativeRetentionSql,
+  assetDerivativeReleaseTimeSql,
+  assetLibraryReleaseTimeSql,
+  assetLibraryRetentionSql,
+} from "./libraryRetention.js";
+import {
   canDeleteOrphanObject,
   classifyAssetGcRetention,
   MANAGED_ASSET_OBJECT_PREFIX,
@@ -23,6 +29,8 @@ interface AssetMaintenanceRow {
   has_current_reference: boolean;
   has_checkpoint_reference: boolean;
   has_community_reference: boolean;
+  has_library_reference: boolean;
+  has_derivative_reference: boolean;
   gc_eligible_at: string;
   created_at_cursor: string;
 }
@@ -104,6 +112,14 @@ export interface PostgresAssetMaintenanceService {
   ) => Promise<AssetMaintenanceBatch>;
 }
 
+function gcEligibleAtSql() {
+  return `GREATEST(${assetLibraryReleaseTimeSql("a")}, ${assetDerivativeReleaseTimeSql("a")},
+    CASE WHEN a.status = 'pending'
+      THEN GREATEST(a.updated_at, COALESCE(au.expires_at, a.updated_at))
+      ELSE COALESCE(a.quota_released_at, a.deleted_at, a.updated_at, a.created_at)
+    END)`;
+}
+
 function assetSelect(lockClause = "") {
   return `
     SELECT
@@ -112,6 +128,8 @@ function assetSelect(lockClause = "") {
       a.object_key,
       a.byte_size,
       a.status,
+      ${assetLibraryRetentionSql("a")} AS has_library_reference,
+      ${assetDerivativeRetentionSql("a")} AS has_derivative_reference,
       (
       EXISTS (
         SELECT 1
@@ -148,15 +166,7 @@ function assetSelect(lockClause = "") {
           AND cp.status IN ('pending_review', 'published')
       ) AS has_community_reference,
       to_char(
-        CASE
-          WHEN a.status = 'pending' THEN GREATEST(a.updated_at, COALESCE(au.expires_at, a.updated_at))
-          ELSE COALESCE(
-            a.quota_released_at,
-            a.deleted_at,
-            a.updated_at,
-            a.created_at
-          )
-        END AT TIME ZONE 'UTC',
+        ${gcEligibleAtSql()} AT TIME ZONE 'UTC',
         'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'
       ) AS gc_eligible_at,
       to_char(a.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at_cursor
@@ -201,7 +211,9 @@ async function readCleanupAssetBatch(
   values.push(batchSize);
   const result = await client.query<AssetMaintenanceRow>(
     `${assetSelect()}
-      WHERE NOT EXISTS (
+      WHERE NOT ${assetLibraryRetentionSql("a")}
+        AND NOT ${assetDerivativeRetentionSql("a")}
+        AND NOT EXISTS (
         SELECT 1
         FROM asset_references ar
         JOIN projects referenced_project
@@ -236,18 +248,7 @@ async function readCleanupAssetBatch(
             AND cp.source_workspace_id = a.workspace_id
             AND cp.status IN ('pending_review', 'published')
         )
-        AND (
-          CASE
-            WHEN a.status = 'pending'
-              THEN GREATEST(a.updated_at, COALESCE(au.expires_at, a.updated_at))
-            ELSE COALESCE(
-              a.quota_released_at,
-              a.deleted_at,
-              a.updated_at,
-              a.created_at
-            )
-          END
-        ) <= $1
+        AND ${gcEligibleAtSql()} <= $1
         ${cursorClause}
       ORDER BY a.created_at, a.id
       LIMIT $${values.length}`,
@@ -302,6 +303,8 @@ async function preflightAsset(
     hasCurrentReference: row.has_current_reference,
     hasCheckpointReference: row.has_checkpoint_reference,
     hasCommunityReference: row.has_community_reference,
+    hasLibraryReference: row.has_library_reference,
+    hasDerivativeReference: row.has_derivative_reference,
     gcEligibleAt: row.gc_eligible_at,
     cutoff,
   });
@@ -353,6 +356,8 @@ async function applyAsset(
       hasCurrentReference: row.has_current_reference,
       hasCheckpointReference: row.has_checkpoint_reference,
       hasCommunityReference: row.has_community_reference,
+      hasLibraryReference: row.has_library_reference,
+      hasDerivativeReference: row.has_derivative_reference,
       gcEligibleAt: row.gc_eligible_at,
       cutoff,
     });

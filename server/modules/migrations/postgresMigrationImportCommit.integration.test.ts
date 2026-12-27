@@ -384,6 +384,15 @@ test(
         )
       ).rows[0]?.asset_id;
       assert.equal(duplicateReferencedAsset, referencedAsset);
+      assert.deepEqual(
+        (
+          await pool.query(
+            `SELECT asset_id::text,name FROM asset_library_items WHERE workspace_id=$1`,
+            [WORKSPACE_A],
+          )
+        ).rows,
+        [{ asset_id: referencedAsset, name: "source.png" }],
+      );
       assert.equal(
         (
           await pool.query(
@@ -436,6 +445,10 @@ test(
         owner,
       );
       assert.deepEqual(replay, committed);
+      await pool.query(
+        `UPDATE asset_library_items SET name='保留导入名称',favorite=true,state='trash',trashed_at=now(),trash_expires_at=now()+interval '720 hours' WHERE asset_id=$1`,
+        [referencedAsset],
+      );
       await assert.rejects(
         () =>
           service.commitImport(
@@ -632,6 +645,96 @@ test(
           )
         ).rows[0]?.status,
         "ready",
+      );
+      assert.equal(
+        (
+          await pool.query(
+            `SELECT count(*)::int AS count FROM asset_library_items WHERE workspace_id=$1`,
+            [WORKSPACE_A],
+          )
+        ).rows[0].count,
+        1,
+      );
+      assert.deepEqual(
+        (
+          await pool.query(
+            `SELECT name,favorite,state FROM asset_library_items WHERE asset_id=$1`,
+            [referencedAsset],
+          )
+        ).rows[0],
+        { name: "保留导入名称", favorite: true, state: "trash" },
+      );
+
+      const maskImportId = randomUUID();
+      await insertImport(pool, { id: maskImportId });
+      await pool.query(
+        `UPDATE migration_imports SET graph_json=jsonb_set(graph_json,'{nodes,0,data,model}','"manual-mask"') WHERE id=$1`,
+        [maskImportId],
+      );
+      const maskCommit = await service.commitImport(
+        maskImportId,
+        { idempotencyKey: "mask-import", strategy: "copy" },
+        owner,
+      );
+      const maskAsset = (
+        await pool.query(
+          `SELECT a.library_purpose FROM assets a JOIN asset_references r ON r.asset_id=a.id WHERE r.project_id=$1`,
+          [maskCommit.project.id],
+        )
+      ).rows[0];
+      assert.equal(maskAsset.library_purpose, "mask");
+      const thumbnailImportId = randomUUID();
+      await insertImport(pool, { id: thumbnailImportId });
+      const thumbnailManifest = {
+        logicalAssetId: "logical-thumb",
+        filePath: "assets/logical-thumb.png",
+        originalFileName: "thumb.png",
+        mimeType: "image/png",
+        byteSize: 4,
+        sha256: "b".repeat(64),
+        width: 1,
+        height: 1,
+        assetKind: "thumbnail",
+      };
+      await pool.query(
+        `UPDATE migration_imports SET
+        asset_manifest_json=jsonb_set(asset_manifest_json,'{assets}',(asset_manifest_json->'assets')||$2::jsonb),
+        graph_json=jsonb_set(graph_json,'{nodes,0,data,imageAsset,thumbnailRelativePath}','"assets/logical-thumb.png"'),
+        asset_count=2,total_file_count=6,total_bytes=14,estimated_storage_bytes=14 WHERE id=$1`,
+        [thumbnailImportId, JSON.stringify([thumbnailManifest])],
+      );
+      await pool.query(
+        `INSERT INTO migration_import_asset_uploads (
+        workspace_id,import_id,logical_asset_id,object_key,upload_mode,part_size,part_count,
+        expected_file_path,expected_original_file_name,expected_mime_type,expected_byte_size,
+        expected_sha256,expected_width,expected_height,expected_asset_kind,status,uploaded_byte_size,completed_at,expires_at
+      ) VALUES ($1,$2,'logical-thumb',$3,'single',8,1,'assets/logical-thumb.png','thumb.png','image/png',4,repeat('b',64),1,1,'thumbnail','completed',4,now(),now()+interval '1 day')`,
+        [
+          WORKSPACE_A,
+          thumbnailImportId,
+          `workspaces/${WORKSPACE_A}/migration-imports/${thumbnailImportId}/thumb.png`,
+        ],
+      );
+      await service.commitImport(
+        thumbnailImportId,
+        { idempotencyKey: "thumbnail-import", strategy: "copy" },
+        owner,
+      );
+      const related = (
+        await pool.query(
+          `SELECT a.library_purpose FROM asset_derivatives d JOIN assets a ON a.id=d.child_asset_id WHERE d.parent_asset_id=$1`,
+          [referencedAsset],
+        )
+      ).rows;
+      assert.deepEqual(related, [{ library_purpose: "thumbnail" }]);
+      assert.equal(
+        (
+          await pool.query(
+            `SELECT count(*)::int AS count FROM asset_library_items WHERE workspace_id=$1`,
+            [WORKSPACE_A],
+          )
+        ).rows[0].count,
+        1,
       );
     } finally {
       await pool?.end();

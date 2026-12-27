@@ -23,11 +23,10 @@ type StableNodeToolbarProps = Omit<
   nodeId?: string;
   isVisible?: boolean;
   position?: Position;
-  offset?: number;
+  offset?: number | ((zoom: number) => number);
   align?: ToolbarAlign;
   hideWhenNodeOffscreen?: boolean;
   hideWhenNodeDragging?: boolean;
-  hideWhenViewportMoving?: boolean;
   horizontalViewportPadding?: number;
   verticalViewportPadding?: number;
   portalToCanvasOverlay?: boolean;
@@ -42,7 +41,6 @@ export function StableNodeToolbar({
   align = "center",
   hideWhenNodeOffscreen = false,
   hideWhenNodeDragging = false,
-  hideWhenViewportMoving = false,
   horizontalViewportPadding,
   verticalViewportPadding,
   portalToCanvasOverlay = false,
@@ -122,8 +120,10 @@ export function StableNodeToolbar({
       const height =
         node.measured.height ?? node.internals.userNode.height ?? 0;
       const [viewportX, viewportY, zoom] = state.transform;
+      const resolvedOffset =
+        typeof offset === "function" ? offset(zoom) : offset;
       const zIndex = Math.max(node.internals.z + 1, Number(style?.zIndex) || 0);
-      const signature = `${x}:${y}:${width}:${height}:${viewportX}:${viewportY}:${zoom}:${zIndex}:${position}:${offset}:${align}:${state.width}:${state.height}:${toolbarWidthRef.current}:${toolbarHeightRef.current}`;
+      const signature = `${x}:${y}:${width}:${height}:${viewportX}:${viewportY}:${zoom}:${zIndex}:${position}:${resolvedOffset}:${align}:${state.width}:${state.height}:${toolbarWidthRef.current}:${toolbarHeightRef.current}`;
       if (
         positionSignatureRef.current === signature &&
         toolbar.style.transform
@@ -136,7 +136,7 @@ export function StableNodeToolbar({
         { x, y, width, height },
         { x: viewportX, y: viewportY, zoom },
         position,
-        offset,
+        resolvedOffset,
         align,
         horizontalViewportPadding === undefined
           ? undefined
@@ -208,7 +208,6 @@ export function StableNodeToolbar({
       style={wrapperStyle}
       className={`react-flow__node-toolbar ${className ?? ""}`}
       data-id={effectiveNodeId}
-      data-hide-when-viewport-moving={hideWhenViewportMoving || undefined}
       {...rest}
     >
       {children}

@@ -84,6 +84,10 @@ services:
   public:
     image: ${APP_IMAGE:?run deploy.sh first}
     env_file: ./secrets/runtime/public.env
+    environment:
+      OFFICIAL_GENERATION_CREDENTIAL_KEYS: ${OFFICIAL_GENERATION_CREDENTIAL_KEYS:?configure official credential keys in release.env}
+      OFFICIAL_GENERATION_CREDENTIAL_ACTIVE_KEY_VERSION: ${OFFICIAL_GENERATION_CREDENTIAL_ACTIVE_KEY_VERSION:-1}
+      REDEMPTION_CODE_PEPPER: ${REDEMPTION_CODE_PEPPER:?configure redemption code pepper in release.env}
     command: ["node", "apps/api/dist/index.js"]
     depends_on:
       postgres:
@@ -111,6 +115,10 @@ services:
   admin:
     image: ${APP_IMAGE:?run deploy.sh first}
     env_file: ./secrets/runtime/admin.env
+    environment:
+      OFFICIAL_GENERATION_CREDENTIAL_KEYS: ${OFFICIAL_GENERATION_CREDENTIAL_KEYS:?configure official credential keys in release.env}
+      OFFICIAL_GENERATION_CREDENTIAL_ACTIVE_KEY_VERSION: ${OFFICIAL_GENERATION_CREDENTIAL_ACTIVE_KEY_VERSION:-1}
+      REDEMPTION_CODE_PEPPER: ${REDEMPTION_CODE_PEPPER:?configure redemption code pepper in release.env}
     command: ["node", "apps/admin-api/dist/index.js"]
     depends_on:
       postgres:

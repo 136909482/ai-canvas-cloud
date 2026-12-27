@@ -8,7 +8,7 @@ export function formatModelLabel(model: string, modelName?: string | null) {
     return normalizedModelName;
   }
   if (model.trim().toLowerCase().startsWith("official:")) {
-    return "官方模型";
+    return "平台模型";
   }
 
   switch (model.toLowerCase()) {

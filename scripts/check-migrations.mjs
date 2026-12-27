@@ -37,6 +37,17 @@ function loadMigrations() {
     "0044_add_official_generation_credits.sql",
     "0045_fix_official_admin_id_types.sql",
     "0046_add_official_model_parameter_templates.sql",
+    "0047_add_official_chat.sql",
+    "0048_add_asset_library_foundation.sql",
+    "0049_add_thumbnail_upload_parent.sql",
+    "0050_add_library_folder_idempotency.sql",
+    "0051_add_official_model_archive.sql",
+    "0052_add_official_image_api_protocol.sql",
+    "0053_add_official_provider_lifecycle.sql",
+    "0054_add_official_model_deletion.sql",
+    "0055_add_official_image_channels.sql",
+    "0056_add_image_request_fingerprint.sql",
+    "0057_add_model_health_indexes.sql",
   ]);
   return files.map((fileName) => {
     const match = migrationPattern.exec(fileName);
@@ -107,6 +118,17 @@ const [
   officialGenerationMigration,
   officialAdminTypesMigration,
   officialParameterTemplatesMigration,
+  officialChatMigration,
+  assetLibraryMigration,
+  thumbnailUploadMigration,
+  libraryFolderMigration,
+  officialModelArchiveMigration,
+  imageProtocolMigration,
+  providerLifecycleMigration,
+  modelDeletionMigration,
+  imageChannelsMigration,
+  imageFingerprintMigration,
+  modelHealthMigration,
 ] = loadMigrations();
 const databaseUrl =
   process.env.MIGRATION_DATABASE_URL || process.env.DATABASE_URL;
@@ -359,7 +381,298 @@ try {
     (error) => error.code === "23514",
   );
   await client.query("ROLLBACK TO SAVEPOINT invalid_template");
+  const modelArchiveSql = isolatedBaselineSql(
+    officialModelArchiveMigration.sql,
+    publicSchema,
+    adminSchema,
+  );
+  await client.query(modelArchiveSql);
+  await client.query(modelArchiveSql);
+  const modelParams = [existingModel.rows[0].id];
+  const modelTable = `"${publicSchema}".official_models`;
+  const protocolSql = isolatedBaselineSql(
+    imageProtocolMigration.sql,
+    publicSchema,
+    adminSchema,
+  );
+  await client.query(protocolSql);
+  const lifecycleSql = isolatedBaselineSql(
+    providerLifecycleMigration.sql,
+    publicSchema,
+    adminSchema,
+  );
+  const providerTable = `"${publicSchema}".official_provider_revisions`;
+  const providerParams = [provider.rows[0].id];
+  await client.query(lifecycleSql);
+  for (const status of ["active", "disabled", "retired"]) {
+    if (status !== "active")
+      await client.query(`UPDATE ${providerTable} SET status=$2 WHERE id=$1`, [
+        ...providerParams,
+        status,
+      ]);
+    await client.query(lifecycleSql);
+    assert.equal(
+      (
+        await client.query(
+          `SELECT status FROM ${providerTable} WHERE id=$1`,
+          providerParams,
+        )
+      ).rows[0].status,
+      status,
+    );
+  }
+  await client.query("SAVEPOINT invalid_provider_status");
+  await assert.rejects(
+    () =>
+      client.query(
+        `UPDATE ${providerTable} SET status='invalid' WHERE id=$1`,
+        providerParams,
+      ),
+    (error) => error.code === "23514",
+  );
+  await client.query("ROLLBACK TO SAVEPOINT invalid_provider_status");
+  const readProtocol = async () =>
+    (
+      await client.query(
+        `SELECT image_api_protocol FROM ${modelTable} WHERE id=$1`,
+        modelParams,
+      )
+    ).rows[0].image_api_protocol;
+  assert.equal(await readProtocol(), "auto");
+  for (const protocol of [
+    "openai-images",
+    "openai-chat-completions",
+    "gemini-generate-content",
+  ]) {
+    await client.query(
+      `UPDATE ${modelTable} SET image_api_protocol=$2 WHERE id=$1`,
+      [...modelParams, protocol],
+    );
+    await client.query(protocolSql);
+    assert.equal(await readProtocol(), protocol);
+  }
+  await client.query("SAVEPOINT invalid_image_protocol");
+  await assert.rejects(
+    () =>
+      client.query(
+        `UPDATE ${modelTable} SET image_api_protocol='unknown' WHERE id=$1`,
+        modelParams,
+      ),
+    (error) =>
+      error.code === "23514" &&
+      error.constraint === "official_model_image_api_protocol_check",
+  );
+  await client.query("ROLLBACK TO SAVEPOINT invalid_image_protocol");
+  assert.deepEqual(
+    (
+      await client.query(
+        `SELECT status, archived_at FROM ${modelTable} WHERE id=$1`,
+        modelParams,
+      )
+    ).rows[0],
+    { status: "active", archived_at: null },
+  );
+  await client.query(
+    `UPDATE ${modelTable} SET status='disabled', archived_at=now() WHERE id=$1`,
+    modelParams,
+  );
+  await client.query("SAVEPOINT archived_model_activation");
+  await assert.rejects(
+    () =>
+      client.query(
+        `UPDATE ${modelTable} SET status='active' WHERE id=$1`,
+        modelParams,
+      ),
+    (error) =>
+      error.code === "23514" &&
+      error.constraint === "official_model_archive_status_check",
+  );
+  await client.query("ROLLBACK TO SAVEPOINT archived_model_activation");
+  await client.query(
+    isolatedBaselineSql(officialChatMigration.sql, publicSchema, adminSchema),
+  );
+  const chatTable = `"${publicSchema}".official_chat_models`;
+  const existingChat = await client.query(
+    `INSERT INTO ${chatTable} (provider_revision_id,public_name,upstream_model_id,price) VALUES($1,'Existing chat','test-chat',1) RETURNING id`,
+    providerParams,
+  );
+  const deletionSql = isolatedBaselineSql(
+    modelDeletionMigration.sql,
+    publicSchema,
+    adminSchema,
+  );
+  await client.query(deletionSql);
+  for (const [table, id] of [
+    [modelTable, existingModel.rows[0].id],
+    [chatTable, existingChat.rows[0].id],
+  ]) {
+    const readDeletion = async () =>
+      (await client.query(`SELECT deleted_at FROM ${table} WHERE id=$1`, [id]))
+        .rows[0].deleted_at;
+    assert.equal(await readDeletion(), null);
+    await client.query(`UPDATE ${table} SET deleted_at=now() WHERE id=$1`, [
+      id,
+    ]);
+    await client.query(deletionSql);
+    assert.ok(await readDeletion());
+    await client.query("SAVEPOINT deleted_model_activation");
+    await assert.rejects(
+      () =>
+        client.query(`UPDATE ${table} SET status='active' WHERE id=$1`, [id]),
+      (error) => error.code === "23514",
+    );
+    await client.query("ROLLBACK TO SAVEPOINT deleted_model_activation");
+  }
+  const channelSql = isolatedBaselineSql(
+    imageChannelsMigration.sql,
+    publicSchema,
+    adminSchema,
+  );
+  await client.query(channelSql);
+  await client.query(channelSql);
+  const fingerprintSql = isolatedBaselineSql(
+    imageFingerprintMigration.sql,
+    publicSchema,
+    adminSchema,
+  );
+  await client.query(fingerprintSql);
+  await client.query(fingerprintSql);
+  assert.ok(
+    (await columnNames(client, publicSchema, "official_generation_tasks")).has(
+      "request_fingerprint",
+    ),
+  );
+  assert.equal(
+    (
+      await client.query(
+        `SELECT primary_enabled FROM ${modelTable} WHERE id=$1`,
+        [existingModel.rows[0].id],
+      )
+    ).rows[0].primary_enabled,
+    true,
+  );
+  for (const table of ["official_model_fallbacks", "official_image_attempts"]) {
+    assert.equal(
+      (
+        await client.query(
+          `SELECT count(*)::int AS n FROM "${publicSchema}".${table}`,
+        )
+      ).rows[0].n,
+      0,
+    );
+  }
+  const healthSql = isolatedBaselineSql(
+    modelHealthMigration.sql,
+    publicSchema,
+    adminSchema,
+  );
+  await client.query(healthSql);
+  await client.query(healthSql);
+  assert.equal(
+    (
+      await client.query(
+        `SELECT indexname FROM pg_indexes WHERE schemaname=$1
+       AND indexname IN ('official_tasks_health_idx','official_chat_health_idx')
+       AND indexdef LIKE '%completed_at%INCLUDE%model_id%status%WHERE%'`,
+        [publicSchema],
+      )
+    ).rowCount,
+    2,
+  );
+  const librarySql = isolatedBaselineSql(
+    assetLibraryMigration.sql,
+    publicSchema,
+    adminSchema,
+  );
+  await client.query(librarySql);
+  await client.query(librarySql);
+  for (const table of [
+    "asset_library_items",
+    "asset_library_folders",
+    "asset_derivatives",
+  ]) {
+    assert.ok((await tableNames(client, publicSchema)).includes(table));
+  }
+  assert.ok(
+    (await columnNames(client, publicSchema, "assets")).has("library_purpose"),
+  );
+  assert.equal(
+    (
+      await client.query(
+        `SELECT count(*)::int AS count FROM "${publicSchema}".asset_library_items`,
+      )
+    ).rows[0].count,
+    0,
+  );
   await client.query("SET CONSTRAINTS ALL IMMEDIATE");
+  const thumbnailSql = isolatedBaselineSql(
+    thumbnailUploadMigration.sql,
+    publicSchema,
+    adminSchema,
+  );
+  await client.query(thumbnailSql);
+  await client.query(thumbnailSql);
+  assert.ok(
+    (await columnNames(client, publicSchema, "asset_uploads")).has(
+      "thumbnail_parent_asset_id",
+    ),
+  );
+  const folderSql = isolatedBaselineSql(
+    libraryFolderMigration.sql,
+    publicSchema,
+    adminSchema,
+  );
+  const upgradeWorkspace = randomUUID(),
+    upgradeFolder = randomUUID();
+  await client.query(
+    `INSERT INTO "${publicSchema}"."user"(id,name,email,username,display_username) VALUES ('library-upgrade','Library','library-upgrade@example.invalid','library_upgrade','library_upgrade')`,
+  );
+  await client.query(
+    `INSERT INTO "${publicSchema}".workspaces(id,name,owner_user_id) VALUES ($1,'Upgrade','library-upgrade')`,
+    [upgradeWorkspace],
+  );
+  await client.query(
+    `INSERT INTO "${publicSchema}".asset_library_folders(id,workspace_id,name) VALUES ($1,$2,'Existing folder')`,
+    [upgradeFolder, upgradeWorkspace],
+  );
+  await client.query(folderSql);
+  await client.query(folderSql);
+  assert.deepEqual(
+    (
+      await client.query(
+        `SELECT name,creation_key,creation_name,deleted_at FROM "${publicSchema}".asset_library_folders WHERE id=$1`,
+        [upgradeFolder],
+      )
+    ).rows[0],
+    {
+      name: "Existing folder",
+      creation_key: null,
+      creation_name: null,
+      deleted_at: null,
+    },
+  );
+  await client.query(
+    `UPDATE "${publicSchema}".asset_library_folders SET deleted_at=now() WHERE id=$1`,
+    [upgradeFolder],
+  );
+  await client.query(
+    `INSERT INTO "${publicSchema}".asset_library_folders(workspace_id,name,creation_key,creation_name) VALUES ($1,'Existing folder',$2,'Existing folder')`,
+    [upgradeWorkspace, randomUUID()],
+  );
+  // Forward repair must preserve the ability to reuse deleted names.
+  await client.query(folderSql);
+  for (const column of ["creation_key", "creation_name", "deleted_at"]) {
+    assert.ok(
+      (await columnNames(client, publicSchema, "asset_library_folders")).has(
+        column,
+      ),
+    );
+  }
+  assert.ok(
+    (await columnNames(client, publicSchema, "asset_uploads")).has(
+      "library_folder_id",
+    ),
+  );
   await client.query("ROLLBACK");
   console.log(`Checked current database baseline ${baseline.fileName}.`);
 } finally {

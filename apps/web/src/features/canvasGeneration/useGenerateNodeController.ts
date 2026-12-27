@@ -52,6 +52,7 @@ import {
   canConfigureGenerateQuality,
   enqueueGenerateSubmission,
   getGeneratePromptPatch,
+  getGenerateResolutionOptions,
 } from "./generationControls";
 import { getGenerateEditablePrompt } from "./generatePrompt";
 
@@ -184,20 +185,39 @@ export function useGenerateNodeController({
         )?.name
       : null) ||
     "未选择模型";
-  const isGptImageSettingsModel = canConfigureGenerateQuality(
-    modelSelection,
-    officialRuntime.models,
-  );
   const ratio = normalizeGenerateRatio(data.ratio);
   const resolution = RESOLUTIONS.includes(data.resolution)
     ? data.resolution
     : "1K";
+  const officialModel =
+    officialReference.source === "official"
+      ? officialRuntime.models.find(
+          (item) => item.id === officialReference.modelId,
+        )
+      : undefined;
+  const resolutionOptions = getGenerateResolutionOptions(
+    officialModel,
+    hasMaskImage,
+  );
+  const resolutionWarning = resolutionOptions.includes(resolution)
+    ? null
+    : resolutionOptions.length
+      ? `当前设置 ${resolution} 不可用，请重新选择清晰度。`
+      : hasMaskImage
+        ? "当前模型不支持蒙版重绘，请切换模型或移除蒙版。"
+        : "当前模型没有可用的清晰度，请切换模型。";
+  const isGptImageSettingsModel = canConfigureGenerateQuality(
+    modelSelection,
+    officialRuntime.models,
+    resolution,
+  );
   const quality = data.quality || "auto";
   const outputCount = normalizeGenerateOutputCount(data.outputCount);
   const background = normalizeGptImageBackground(data.background);
   const showBackgroundSettings = canConfigureGenerateBackground(
     modelSelection,
     officialRuntime.models,
+    resolution,
   );
   const creditCost = getOfficialModelCreditCost(
     modelSelection.reference,
@@ -215,15 +235,16 @@ export function useGenerateNodeController({
     resolution,
     quality,
     hasAutoRatioSource,
-    outputCount,
     background,
     showBackgroundSettings,
   });
-  const showResolutionSettings = shouldShowResolutionSettings(
-    isGptImageSettingsModel,
-    ratio,
-    hasAutoRatioSource,
-  );
+  const showResolutionSettings = officialModel
+    ? resolutionOptions.length > 0
+    : shouldShowResolutionSettings(
+        isGptImageSettingsModel,
+        ratio,
+        hasAutoRatioSource,
+      );
   const isQueued = data.status === "queued";
   const isGenerating = data.status === "generating";
   const hasPrompt = Boolean((data.prompt || "").trim());
@@ -265,16 +286,6 @@ export function useGenerateNodeController({
     });
   const updateGenerationSettings = (patch: Record<string, unknown>) =>
     runTracked(() => updateNodeData(id, patch));
-  const toggleMaskInput = () =>
-    runTracked(() => {
-      const next = !maskInputEnabled;
-      if (!next && maskSourceImage)
-        deleteMaskEdges(maskSourceImage.sourceId, id, "mask");
-      updateNodeData(id, {
-        maskInputEnabled: next,
-        ...(!next ? { maskSourceNodeId: null } : {}),
-      });
-    });
   const removeReference = (sourceId: string) =>
     runTracked(() => deleteReferenceEdges(sourceId, id, "mask"));
   const removeTextReference = () => {
@@ -316,7 +327,6 @@ export function useGenerateNodeController({
     richPromptReferences,
     maskSourceImage,
     maskImageUrl,
-    maskInputEnabled,
     referenceImageCount,
     hasReferenceLimit:
       allReferenceImages.length >= MAX_GENERATE_REFERENCE_IMAGES,
@@ -337,6 +347,8 @@ export function useGenerateNodeController({
     settingsSummary,
     creditCost,
     showResolutionSettings,
+    resolutionOptions,
+    resolutionWarning,
     activeTaskCount,
     isQueued,
     isGenerating,
@@ -346,7 +358,6 @@ export function useGenerateNodeController({
     handlePromptBlur,
     selectModel,
     updateGenerationSettings,
-    toggleMaskInput,
     removeReference,
     removeTextReference,
     removeMask,

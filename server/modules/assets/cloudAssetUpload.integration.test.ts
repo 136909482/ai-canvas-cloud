@@ -126,6 +126,7 @@ test(
       objectKey = objectResult.rows[0]?.object_key ?? null;
       assert(objectKey);
 
+      assert(created.directUpload);
       const uploadResponse = await fetch(created.directUpload.url, {
         method: created.directUpload.method,
         headers: created.directUpload.headers,

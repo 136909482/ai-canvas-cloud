@@ -43,7 +43,7 @@ import {
 } from "@/features/entourage/planning";
 import type { AppNodeProps, EntourageFeature } from "@/types";
 import { useShallow } from "zustand/react/shallow";
-import { NodeDeleteButton, NodeHeader, NodeResizerPreset } from "../nodeShell";
+import { NodeHeader, NodeResizerPreset } from "../nodeShell";
 import { NodeModelSelector } from "../NodeModelSelector";
 import { getNodeShellClassName } from "../nodeShellClassName";
 import { areNodeContentPropsEqual } from "../nodePropComparators";
@@ -62,7 +62,6 @@ import {
 type EntourageNodeProps = AppNodeProps<"entourageNode">;
 
 const UI_TEXT = {
-  deleteNode: "删除 AI 配景节点",
   title: "AI 配景",
   noBaseImage: "连接一张外景图",
   awaitingImage: "等待图像输入",
@@ -131,10 +130,9 @@ export const EntourageNode = memo(function EntourageNode({
       );
     }),
   );
-  const { updateNodeData, deleteNode } = useCanvasStore(
+  const { updateNodeData } = useCanvasStore(
     useShallow((state) => ({
       updateNodeData: state.updateNodeData,
-      deleteNode: state.deleteNode,
     })),
   );
   const runTracked = useHistoryStore((s) => s.runTracked);
@@ -153,7 +151,11 @@ export const EntourageNode = memo(function EntourageNode({
         officialGenerationEnabled:
           officialRuntime.preferences?.effectiveEnabled,
       }),
-    [data.plannerModel, officialRuntime.preferences?.effectiveEnabled, settingsConfig],
+    [
+      data.plannerModel,
+      officialRuntime.preferences?.effectiveEnabled,
+      settingsConfig,
+    ],
   );
   const imageModelSelection = useMemo(
     () =>
@@ -264,13 +266,6 @@ export const EntourageNode = memo(function EntourageNode({
         maxWidth={640}
         maxHeight={560}
         hideVisuals
-      />
-
-      <NodeDeleteButton
-        id={id}
-        selected={selected}
-        ariaLabel={UI_TEXT.deleteNode}
-        onDelete={() => runTracked(() => deleteNode(id))}
       />
 
       <Handle

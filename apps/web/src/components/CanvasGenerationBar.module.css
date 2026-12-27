@@ -1,3 +1,207 @@
+.panel {
+  --composer-surface: #161616;
+  --composer-border: rgb(255 255 255 / 10%);
+  --composer-chip: #232323;
+  --composer-chip-hover: #2c2c2c;
+  --composer-send: #ededed;
+  --composer-send-ink: #181818;
+  --composer-shadow: 0 12px 32px rgb(0 0 0 / 23%);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(568px, calc(100vw - 24px));
+  height: min(224px, calc(100dvh - 24px));
+  padding: 11px 12px 13px;
+  border: 1px solid var(--composer-border);
+  border-radius: 20px;
+  background: var(--composer-surface);
+  color: var(--text-primary);
+  box-shadow: var(--composer-shadow);
+}
+
+:global(:root[data-theme="light"]) .panel {
+  --composer-surface: #fafafa;
+  --composer-border: rgb(24 24 27 / 12%);
+  --composer-chip: #eeeeef;
+  --composer-chip-hover: #e4e4e7;
+  --composer-send: #242426;
+  --composer-send-ink: #fafafa;
+  --composer-shadow: 0 12px 32px rgb(24 24 27 / 10%);
+}
+
+.panel[data-expanded="true"] {
+  width: 100%;
+  height: 100%;
+  padding: clamp(12px, 2vw, 20px);
+}
+
+.referenceRow,
+.submitGroup {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.referenceRow {
+  flex: none;
+  align-items: flex-start;
+  min-width: 0;
+}
+
+.referenceCards {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* Only constrain the tile list when there may be more than one row. The
+   picker stays outside the scroller so its anchored menu can open freely. */
+.referenceCards:has(> :nth-child(n + 10)) {
+  max-height: 108px;
+  overflow-y: auto;
+}
+
+.panel:not([data-expanded="true"]) .referenceCards:has(> :nth-child(n + 9)) {
+  max-height: 52px;
+  overflow-y: auto;
+}
+
+.panel .addReference {
+  width: 48px;
+  height: 48px;
+  border: 1px dashed color-mix(in srgb, var(--text-muted) 52%, transparent);
+  border-radius: 9px;
+  color: var(--text-muted);
+}
+
+.panel .addReference:not(:disabled):is(:hover, [aria-expanded="true"]) {
+  border-color: color-mix(in srgb, var(--text-secondary) 55%, transparent);
+  background: var(--composer-chip);
+  color: var(--text-primary);
+}
+
+.panel .addReference:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.prompt {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.prompt :global(.prompt-editor-scrollbar) {
+  padding: 8px 1px;
+  font-size: 13px;
+  line-height: 22px;
+}
+
+.prompt :global(.ProseMirror) {
+  word-break: break-all;
+}
+
+.footer {
+  display: grid;
+  flex: none;
+  grid-template-columns: minmax(0, 210px) minmax(0, 190px) 72px minmax(
+      max-content,
+      1fr
+    );
+  align-items: center;
+  gap: 8px;
+}
+
+.model > div > button {
+  background: transparent;
+  border-radius: 9px;
+}
+
+@media (hover: hover) {
+  .model > div > button:not(:disabled):hover {
+    background: var(--composer-chip-hover);
+  }
+}
+
+.outputCount > div > button {
+  gap: 5px;
+  padding-inline: 7px;
+}
+
+.submitGroup {
+  justify-self: end;
+}
+
+.panel .submit {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: var(--composer-send);
+  color: var(--composer-send-ink);
+}
+
+.panel .submit:not(:disabled):hover {
+  background: color-mix(
+    in srgb,
+    var(--composer-send) 88%,
+    var(--composer-send-ink)
+  );
+  color: var(--composer-send-ink);
+}
+
+.panel .submit:disabled {
+  background: var(--composer-chip);
+  color: var(--text-muted);
+  cursor: not-allowed;
+}
+
+.status {
+  margin-top: -5px;
+  font-size: 11px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+  max-height: 32px;
+  overflow-y: auto;
+}
+
+@media (max-width: 645px), (max-height: 360px) {
+  .referenceCards:has(> :nth-child(n + 2)) {
+    max-height: 52px;
+    overflow-y: auto;
+  }
+}
+
+@media (max-width: 540px) {
+  .panel {
+    height: min(264px, calc(100dvh - 24px));
+  }
+
+  .footer {
+    grid-template-columns: minmax(0, 1fr) 66px auto;
+    gap: 5px;
+  }
+
+  .model {
+    grid-column: 1 / -1;
+  }
+
+  .footer button[aria-haspopup] {
+    gap: 4px;
+    padding-inline: 6px;
+  }
+}
+
+@media (max-height: 280px) {
+  .panel {
+    gap: 5px;
+    padding-block: 7px;
+  }
+}
+
 .enter {
   animation: canvas-generation-panel-enter 140ms ease-out both;
 }

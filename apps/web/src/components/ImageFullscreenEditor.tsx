@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { writeWorkspaceImageAsset } from "@/features/imageAssets/runtime";
+import { getImportedImageNodeSize } from "@/features/imageImport/imageImportSizing";
 import { buildProjectAssetPath } from "@/features/projectManager/projectAssetPaths";
 import { platformBridge } from "@/platform";
 import { useCanvasStore } from "@/store/useCanvasStore";
@@ -40,7 +41,6 @@ import {
   EDITOR_COLOR_SWATCHES,
   MAX_BRUSH_SIZE,
   MAX_TEXT_SIZE,
-  MAX_UNDO_HISTORY,
   MIN_BRUSH_SIZE,
   MIN_TEXT_BOX_HEIGHT,
   MIN_TEXT_BOX_WIDTH,
@@ -57,12 +57,20 @@ import {
   loadImage,
   type CanvasPoint,
   type DrawMode,
-  type StrokeSegment,
   type TextAnnotation,
   type TextDraft,
   type ToolMode,
-  type UndoSnapshot,
 } from "@/components/imageEditor/runtime";
+import {
+  clearDrawingCanvas,
+  createDrawingHistory,
+  getDrawingPreviewSize,
+  getVisibleDrawings,
+  paintDrawing,
+  recordDrawing,
+  undoDrawing,
+  type Drawing,
+} from "@/components/imageEditor/drawing";
 import { loadImageEditorSource } from "@/components/imageEditor/imageSource";
 import {
   readImageEditorPreferences,
@@ -89,11 +97,12 @@ export function ImageFullscreenEditor() {
   const vaultUserId = useSettingsStore((state) => state.runtime.vaultUserId);
   const activeProjectId = useProjectStore((state) => state.activeProjectId);
   const notify = useFeedbackStore((state) => state.notify);
-  const imageCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const annotationCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const maskCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const shapePreviewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const annotationContextRef = useRef<CanvasRenderingContext2D | null>(null);
   const maskContextRef = useRef<CanvasRenderingContext2D | null>(null);
+  const shapePreviewContextRef = useRef<CanvasRenderingContext2D | null>(null);
   const editorViewportRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const pendingZoomAnchorRef = useRef<{
@@ -106,8 +115,14 @@ export function ImageFullscreenEditor() {
   const textDraftInputRef = useRef<HTMLTextAreaElement | null>(null);
   const brushCursorFrameRef = useRef<number | null>(null);
   const brushCursorRef = useRef({ x: 0, y: 0, visible: false });
-  const strokeFrameRef = useRef<number | null>(null);
-  const pendingStrokeSegmentsRef = useRef<StrokeSegment[]>([]);
+  const drawingFrameRef = useRef<number | null>(null);
+  const activeDrawingRef = useRef<{
+    mode: DrawMode;
+    pointerId: number;
+    drawing: Drawing;
+    lastPoint: CanvasPoint;
+    paintedSegments: number;
+  } | null>(null);
   const textDragRef = useRef<{
     id: string;
     pointerId: number;
@@ -115,14 +130,10 @@ export function ImageFullscreenEditor() {
     offsetY: number;
   } | null>(null);
   const drawModeRef = useRef<DrawMode>("annotation");
-  const isDrawingRef = useRef(false);
   const isPanningRef = useRef(false);
-  const lastPointRef = useRef<{ x: number; y: number } | null>(null);
-  const shapeStartPointRef = useRef<CanvasPoint | null>(null);
-  const shapePreviewSnapshotRef = useRef<UndoSnapshot | null>(null);
-  const undoHistoryRef = useRef<Record<DrawMode, UndoSnapshot[]>>({
-    annotation: [],
-    mask: [],
+  const drawingHistoryRef = useRef({
+    annotation: createDrawingHistory(),
+    mask: createDrawingHistory(),
   });
   const [undoCounts, setUndoCounts] = useState<Record<DrawMode, number>>({
     annotation: 0,
@@ -180,28 +191,21 @@ export function ImageFullscreenEditor() {
   const dialogRef = useDialogFocus<HTMLDivElement>(Boolean(session), close);
 
   const releaseEditorBuffers = useCallback(() => {
-    for (const stack of Object.values(undoHistoryRef.current)) {
-      for (const snapshot of stack) {
-        snapshot.width = 0;
-        snapshot.height = 0;
-      }
-    }
-
-    undoHistoryRef.current = { annotation: [], mask: [] };
-    pendingStrokeSegmentsRef.current = [];
-    shapePreviewSnapshotRef.current = null;
-    lastPointRef.current = null;
-    shapeStartPointRef.current = null;
+    activeDrawingRef.current = null;
+    drawingHistoryRef.current = {
+      annotation: createDrawingHistory(),
+      mask: createDrawingHistory(),
+    };
     textDragRef.current = null;
-    isDrawingRef.current = false;
     isPanningRef.current = false;
     annotationContextRef.current = null;
     maskContextRef.current = null;
+    shapePreviewContextRef.current = null;
 
     for (const canvas of [
-      imageCanvasRef.current,
       annotationCanvasRef.current,
       maskCanvasRef.current,
+      shapePreviewCanvasRef.current,
     ]) {
       if (canvas) {
         canvas.width = 0;
@@ -292,24 +296,24 @@ export function ImageFullscreenEditor() {
 
   const updateUndoCountsFromHistory = useCallback(() => {
     setUndoCounts({
-      annotation: undoHistoryRef.current.annotation.length,
-      mask: undoHistoryRef.current.mask.length,
+      annotation: drawingHistoryRef.current.annotation.undoCount,
+      mask: drawingHistoryRef.current.mask.undoCount,
     });
   }, []);
 
   const undoDrawingForMode = useCallback(
     (mode: DrawMode) => {
-      const canvas =
-        mode === "mask" ? maskCanvasRef.current : annotationCanvasRef.current;
       const context =
         mode === "mask" ? maskContextRef.current : annotationContextRef.current;
-      const snapshot = undoHistoryRef.current[mode].pop();
-      if (!canvas || !context || !snapshot) {
+      const history = drawingHistoryRef.current[mode];
+      if (!context || activeDrawingRef.current || !undoDrawing(history)) {
         return;
       }
 
-      context.clearRect(0, 0, canvas.width, canvas.height);
-      context.drawImage(snapshot, 0, 0);
+      clearDrawingCanvas(context);
+      for (const drawing of getVisibleDrawings(history)) {
+        paintDrawing(context, drawing);
+      }
       updateUndoCountsFromHistory();
     },
     [updateUndoCountsFromHistory],
@@ -348,9 +352,9 @@ export function ImageFullscreenEditor() {
         cancelAnimationFrame(brushCursorFrameRef.current);
         brushCursorFrameRef.current = null;
       }
-      if (strokeFrameRef.current !== null) {
-        cancelAnimationFrame(strokeFrameRef.current);
-        strokeFrameRef.current = null;
+      if (drawingFrameRef.current !== null) {
+        cancelAnimationFrame(drawingFrameRef.current);
+        drawingFrameRef.current = null;
       }
       releaseEditorBuffers();
     },
@@ -380,7 +384,10 @@ export function ImageFullscreenEditor() {
 
         const width = image.naturalWidth || image.width || 1;
         const height = image.naturalHeight || image.height || 1;
-        undoHistoryRef.current = { annotation: [], mask: [] };
+        drawingHistoryRef.current = {
+          annotation: createDrawingHistory(),
+          mask: createDrawingHistory(),
+        };
         setUndoCounts({ annotation: 0, mask: 0 });
         setTextAnnotations([]);
         setSelectedTextId(null);
@@ -414,41 +421,26 @@ export function ImageFullscreenEditor() {
       return;
     }
 
-    const imageCanvas = imageCanvasRef.current;
-    const annotationCanvas = annotationCanvasRef.current;
-    const maskCanvas = maskCanvasRef.current;
-    const imageContext = imageCanvas?.getContext("2d");
-    const annotationContext = annotationCanvas?.getContext("2d");
-    const maskContext = maskCanvas?.getContext("2d");
-    if (
-      !imageCanvas ||
-      !annotationCanvas ||
-      !maskCanvas ||
-      !imageContext ||
-      !annotationContext ||
-      !maskContext
-    ) {
-      return;
-    }
-
-    imageCanvas.width = imageSize.width;
-    imageCanvas.height = imageSize.height;
-    annotationCanvas.width = imageSize.width;
-    annotationCanvas.height = imageSize.height;
-    maskCanvas.width = imageSize.width;
-    maskCanvas.height = imageSize.height;
-    imageContext.clearRect(0, 0, imageSize.width, imageSize.height);
-    annotationContext.clearRect(0, 0, imageSize.width, imageSize.height);
-    maskContext.clearRect(0, 0, imageSize.width, imageSize.height);
-    imageContext.drawImage(
-      activeImage.image,
-      0,
-      0,
-      imageSize.width,
-      imageSize.height,
+    const preview = getDrawingPreviewSize(imageSize.width, imageSize.height);
+    const initializePreview = (canvas: HTMLCanvasElement | null) => {
+      if (!canvas) return null;
+      canvas.width = preview.width;
+      canvas.height = preview.height;
+      const context = canvas.getContext("2d");
+      // Keep input coordinates and brush sizes in original image pixels.
+      context?.scale(
+        preview.width / imageSize.width,
+        preview.height / imageSize.height,
+      );
+      return context;
+    };
+    annotationContextRef.current = initializePreview(
+      annotationCanvasRef.current,
     );
-    annotationContextRef.current = annotationContext;
-    maskContextRef.current = maskContext;
+    maskContextRef.current = initializePreview(maskCanvasRef.current);
+    shapePreviewContextRef.current = initializePreview(
+      shapePreviewCanvasRef.current,
+    );
   }, [activeImage, imageSize.height, imageSize.width]);
 
   useEffect(() => {
@@ -555,8 +547,8 @@ export function ImageFullscreenEditor() {
     return {
       cursor: { x, y },
       point: {
-        x: x * (canvas.width / rect.width),
-        y: y * (canvas.height / rect.height),
+        x: x * (imageSize.width / rect.width),
+        y: y * (imageSize.height / rect.height),
       },
     };
   };
@@ -585,142 +577,34 @@ export function ImageFullscreenEditor() {
     scheduleBrushCursor(cursor.x, cursor.y, false);
   };
 
-  const getDrawCanvas = (mode: DrawMode) =>
-    mode === "mask" ? maskCanvasRef.current : annotationCanvasRef.current;
-
   const getDrawContext = (mode: DrawMode) =>
     mode === "mask" ? maskContextRef.current : annotationContextRef.current;
 
-  const getActiveDrawCanvas = () => getDrawCanvas(drawMode);
+  const flushDrawingPreview = () => {
+    drawingFrameRef.current = null;
+    const active = activeDrawingRef.current;
+    if (!active) return;
 
-  const updateUndoCounts = () => {
-    updateUndoCountsFromHistory();
-  };
-
-  const pushUndoSnapshot = () => {
-    const canvas = getActiveDrawCanvas();
-    if (!canvas || canvas.width <= 0 || canvas.height <= 0) {
-      return;
-    }
-
-    const snapshot = document.createElement("canvas");
-    snapshot.width = canvas.width;
-    snapshot.height = canvas.height;
-    const snapshotContext = snapshot.getContext("2d");
-    if (!snapshotContext) {
-      return;
-    }
-
-    snapshotContext.drawImage(canvas, 0, 0);
-    const stack = undoHistoryRef.current[drawMode];
-    stack.push(snapshot);
-    if (stack.length > MAX_UNDO_HISTORY) {
-      const removedSnapshot = stack.shift();
-      if (removedSnapshot) {
-        removedSnapshot.width = 0;
-        removedSnapshot.height = 0;
+    const { drawing, mode } = active;
+    if (drawing.tool === "brush") {
+      const context = getDrawContext(mode);
+      if (context && active.paintedSegments < drawing.segments.length) {
+        paintDrawing(context, drawing, active.paintedSegments);
+        active.paintedSegments = drawing.segments.length;
+      }
+    } else {
+      const context = shapePreviewContextRef.current;
+      if (context) {
+        clearDrawingCanvas(context);
+        paintDrawing(context, drawing);
       }
     }
-    updateUndoCounts();
   };
 
-  const createCanvasSnapshot = (canvas: HTMLCanvasElement) => {
-    if (canvas.width <= 0 || canvas.height <= 0) {
-      return null;
+  const scheduleDrawingPreview = () => {
+    if (drawingFrameRef.current === null) {
+      drawingFrameRef.current = requestAnimationFrame(flushDrawingPreview);
     }
-
-    const snapshot = document.createElement("canvas");
-    snapshot.width = canvas.width;
-    snapshot.height = canvas.height;
-    const snapshotContext = snapshot.getContext("2d");
-    if (!snapshotContext) {
-      return null;
-    }
-
-    snapshotContext.drawImage(canvas, 0, 0);
-    return snapshot;
-  };
-
-  const restoreCanvasSnapshot = (
-    canvas: HTMLCanvasElement,
-    context: CanvasRenderingContext2D,
-    snapshot: UndoSnapshot,
-  ) => {
-    context.clearRect(0, 0, canvas.width, canvas.height);
-    context.drawImage(snapshot, 0, 0);
-  };
-
-  const undoDrawing = () => {
-    undoDrawingForMode(drawMode);
-  };
-
-  const drawShape = (
-    from: CanvasPoint,
-    to: CanvasPoint,
-    mode: Extract<ToolMode, "line" | "rect" | "ellipse">,
-  ) => {
-    const canvas = getActiveDrawCanvas();
-    const context = getDrawContext(drawMode);
-    if (!canvas || !context) {
-      return;
-    }
-
-    context.save();
-    context.lineWidth = brushSize;
-    context.lineCap = "round";
-    context.lineJoin = "round";
-    context.globalCompositeOperation = "source-over";
-    context.strokeStyle = brushColor;
-    context.beginPath();
-    if (mode === "line") {
-      context.moveTo(from.x, from.y);
-      context.lineTo(to.x, to.y);
-    } else if (mode === "rect") {
-      context.rect(
-        Math.min(from.x, to.x),
-        Math.min(from.y, to.y),
-        Math.abs(to.x - from.x),
-        Math.abs(to.y - from.y),
-      );
-    } else {
-      context.ellipse(
-        (from.x + to.x) / 2,
-        (from.y + to.y) / 2,
-        Math.abs(to.x - from.x) / 2,
-        Math.abs(to.y - from.y) / 2,
-        0,
-        0,
-        Math.PI * 2,
-      );
-    }
-    context.stroke();
-    context.restore();
-  };
-
-  const drawStrokeSegments = (segments: StrokeSegment[]) => {
-    if (segments.length === 0) {
-      return;
-    }
-
-    const canvas = getActiveDrawCanvas();
-    const context = getDrawContext(drawMode);
-    if (!canvas || !context) {
-      return;
-    }
-
-    context.save();
-    context.lineWidth = brushSize;
-    context.lineCap = "round";
-    context.lineJoin = "round";
-    context.globalCompositeOperation = "source-over";
-    context.strokeStyle = brushColor;
-    context.beginPath();
-    for (const segment of segments) {
-      context.moveTo(segment.from.x, segment.from.y);
-      context.lineTo(segment.to.x, segment.to.y);
-    }
-    context.stroke();
-    context.restore();
   };
 
   const commitTextDraft = () => {
@@ -759,21 +643,17 @@ export function ImageFullscreenEditor() {
     setTextDraft(null);
   };
 
-  const flushStrokeSegments = () => {
-    strokeFrameRef.current = null;
-    const segments = pendingStrokeSegmentsRef.current;
-    pendingStrokeSegmentsRef.current = [];
-    drawStrokeSegments(segments);
-  };
-
-  const scheduleStrokeSegment = (from: CanvasPoint, to: CanvasPoint) => {
-    pendingStrokeSegmentsRef.current.push({ from, to });
-
-    if (strokeFrameRef.current !== null) {
-      return;
+  const extendDrawing = (point: CanvasPoint) => {
+    const active = activeDrawingRef.current;
+    if (!active) return;
+    const { drawing, lastPoint } = active;
+    if (point.x === lastPoint.x && point.y === lastPoint.y) return;
+    if (drawing.tool === "brush") {
+      drawing.segments.push({ from: lastPoint, to: point });
+    } else {
+      drawing.to = point;
     }
-
-    strokeFrameRef.current = requestAnimationFrame(flushStrokeSegments);
+    active.lastPoint = point;
   };
 
   const handlePointerDown = (event: PointerEvent<HTMLCanvasElement>) => {
@@ -781,6 +661,7 @@ export function ImageFullscreenEditor() {
       hideBrushCursor();
       return;
     }
+    if (event.button !== 0 || activeDrawingRef.current) return;
 
     const position =
       toolMode === "text"
@@ -818,24 +699,21 @@ export function ImageFullscreenEditor() {
       return;
     }
 
-    pushUndoSnapshot();
-    event.currentTarget.setPointerCapture(event.pointerId);
-    isDrawingRef.current = true;
-    lastPointRef.current = point;
-    if (
+    const style = { size: brushSize, color: brushColor };
+    const drawing: Drawing =
       drawMode === "annotation" &&
       (toolMode === "line" || toolMode === "rect" || toolMode === "ellipse")
-    ) {
-      const canvas = getActiveDrawCanvas();
-      shapeStartPointRef.current = point;
-      shapePreviewSnapshotRef.current = canvas
-        ? createCanvasSnapshot(canvas)
-        : null;
-      drawShape(point, point, toolMode);
-      return;
-    }
-
-    scheduleStrokeSegment(point, point);
+        ? { ...style, tool: toolMode, from: point, to: point }
+        : { ...style, tool: "brush", segments: [{ from: point, to: point }] };
+    event.currentTarget.setPointerCapture(event.pointerId);
+    activeDrawingRef.current = {
+      mode: drawMode,
+      pointerId: event.pointerId,
+      drawing,
+      lastPoint: point,
+      paintedSegments: 0,
+    };
+    scheduleDrawingPreview();
   };
 
   const handlePointerMove = (event: PointerEvent<HTMLCanvasElement>) => {
@@ -844,47 +722,15 @@ export function ImageFullscreenEditor() {
       return;
     }
 
-    const position =
-      toolMode === "text"
-        ? getPointerCanvasPosition(event)
-        : updateBrushCursor(event);
     if (toolMode === "text") {
       hideBrushCursor();
-    }
-    if (drawMode === "annotation" && toolMode === "text") {
       return;
     }
-
-    if (!isDrawingRef.current || !position) {
+    const position = updateBrushCursor(event);
+    if (!position || activeDrawingRef.current?.pointerId !== event.pointerId)
       return;
-    }
-
-    const { point } = position;
-    const lastPoint = lastPointRef.current;
-    if (!lastPoint) {
-      return;
-    }
-
-    if (
-      drawMode === "annotation" &&
-      (toolMode === "line" || toolMode === "rect" || toolMode === "ellipse")
-    ) {
-      const canvas = getActiveDrawCanvas();
-      const context = getDrawContext(drawMode);
-      const startPoint = shapeStartPointRef.current;
-      const previewSnapshot = shapePreviewSnapshotRef.current;
-      if (!canvas || !context || !startPoint || !previewSnapshot) {
-        return;
-      }
-
-      restoreCanvasSnapshot(canvas, context, previewSnapshot);
-      drawShape(startPoint, point, toolMode);
-      lastPointRef.current = point;
-      return;
-    }
-
-    scheduleStrokeSegment(lastPoint, point);
-    lastPointRef.current = point;
+    extendDrawing(position.point);
+    scheduleDrawingPreview();
   };
 
   const handlePointerUp = (event: PointerEvent<HTMLCanvasElement>) => {
@@ -893,29 +739,31 @@ export function ImageFullscreenEditor() {
       return;
     }
 
-    if (toolMode === "text") {
-      getPointerCanvasPosition(event);
-    } else {
-      updateBrushCursor(event);
-    }
-    if (drawMode === "annotation" && toolMode === "text") {
+    const position = toolMode === "text" ? null : updateBrushCursor(event);
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId);
-      return;
     }
 
-    if (!isDrawingRef.current) {
-      return;
+    const active = activeDrawingRef.current;
+    if (active?.pointerId !== event.pointerId) return;
+    if (position && event.type === "pointerup") {
+      extendDrawing(position.point);
     }
-
-    event.currentTarget.releasePointerCapture(event.pointerId);
-    if (strokeFrameRef.current !== null) {
-      cancelAnimationFrame(strokeFrameRef.current);
-      flushStrokeSegments();
+    if (drawingFrameRef.current !== null) {
+      cancelAnimationFrame(drawingFrameRef.current);
+      drawingFrameRef.current = null;
     }
-    isDrawingRef.current = false;
-    lastPointRef.current = null;
-    shapeStartPointRef.current = null;
-    shapePreviewSnapshotRef.current = null;
+    if (active.drawing.tool === "brush") {
+      flushDrawingPreview();
+    } else {
+      const preview = shapePreviewContextRef.current;
+      if (preview) clearDrawingCanvas(preview);
+      const context = getDrawContext(active.mode);
+      if (context) paintDrawing(context, active.drawing);
+    }
+    activeDrawingRef.current = null;
+    recordDrawing(drawingHistoryRef.current[active.mode], active.drawing);
+    updateUndoCountsFromHistory();
   };
 
   const handleViewportPointerDown = (event: PointerEvent<HTMLDivElement>) => {
@@ -978,19 +826,19 @@ export function ImageFullscreenEditor() {
   };
 
   const clearDrawing = () => {
-    const canvas = getActiveDrawCanvas();
     const context = getDrawContext(drawMode);
-    if (!canvas || !context) {
+    if (!context || activeDrawingRef.current) {
       return;
     }
 
-    pushUndoSnapshot();
+    recordDrawing(drawingHistoryRef.current[drawMode], { tool: "clear" });
+    updateUndoCountsFromHistory();
     setTextDraft(null);
     if (drawMode === "annotation") {
       setTextAnnotations([]);
       setSelectedTextId(null);
     }
-    context.clearRect(0, 0, canvas.width, canvas.height);
+    clearDrawingCanvas(context);
   };
 
   const editTextAnnotation = (annotation: TextAnnotation) => {
@@ -1097,50 +945,60 @@ export function ImageFullscreenEditor() {
     );
   };
 
+  const createExportCanvas = () => {
+    if (!activeImage) return null;
+
+    const canvas = document.createElement("canvas");
+    canvas.width = imageSize.width;
+    canvas.height = imageSize.height;
+    const context = canvas.getContext("2d");
+    return context ? { canvas, context } : null;
+  };
+
+  const createMaskCanvas = (drawings: Drawing[]) => {
+    const output = createExportCanvas();
+    if (!output) return null;
+    for (const drawing of drawings) {
+      paintDrawing(output.context, drawing);
+    }
+    return output.canvas;
+  };
+
   const createCompositedImage = () => {
-    const imageCanvas = imageCanvasRef.current;
-    const annotationCanvas = annotationCanvasRef.current;
-    const maskCanvas = maskCanvasRef.current;
-    if (
-      !imageCanvas ||
-      !annotationCanvas ||
-      !maskCanvas ||
-      imageSize.width <= 0 ||
-      imageSize.height <= 0
-    ) {
-      return null;
-    }
+    const output = createExportCanvas();
+    if (!activeImage || !output) return null;
 
-    const outputCanvas = document.createElement("canvas");
-    outputCanvas.width = imageSize.width;
-    outputCanvas.height = imageSize.height;
-    const context = outputCanvas.getContext("2d");
-    if (!context) {
-      return null;
+    const { canvas, context } = output;
+    context.drawImage(activeImage.image, 0, 0);
+    for (const drawing of getVisibleDrawings(
+      drawingHistoryRef.current.annotation,
+    )) {
+      paintDrawing(context, drawing);
     }
-
-    context.drawImage(imageCanvas, 0, 0);
-    context.drawImage(annotationCanvas, 0, 0);
     drawTextAnnotations(context);
-    context.save();
-    context.globalAlpha = 0.22;
-    context.drawImage(maskCanvas, 0, 0);
-    context.restore();
-    return canvasToDataUrl(outputCanvas);
+    const maskDrawings = getVisibleDrawings(drawingHistoryRef.current.mask);
+    if (maskDrawings.length > 0) {
+      const mask = createMaskCanvas(maskDrawings);
+      if (!mask) return null;
+      context.globalAlpha = 0.22;
+      context.drawImage(mask, 0, 0);
+      mask.width = 0;
+      mask.height = 0;
+    }
+    return canvasToDataUrl(canvas);
   };
 
   const createMaskImage = () => {
-    const maskCanvas = maskCanvasRef.current;
-    if (!maskCanvas || maskCanvas.width <= 0 || maskCanvas.height <= 0) {
-      return null;
-    }
-
-    return canvasToDataUrl(maskCanvas);
+    const mask = createMaskCanvas(
+      getVisibleDrawings(drawingHistoryRef.current.mask),
+    );
+    return mask ? canvasToDataUrl(mask) : null;
   };
 
   const persistEditorOutputImage = async (
     imageUrl: string,
     fileName: string,
+    isMask = false,
   ) => {
     if (!workspaceConfigured) {
       return {
@@ -1154,6 +1012,7 @@ export function ImageFullscreenEditor() {
       pathSegments: buildProjectAssetPath(activeProjectId, "edits"),
       fileName,
       blob,
+      purpose: isMask ? "mask" : "image",
       originalWidth: imageSize.width,
       originalHeight: imageSize.height,
     });
@@ -1176,7 +1035,10 @@ export function ImageFullscreenEditor() {
       return;
     }
 
-    const size = getImageNodeSize(imageSize.width, imageSize.height);
+    const size =
+      session.nodeType === "imageNode"
+        ? getImportedImageNodeSize(imageSize.width, imageSize.height)
+        : getImageNodeSize(imageSize.width, imageSize.height);
     setSavingOutput({ action: "apply", mode: "annotation" });
 
     try {
@@ -1184,6 +1046,21 @@ export function ImageFullscreenEditor() {
         imageUrl,
         getDownloadFileName(),
       );
+      const isGeneratedImage = session.nodeType === "generateNode";
+      if (isGeneratedImage) {
+        const sourceNode = useCanvasStore
+          .getState()
+          .nodes.find((node) => node.id === session.nodeId);
+        if (
+          useProjectStore.getState().activeProjectId !== activeProjectId ||
+          sourceNode?.type !== "generateNode" ||
+          sourceNode.data.imageUrl !== session.imageUrl ||
+          sourceNode.data.status === "queued" ||
+          sourceNode.data.status === "generating"
+        ) {
+          throw new Error("当前节点的图片已变更，可将编辑后的图片另存为新节点");
+        }
+      }
       runTracked(() => {
         updateNodeData(session.nodeId, {
           imageUrl: persistedImage.imageUrl,
@@ -1192,7 +1069,7 @@ export function ImageFullscreenEditor() {
           label: session.title,
           imageWidth: imageSize.width,
           imageHeight: imageSize.height,
-          ...size,
+          ...(isGeneratedImage ? {} : size),
         });
       });
       setSavingOutput(null);
@@ -1223,7 +1100,11 @@ export function ImageFullscreenEditor() {
 
     try {
       const fileName = getDownloadFileName(isMaskOutput ? "-mask" : "-edit");
-      const persistedImage = await persistEditorOutputImage(imageUrl, fileName);
+      const persistedImage = await persistEditorOutputImage(
+        imageUrl,
+        fileName,
+        isMaskOutput,
+      );
 
       const createdNodeId = runTracked(() =>
         createImageEditorOutputNode(session.nodeId, {
@@ -1268,7 +1149,10 @@ export function ImageFullscreenEditor() {
     if (imageUrl) {
       downloadDataUrl(
         imageUrl,
-        getDownloadFileName(downloadMode === "mask" ? "-mask" : ""),
+        getDownloadFileName(
+          downloadMode === "mask" ? "-mask" : "",
+          session.preferredDownloadName,
+        ),
       );
     }
   };
@@ -1586,7 +1470,7 @@ export function ImageFullscreenEditor() {
         </label>
         <TooltipIconButton
           label="撤销"
-          onClick={undoDrawing}
+          onClick={() => undoDrawingForMode(drawMode)}
           disabled={!canUndo}
           className={TOOLBAR_ICON_BUTTON_CLASS}
           icon={<Undo2 className="h-3.5 w-3.5" />}
@@ -1725,9 +1609,16 @@ export function ImageFullscreenEditor() {
                 height: stageHeight,
               }}
             >
-              <canvas
-                ref={imageCanvasRef}
-                className="absolute inset-0 h-full w-full"
+              <img
+                src={activeImage?.image.src}
+                crossOrigin={
+                  activeImage?.image.crossOrigin === "anonymous"
+                    ? "anonymous"
+                    : undefined
+                }
+                alt=""
+                draggable={false}
+                className="pointer-events-none absolute inset-0 h-full w-full"
               />
               <canvas
                 ref={annotationCanvasRef}
@@ -1738,6 +1629,10 @@ export function ImageFullscreenEditor() {
                 onPointerUp={handlePointerUp}
                 onPointerCancel={handlePointerUp}
                 onPointerLeave={hideBrushCursor}
+              />
+              <canvas
+                ref={shapePreviewCanvasRef}
+                className="pointer-events-none absolute inset-0 h-full w-full"
               />
               <canvas
                 ref={maskCanvasRef}

@@ -1,40 +1,41 @@
 import { MenuSurface } from "@/components/MenuSurface";
-import { useEffect, useRef, useState, type FormEvent } from "react";
-import { createPortal } from "react-dom";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+} from "react";
+import { SettingsSubdialog } from "@/components/toolbar/SettingsSubdialog";
 import type { AuthSessionResponse } from "@ai-canvas-cloud/contracts";
 import {
   Check,
   ChevronRight,
-  CircleAlert,
   Copy,
   Eye,
   EyeOff,
-  HardDrive,
-  IdCard,
-  KeyRound,
   Loader2,
   LogOut,
-  Mail,
-  MonitorCheck,
+  ShieldCheck,
+  ShieldAlert,
   Settings,
   UserRound,
-  X,
 } from "lucide-react";
 import { changeAuthPassword } from "./api";
 import { ProfileHeader } from "./ProfileHeader";
 import { useAuthStore } from "./useAuthStore";
-import { useDialogFocus } from "@/hooks/useDialogFocus";
-import { useSettingsDialogStore } from "@/store/useSettingsDialogStore";
+
+import {
+  useSettingsDialogStore,
+  type SettingsCategoryId,
+} from "@/store/useSettingsDialogStore";
+import { SETTINGS_CATEGORIES } from "@/components/toolbar/settingsModel";
 import { themeClasses } from "@/styles/themeClasses";
 
-const ACCOUNT_GROUP_CLASS =
-  "overflow-hidden rounded-[10px] border border-[var(--border-subtle)] bg-[var(--control-bg)]";
-const ACCOUNT_ROW_CLASS =
-  "grid min-h-16 grid-cols-[2rem_minmax(0,1fr)] items-center gap-x-3 gap-y-2 px-4 py-3 sm:grid-cols-[2rem_minmax(0,1fr)_auto]";
-const ACCOUNT_ICON_CLASS =
-  "flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] bg-[var(--control-bg-hover)] text-[var(--text-secondary)]";
-const ACCOUNT_ACTION_CLASS =
-  "col-start-2 inline-flex min-h-11 items-center justify-center gap-1.5 justify-self-start rounded-[7px] border border-[var(--border-subtle)] bg-[var(--panel-bg-strong)] px-3 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--control-bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400/50 disabled:cursor-not-allowed disabled:opacity-50 sm:col-start-3 sm:row-start-1 sm:min-h-8 sm:justify-self-end sm:px-2.5";
+import {
+  SettingsGroup,
+  SettingsRow,
+} from "@/components/toolbar/SettingsLayout";
 
 async function copyTextToClipboard(text: string) {
   if (navigator.clipboard?.writeText) {
@@ -88,12 +89,6 @@ function PasswordChangeDialog({
   const [showPassword, setShowPassword] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const dialogRef = useDialogFocus<HTMLDivElement>(
-    true,
-    onClose,
-    "#account-password-current",
-  );
-
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
 
@@ -126,322 +121,350 @@ function PasswordChangeDialog({
     }
   };
 
-  return createPortal(
-    <div
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/55 px-4 py-6 backdrop-blur-[2px]"
-      onClick={() => {
-        if (!isSubmitting) {
-          onClose();
-        }
-      }}
-    >
-      <section
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="account-password-change-heading"
-        tabIndex={-1}
-        onClick={(event) => event.stopPropagation()}
-        className={`w-full max-w-xl overflow-hidden rounded-[10px] shadow-[0_24px_64px_rgba(0,0,0,0.45)] ${themeClasses.strongPanel}`}
-      >
-        <header className="flex items-start justify-between gap-4 border-b border-[var(--border-subtle)] px-5 py-4">
-          <div className="min-w-0">
-            <h2
-              id="account-password-change-heading"
-              className={`text-[15px] font-semibold ${themeClasses.textPrimary}`}
-            >
-              修改密码
-            </h2>
-            <p className={`mt-1 text-xs leading-5 ${themeClasses.textMuted}`}>
-              验证当前密码后设置新密码。完成修改后，所有设备都需要重新登录。
-            </p>
-          </div>
+  return (
+    <SettingsSubdialog
+      id="account-password-change-heading"
+      title="修改密码"
+      closeLabel="关闭修改密码窗口"
+      description="修改后，所有设备都需要重新登录。"
+      initialFocus="#account-password-current"
+      onClose={onClose}
+      busy={isSubmitting}
+      size="compact"
+      footer={
+        <>
           <button
             type="button"
+            className="sc-button"
             onClick={onClose}
             disabled={isSubmitting}
-            aria-label="关闭修改密码窗口"
-            title="关闭"
-            className={`${themeClasses.iconButton} h-8 w-8 shrink-0 rounded-[8px]`}
           >
-            <X className="h-4 w-4" />
+            取消
           </button>
-        </header>
-
-        <form
-          onSubmit={(event) => void handleSubmit(event)}
-          className="space-y-4 px-5 py-5"
-        >
-          <label className="block">
-            <span
-              className={`mb-1.5 block text-xs font-medium ${themeClasses.textSecondary}`}
-            >
-              当前密码
-            </span>
+          <button
+            type="submit"
+            form="sc-password"
+            className="sc-button sc-primary"
+            disabled={isSubmitting}
+          >
+            {isSubmitting && <Loader2 className="animate-spin" size={14} />}
+            {isSubmitting ? "正在修改…" : "修改密码"}
+          </button>
+        </>
+      }
+    >
+      <form
+        id="sc-password"
+        className="sc-form"
+        onSubmit={(event) => void handleSubmit(event)}
+      >
+        <label className="sc-field">
+          当前密码
+          <input
+            id="account-password-current"
+            type="password"
+            required
+            disabled={isSubmitting}
+            autoComplete="current-password"
+            className="sc-input"
+            value={currentPassword}
+            minLength={10}
+            onChange={(event) => {
+              setCurrentPassword(event.target.value);
+              setError(null);
+            }}
+            placeholder="输入当前密码"
+          />
+        </label>
+        <div className="sc-field">
+          <label htmlFor="sc-new-password">新密码</label>
+          <div className="relative">
             <input
-              id="account-password-current"
-              value={currentPassword}
-              onChange={(event) => {
-                setCurrentPassword(event.target.value);
-                setError(null);
-              }}
+              id="sc-new-password"
               type={showPassword ? "text" : "password"}
-              autoComplete="current-password"
-              autoFocus
               required
-              minLength={10}
-              className={`h-11 w-full px-3 text-sm ${themeClasses.input}`}
-              placeholder="输入当前密码"
-            />
-          </label>
-
-          <label className="block">
-            <span
-              className={`mb-1.5 block text-xs font-medium ${themeClasses.textSecondary}`}
-            >
-              新密码
-            </span>
-            <div className="relative">
-              <input
-                value={password}
-                onChange={(event) => {
-                  setPassword(event.target.value);
-                  setError(null);
-                }}
-                type={showPassword ? "text" : "password"}
-                autoComplete="new-password"
-                required
-                minLength={10}
-                className={`h-11 w-full px-3 pr-11 text-sm ${themeClasses.input}`}
-                placeholder="至少 10 个字符"
-              />
-              <button
-                type="button"
-                aria-label={showPassword ? "隐藏密码" : "显示密码"}
-                onClick={() => setShowPassword((current) => !current)}
-                className={`${themeClasses.iconButton} absolute right-1.5 top-1.5 h-8 w-8`}
-              >
-                {showPassword ? (
-                  <EyeOff className="h-4 w-4" />
-                ) : (
-                  <Eye className="h-4 w-4" />
-                )}
-              </button>
-            </div>
-          </label>
-
-          <label className="block">
-            <span
-              className={`mb-1.5 block text-xs font-medium ${themeClasses.textSecondary}`}
-            >
-              确认新密码
-            </span>
-            <input
-              value={confirmPassword}
-              onChange={(event) => {
-                setConfirmPassword(event.target.value);
-                setError(null);
-              }}
-              type={showPassword ? "text" : "password"}
+              disabled={isSubmitting}
               autoComplete="new-password"
-              required
+              className="sc-input"
+              style={{ paddingRight: 40 }}
+              value={password}
               minLength={10}
-              className={`h-11 w-full px-3 text-sm ${themeClasses.input}`}
-              placeholder="再次输入新密码"
+              onChange={(event) => {
+                setPassword(event.target.value);
+                setError(null);
+              }}
+              placeholder="至少 10 个字符"
             />
-          </label>
-
-          {error ? (
-            <p
-              role="alert"
-              className="rounded-[7px] border border-red-400/20 bg-red-500/10 px-3 py-2 text-xs leading-5 text-red-600 dark:text-red-200"
-            >
-              {error}
-            </p>
-          ) : null}
-
-          <div className="flex flex-col-reverse gap-2 pt-1 sm:flex-row sm:justify-end">
             <button
               type="button"
-              onClick={onClose}
-              disabled={isSubmitting}
-              className="inline-flex h-10 items-center justify-center gap-1.5 rounded-[7px] px-3 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--control-bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-50"
+              className="sc-icon absolute right-1 top-1/2 -translate-y-1/2"
+              aria-label={showPassword ? "隐藏新密码" : "显示新密码"}
+              onClick={() => setShowPassword((current) => !current)}
             >
-              取消
-            </button>
-            <button
-              type="submit"
-              disabled={isSubmitting}
-              className="inline-flex h-10 items-center justify-center gap-1.5 rounded-[7px] bg-violet-500 px-4 text-xs font-medium text-white transition hover:bg-violet-400 disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              {isSubmitting ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <KeyRound className="h-3.5 w-3.5" />
-              )}
-              {isSubmitting ? "正在修改..." : "修改密码"}
+              {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
             </button>
           </div>
-        </form>
-      </section>
-    </div>,
-    document.body,
+        </div>
+        <label className="sc-field">
+          确认新密码
+          <input
+            type={showPassword ? "text" : "password"}
+            required
+            disabled={isSubmitting}
+            autoComplete="new-password"
+            className="sc-input"
+            value={confirmPassword}
+            minLength={10}
+            onChange={(event) => {
+              setConfirmPassword(event.target.value);
+              setError(null);
+            }}
+            placeholder="再次输入新密码"
+          />
+        </label>
+        {error && (
+          <p role="alert" className="sc-error">
+            {error}
+          </p>
+        )}
+      </form>
+    </SettingsSubdialog>
   );
 }
+
+const quickLinks = ["models", "tasks"] as const;
+const accountLinks = ["storage", "devices"] as const;
+
+const itemClass =
+  "flex w-full items-center gap-2.5 rounded-lg text-left text-[13px] text-[var(--text-secondary)] hover:bg-[var(--control-bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent-violet-muted)]";
+const rowClass = `${itemClass} min-h-10 px-3 sm:min-h-9`;
 
 export function AccountMenu() {
   const session = useAuthStore((state) => state.session);
   const logout = useAuthStore((state) => state.logout);
   const openSettings = useSettingsDialogStore((state) => state.open);
-  const activeSettingsCategory = useSettingsDialogStore(
-    (state) => state.activeCategory,
-  );
   const [isOpen, setIsOpen] = useState(false);
-  const menuRef = useRef<HTMLDivElement | null>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const startAtEnd = useRef(false);
 
   useEffect(() => {
-    if (!isOpen) {
-      return;
-    }
-
-    const handlePointerDown = (event: PointerEvent) => {
+    if (!isOpen) return;
+    const items =
+      menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]');
+    if (items?.length) items[startAtEnd.current ? items.length - 1 : 0].focus();
+    const dismissOutside = (event: PointerEvent) => {
       if (
         event.target instanceof Node &&
         !menuRef.current?.contains(event.target)
-      ) {
+      )
         setIsOpen(false);
-      }
     };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setIsOpen(false);
-      }
-    };
-
-    document.addEventListener("pointerdown", handlePointerDown);
-    window.addEventListener("keydown", handleKeyDown);
-
-    return () => {
-      document.removeEventListener("pointerdown", handlePointerDown);
-      window.removeEventListener("keydown", handleKeyDown);
-    };
+    document.addEventListener("pointerdown", dismissOutside);
+    return () => document.removeEventListener("pointerdown", dismissOutside);
   }, [isOpen]);
 
-  if (!session) {
-    return null;
-  }
+  if (!session) return null;
 
-  const openSettingsCategory = (
-    category: "account" | "devices" | "storage",
-  ) => {
+  const closeMenu = () => {
     setIsOpen(false);
+    triggerRef.current?.focus();
+  };
+  const openCategory = (category?: SettingsCategoryId) => {
+    closeMenu();
     openSettings(category);
   };
 
-  const menuItemClass =
-    "group flex min-h-8 w-full items-center gap-2 rounded-[6px] px-1.5 text-left text-[11px] text-[var(--text-secondary)] transition hover:bg-[var(--control-bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-default disabled:opacity-50 disabled:hover:bg-transparent";
+  function navigate(event: KeyboardEvent<HTMLDivElement>) {
+    // Keep canvas shortcuts such as Delete inactive while the menu has focus.
+    event.stopPropagation();
+    if (event.key === "Tab") {
+      closeMenu();
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      closeMenu();
+      return;
+    }
+    const items = Array.from(
+      event.currentTarget.querySelectorAll<HTMLButtonElement>(
+        '[role="menuitem"]',
+      ),
+    );
+    const current = items.findIndex((item) => item === event.target);
+    let next: number;
+    switch (event.key) {
+      case "ArrowDown":
+      case "ArrowRight":
+        next = (current + 1) % items.length;
+        break;
+      case "ArrowUp":
+      case "ArrowLeft":
+        next = (current + items.length - 1) % items.length;
+        break;
+      case "Home":
+        next = 0;
+        break;
+      case "End":
+        next = items.length - 1;
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    items[next]?.focus();
+  }
 
+  const { username, email } = session.user;
   return (
-    <div ref={menuRef} className="relative">
+    <div
+      ref={menuRef}
+      className="relative"
+      onBlur={(event) => {
+        if (
+          event.relatedTarget instanceof Node &&
+          !event.currentTarget.contains(event.relatedTarget)
+        )
+          setIsOpen(false);
+      }}
+    >
       <button
+        ref={triggerRef}
         type="button"
-        title={session.user.username}
+        title={username}
         aria-label="用户菜单"
         aria-haspopup="menu"
+        aria-controls={isOpen ? "canvas-account-menu" : undefined}
         aria-expanded={isOpen}
-        onClick={() => setIsOpen((current) => !current)}
-        className={`${themeClasses.iconButton} h-8 w-8 rounded-md`}
+        onClick={() => {
+          startAtEnd.current = false;
+          setIsOpen((current) => !current);
+        }}
+        onKeyDown={(event) => {
+          if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+          event.preventDefault();
+          event.stopPropagation();
+          startAtEnd.current = event.key === "ArrowUp";
+          setIsOpen(true);
+        }}
+        className={`${themeClasses.iconButton} h-8 w-8 rounded-md ${isOpen ? themeClasses.iconButtonActive : ""}`}
       >
-        <UserRound className="h-3.5 w-3.5" />
+        <UserRound size={14} />
       </button>
 
       <MenuSurface
         open={isOpen}
+        anchorRef={triggerRef}
+        id="canvas-account-menu"
         role="menu"
         aria-label="用户菜单"
-        className={`absolute right-0 top-[calc(100%+10px)] z-50 w-[180px] overflow-hidden rounded-[8px] ${themeClasses.strongPanel}`}
+        onKeyDown={navigate}
+        className={`absolute right-0 top-full z-50 w-[248px] overflow-x-hidden p-1.5 overscroll-contain [scrollbar-width:thin] ${themeClasses.floatingPanel}`}
       >
-        <div className="flex items-center gap-2 border-b border-[var(--border-subtle)] px-2 py-2">
-          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] border border-violet-400/25 bg-violet-400/10 text-violet-300">
-            <UserRound className="h-3.5 w-3.5" />
+        <button
+          type="button"
+          role="menuitem"
+          tabIndex={-1}
+          aria-label="个人资料"
+          title="个人资料"
+          aria-describedby="canvas-account-identity"
+          className={`${itemClass} group px-2.5 py-2.5`}
+          onClick={() => openCategory("account")}
+        >
+          <span
+            aria-hidden
+            className="grid size-9 shrink-0 place-items-center rounded-[10px] bg-[var(--accent-violet-soft)] text-base font-semibold text-[var(--accent-violet-strong)]"
+          >
+            {username.trim().charAt(0).toUpperCase() || "U"}
           </span>
-          <span className="min-w-0">
+          <span id="canvas-account-identity" className="min-w-0 flex-1">
             <span
-              className={`block truncate text-[11px] font-semibold ${themeClasses.textPrimary}`}
+              className="block truncate font-semibold text-[var(--text-primary)]"
+              title={username}
             >
-              {session.user.username}
+              {username}
             </span>
             <span
-              className={`mt-0.5 block truncate text-[9px] ${themeClasses.textMuted}`}
+              className="mt-0.5 block truncate text-[11px] text-[color-mix(in_srgb,var(--text-secondary)_55%,var(--text-muted))]"
+              title={email}
             >
-              {session.user.email}
+              {email}
             </span>
           </span>
+          <ChevronRight
+            size={15}
+            className="shrink-0 text-[var(--text-muted)] group-hover:text-[var(--text-primary)]"
+          />
+        </button>
+
+        <div
+          role="group"
+          aria-label="常用功能"
+          className="grid grid-cols-2 gap-1.5 px-1 pb-2.5 pt-1"
+        >
+          {quickLinks.map((id) => {
+            const { Icon, label } = SETTINGS_CATEGORIES[id];
+            return (
+              <button
+                key={id}
+                type="button"
+                role="menuitem"
+                tabIndex={-1}
+                onClick={() => openCategory(id)}
+                className={`${itemClass} min-h-10 justify-center bg-[var(--control-bg)] sm:min-h-9`}
+              >
+                <Icon
+                  size={15}
+                  className="shrink-0 text-[var(--accent-violet-strong)]"
+                />
+                {label}
+              </button>
+            );
+          })}
         </div>
 
-        <div className="space-y-0.5 p-1.5">
+        <div className="border-y border-[var(--border-subtle)] py-1.5">
           <button
             type="button"
             role="menuitem"
-            onClick={() => openSettingsCategory("storage")}
-            className={menuItemClass}
+            tabIndex={-1}
+            className={rowClass}
+            onClick={() => openCategory()}
           >
-            <HardDrive className="h-3 w-3 shrink-0" />
-            <span className="min-w-0 flex-1">存储空间</span>
-            <ChevronRight className="h-3 w-3 shrink-0 text-[var(--text-muted)] transition-transform group-hover:translate-x-0.5" />
+            <Settings size={15} />
+            设置
           </button>
-
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => openSettingsCategory("devices")}
-            className={menuItemClass}
-          >
-            <MonitorCheck className="h-3 w-3 shrink-0" />
-            <span className="min-w-0 flex-1">登录设备</span>
-            <ChevronRight className="h-3 w-3 shrink-0 text-[var(--text-muted)] transition-transform group-hover:translate-x-0.5" />
-          </button>
-
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => openSettingsCategory("account")}
-            className={menuItemClass}
-          >
-            <IdCard className="h-3 w-3 shrink-0" />
-            <span className="min-w-0 flex-1">个人资料</span>
-            <ChevronRight className="h-3 w-3 shrink-0 text-[var(--text-muted)] transition-transform group-hover:translate-x-0.5" />
-          </button>
-
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              setIsOpen(false);
-              openSettings(activeSettingsCategory);
-            }}
-            className={menuItemClass}
-          >
-            <Settings className="h-3 w-3 shrink-0" />
-            <span className="min-w-0 flex-1">设置</span>
-            <ChevronRight className="h-3 w-3 shrink-0 text-[var(--text-muted)] transition-transform group-hover:translate-x-0.5" />
-          </button>
+          {accountLinks.map((id) => {
+            const { Icon, label } = SETTINGS_CATEGORIES[id];
+            return (
+              <button
+                key={id}
+                type="button"
+                role="menuitem"
+                tabIndex={-1}
+                className={rowClass}
+                onClick={() => openCategory(id)}
+              >
+                <Icon size={15} />
+                {label}
+              </button>
+            );
+          })}
         </div>
-
-        <div className="border-t border-[var(--border-subtle)] bg-[var(--control-bg)] p-1.5">
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              setIsOpen(false);
-              void logout();
-            }}
-            className={menuItemClass}
-          >
-            <LogOut className="h-3 w-3 shrink-0" />
-            <span className="min-w-0 flex-1">退出登录</span>
-          </button>
-        </div>
+        <button
+          type="button"
+          role="menuitem"
+          tabIndex={-1}
+          className={`${rowClass} mt-1.5 hover:bg-red-500/10 hover:text-red-600 dark:hover:text-red-300`}
+          onClick={() => {
+            setIsOpen(false);
+            void logout();
+          }}
+        >
+          <LogOut size={15} />
+          退出登录
+        </button>
       </MenuSurface>
     </div>
   );
@@ -514,147 +537,73 @@ export function AccountSettingsContent({
 
   return (
     <>
-      <section className="mx-auto w-full max-w-4xl space-y-5">
-        <ProfileHeader session={session} />
-
-        <section aria-labelledby="account-information-heading">
-          <h3
-            id="account-information-heading"
-            className={`mb-2 px-1 text-xs font-medium ${themeClasses.textSecondary}`}
+      <ProfileHeader session={session} />
+      <SettingsGroup title="账号信息">
+        <SettingsRow label="邮箱地址" hint={session.user.email}>
+          <span className="sc-tag" data-pending={!session.user.emailVerified}>
+            {session.user.emailVerified ? (
+              <ShieldCheck size={13} />
+            ) : (
+              <ShieldAlert size={13} />
+            )}
+            {session.user.emailVerified ? "邮箱已验证" : "邮箱待验证"}
+          </span>
+        </SettingsRow>
+        <SettingsRow
+          label="用户编号"
+          hint={
+            <>
+              <span className="font-mono">UID {session.user.userNumber}</span>
+              {copyState === "error" && (
+                <span role="alert" className="ml-2 text-red-500">
+                  复制失败，请重试。
+                </span>
+              )}
+              {copyState === "copied" && (
+                <span role="status" className="sr-only">
+                  用户编号已复制
+                </span>
+              )}
+            </>
+          }
+        >
+          <button
+            className="sc-button"
+            type="button"
+            aria-label={
+              copyState === "copied" ? "用户编号已复制" : "复制用户编号"
+            }
+            onClick={() => void handleCopyUserNumber()}
           >
-            账号信息
-          </h3>
-          <div
-            className={`${ACCOUNT_GROUP_CLASS} divide-y divide-[var(--border-subtle)]`}
+            {copyState === "copied" ? <Check size={13} /> : <Copy size={13} />}
+            {copyState === "copied" ? "已复制" : "复制"}
+          </button>
+        </SettingsRow>
+      </SettingsGroup>
+      <SettingsGroup title="账号安全">
+        <SettingsRow
+          label="登录密码"
+          hint="修改密码后，所有设备都需要重新登录。"
+        >
+          <button
+            type="button"
+            className="sc-button"
+            onClick={handlePasswordChange}
           >
-            <div className={ACCOUNT_ROW_CLASS}>
-              <span className={ACCOUNT_ICON_CLASS}>
-                <Mail className="h-4 w-4" />
-              </span>
-              <span className="min-w-0">
-                <span className={`block text-xs ${themeClasses.textMuted}`}>
-                  邮箱地址
-                </span>
-                <span
-                  className={`mt-1 block break-all text-sm font-medium sm:truncate ${themeClasses.textPrimary}`}
-                  title={session.user.email}
-                >
-                  {session.user.email}
-                </span>
-              </span>
-            </div>
-
-            <div className={ACCOUNT_ROW_CLASS}>
-              <span className={ACCOUNT_ICON_CLASS}>
-                <IdCard className="h-4 w-4" />
-              </span>
-              <span className="min-w-0">
-                <span className={`block text-xs ${themeClasses.textMuted}`}>
-                  用户编号
-                </span>
-                <span
-                  className={`mt-1 block font-mono text-sm font-semibold ${themeClasses.textPrimary}`}
-                >
-                  UID {session.user.userNumber}
-                </span>
-                {copyState === "error" ? (
-                  <span
-                    role="alert"
-                    className="mt-1 block text-[11px] text-red-500 dark:text-red-200"
-                  >
-                    复制失败，请重试。
-                  </span>
-                ) : null}
-                {copyState === "copied" ? (
-                  <span role="status" className="sr-only">
-                    用户编号已复制
-                  </span>
-                ) : null}
-              </span>
-              <button
-                type="button"
-                onClick={() => void handleCopyUserNumber()}
-                aria-label={
-                  copyState === "copied" ? "用户编号已复制" : "复制用户编号"
-                }
-                title={copyState === "copied" ? "已复制" : "复制用户编号"}
-                className={`${ACCOUNT_ACTION_CLASS} h-11 w-11 px-0 sm:h-8 sm:w-8 sm:px-0`}
-              >
-                {copyState === "copied" ? (
-                  <Check className="h-4 w-4 text-emerald-500 dark:text-emerald-300" />
-                ) : copyState === "error" ? (
-                  <CircleAlert className="h-4 w-4 text-red-500 dark:text-red-300" />
-                ) : (
-                  <Copy className="h-4 w-4" />
-                )}
-              </button>
-            </div>
-          </div>
-        </section>
-
-        <section aria-labelledby="account-security-heading">
-          <h3
-            id="account-security-heading"
-            className={`mb-2 px-1 text-xs font-medium ${themeClasses.textSecondary}`}
+            修改密码
+          </button>
+        </SettingsRow>
+        <SettingsRow label="登录设备" hint="查看当前设备和历史登录记录。">
+          <button
+            type="button"
+            className="sc-button"
+            onClick={() => setActiveCategory("devices")}
           >
-            账号安全
-          </h3>
-          <div
-            className={`${ACCOUNT_GROUP_CLASS} divide-y divide-[var(--border-subtle)]`}
-          >
-            <div className={ACCOUNT_ROW_CLASS}>
-              <span className={ACCOUNT_ICON_CLASS}>
-                <KeyRound className="h-4 w-4" />
-              </span>
-              <span className="min-w-0">
-                <span
-                  className={`block text-sm font-medium ${themeClasses.textPrimary}`}
-                >
-                  登录密码
-                </span>
-                <span
-                  className={`mt-1 block text-xs leading-5 ${themeClasses.textMuted}`}
-                >
-                  验证当前密码后设置新密码；完成修改后所有设备需重新登录。
-                </span>
-              </span>
-              <button
-                type="button"
-                onClick={handlePasswordChange}
-                className={ACCOUNT_ACTION_CLASS}
-              >
-                修改密码
-              </button>
-            </div>
-
-            <div className={ACCOUNT_ROW_CLASS}>
-              <span className={ACCOUNT_ICON_CLASS}>
-                <MonitorCheck className="h-4 w-4" />
-              </span>
-              <span className="min-w-0">
-                <span
-                  className={`block text-sm font-medium ${themeClasses.textPrimary}`}
-                >
-                  登录设备
-                </span>
-                <span
-                  className={`mt-1 block text-xs leading-5 ${themeClasses.textMuted}`}
-                >
-                  查看当前设备和历史登录记录。
-                </span>
-              </span>
-              <button
-                type="button"
-                onClick={() => setActiveCategory("devices")}
-                className={ACCOUNT_ACTION_CLASS}
-              >
-                管理设备
-                <ChevronRight className="h-3 w-3" />
-              </button>
-            </div>
-          </div>
-        </section>
-      </section>
+            管理设备
+            <ChevronRight size={13} />
+          </button>
+        </SettingsRow>
+      </SettingsGroup>
       {isPasswordChangeOpen ? (
         <PasswordChangeDialog
           onClose={() => setIsPasswordChangeOpen(false)}

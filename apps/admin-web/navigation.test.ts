@@ -26,6 +26,7 @@ test("admin navigation follows the existing RBAC projection", () => {
       "announcements",
       "official-generation",
       "providers",
+      "image-tasks",
       "credits",
       "codes",
       "site",
@@ -58,7 +59,7 @@ test("admin groups show each authorized page once and omit empty sections", () =
     ]),
     [
       ["operations", ["users", "community", "announcements"]],
-      ["models", ["official-generation", "providers"]],
+      ["models", ["official-generation", "providers", "image-tasks"]],
       ["credits", ["credits", "codes"]],
       ["settings", ["site", "storage", "smtp", "updates"]],
       ["security", ["security", "audit"]],
@@ -133,13 +134,15 @@ test("admin routes are unique, with nested settings limited to the current role"
   );
 });
 
-test("model filters combine status, keyword and provider", () => {
+test("model filters distinguish disabled and archived entries and combine with keyword and provider", () => {
   const model = {
     name: "风景",
     upstreamModelId: "Landscape-1",
     providerRevisionId: "A",
     status: "disabled",
+    archivedAt: null,
   } as const;
+  const archived = { ...model, archivedAt: "2026-12-23T00:00:00Z" };
   assert.ok(matchesModel(model, { keyword: " 风景 ", status: "disabled" }));
   assert.ok(
     matchesModel(model, { keyword: "LANdscape", providerRevisionId: "A" }),
@@ -148,4 +151,36 @@ test("model filters combine status, keyword and provider", () => {
     !matchesModel(model, { keyword: "Landscape", providerRevisionId: "B" }),
   );
   assert.ok(!matchesModel(model, { status: "active" }));
+  assert.ok(!matchesModel(model, { status: "archived" }));
+  assert.ok(!matchesModel(archived, {}));
+  assert.ok(matchesModel(archived, { status: "any", providerRevisionId: "A" }));
+  assert.ok(
+    !matchesModel(archived, { status: "any", providerRevisionId: "B" }),
+  );
+  assert.ok(!matchesModel(archived, { status: "disabled" }));
+  assert.ok(matchesModel(archived, { status: "archived" }));
+});
+
+test("secondary channels remain discoverable for provider cleanup and keyword search", () => {
+  const model = {
+    name: "Images",
+    providerRevisionId: "first",
+    upstreamModelId: "x",
+    status: "active" as const,
+    archivedAt: null,
+    fallbackChannels: [
+      {
+        providerRevisionId: "second",
+        upstreamModelId: "spare",
+        enabled: false,
+        imageApiProtocol: "auto" as const,
+        parameterTemplate: "auto" as const,
+      },
+    ],
+  };
+  assert.equal(
+    matchesModel(model, { providerRevisionId: "second", keyword: "SPARE" }),
+    true,
+  );
+  assert.equal(matchesModel(model, { providerRevisionId: "other" }), false);
 });

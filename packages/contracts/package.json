@@ -1,6 +1,6 @@
 {
   "name": "@ai-canvas-cloud/contracts",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "exports": {
@@ -11,14 +11,15 @@
     "./admin-http-schema": "./dist/adminHttpSchema.js",
     "./official-generation-http-schema": "./dist/officialGenerationHttpSchema.js",
     "./migration-package": "./dist/migrationPackage.js",
-    "./site-config": "./dist/siteConfig.js"
+    "./site-config": "./dist/siteConfig.js",
+    "./chat-protocol": "./dist/chatProtocol.js"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "test": "node --test src/**/*.test.ts"
   },
   "dependencies": {
-    "@ai-canvas-cloud/shared": "0.2.2",
+    "@ai-canvas-cloud/shared": "0.3.0",
     "@sinclair/typebox": "^0.34.52"
   }
 }

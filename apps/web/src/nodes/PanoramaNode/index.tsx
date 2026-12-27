@@ -11,6 +11,8 @@ import { Handle, Position } from "@xyflow/react";
 import { Globe, Maximize, RotateCw, Upload } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { importImageFile } from "@/features/imageImport/runtime";
+import { getClipboardImageFiles } from "@/components/canvas/canvasClipboard";
+import { shouldIgnoreCanvasPaste } from "@/components/canvas/canvasDomUtils";
 import { StableNodeToolbar } from "@/components/StableNodeToolbar";
 import { getCanvasNodeById } from "@/store/canvasConnectionSources";
 import { useCanvasStore } from "@/store/useCanvasStore";
@@ -21,11 +23,7 @@ import { useSettingsStore } from "@/store/useSettingsStore";
 import { themeClasses } from "@/styles/themeClasses";
 import { isImageSourceNodeType, type AppNodeProps } from "@/types";
 import { recordComponentRender } from "@/utils/performanceDiagnostics";
-import {
-  NodeDeleteButton,
-  NodeEmptyState,
-  NodeResizerPreset,
-} from "../nodeShell";
+import { NodeEmptyState, NodeResizerPreset } from "../nodeShell";
 import { getNodeShellClassName } from "../nodeShellClassName";
 import { areNodeContentPropsEqual } from "../nodePropComparators";
 import type { PanoramaViewerHandle } from "./PanoramaViewer";
@@ -33,7 +31,6 @@ import type { PanoramaViewerHandle } from "./PanoramaViewer";
 type PanoramaNodeProps = AppNodeProps<"panoramaNode">;
 
 const UI_TEXT = {
-  deleteNode: "删除全景节点",
   title: "全景图片",
   emptyTitle: "上传 360° 全景图",
   emptyDescription: "拖入或点击上传 360° 全景图（建议 2:1 等距矩形）",
@@ -78,10 +75,9 @@ export const PanoramaNode = memo(function PanoramaNode({
       };
     }),
   );
-  const { updateNodeData, deleteNode } = useCanvasStore(
+  const { updateNodeData } = useCanvasStore(
     useShallow((state) => ({
       updateNodeData: state.updateNodeData,
-      deleteNode: state.deleteNode,
     })),
   );
   const runTracked = useHistoryStore((s) => s.runTracked);
@@ -184,17 +180,11 @@ export const PanoramaNode = memo(function PanoramaNode({
     }
 
     const handlePaste = (event: ClipboardEvent) => {
-      const items = event.clipboardData?.items;
-      if (!items) return;
-
-      for (const item of items) {
-        if (item.type.startsWith("image/")) {
-          const file = item.getAsFile();
-          if (file) {
-            void handleFile(file);
-          }
-          break;
-        }
+      if (shouldIgnoreCanvasPaste(event)) return;
+      const file = getClipboardImageFiles(event.clipboardData)[0];
+      if (file) {
+        event.preventDefault();
+        void handleFile(file);
       }
     };
 
@@ -275,13 +265,6 @@ export const PanoramaNode = memo(function PanoramaNode({
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
       >
-        <NodeDeleteButton
-          id={id}
-          selected={selected}
-          ariaLabel={UI_TEXT.deleteNode}
-          onDelete={() => runTracked(() => deleteNode(id))}
-        />
-
         <NodeResizerPreset
           selected={selected}
           minWidth={200}

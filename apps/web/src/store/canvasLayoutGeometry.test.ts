@@ -75,7 +75,7 @@ test("moves visual group members during every active drag frame", () => {
   });
 });
 
-test("applies queued group drag frames incrementally instead of duplicating the final delta", () => {
+test("applies the net displacement of queued group drag frames only once", () => {
   const groupId = "queued-frame-group";
   const nodes = [
     createNode(groupId, "groupNode", 10, 10, 500, 400),
@@ -97,6 +97,80 @@ test("applies queued group drag frames incrementally instead of duplicating the 
   );
 
   applyVisualNodeChanges(moved, [moveGroup(groupId, 60, 40, false)]);
+});
+
+test("resizing a group from the bottom left keeps its contents and right edge fixed", () => {
+  const id = "resize-bottom-left";
+  const nodes = [
+    createNode(id, "groupNode", 100, 100, 800, 400),
+    createNode("image", "imageNode", 250, 170, 180, 200),
+    createNode("compare", "compareNode", 670, 170, 210, 200),
+  ];
+  let frame = nodes;
+  for (const offset of [40, 100, -40]) {
+    frame = applyVisualNodeChanges(frame, [
+      { id, type: "position", position: { x: 100 + offset, y: 100 } },
+      {
+        id,
+        type: "dimensions",
+        resizing: true,
+        setAttributes: true,
+        dimensions: { width: 800 - offset, height: 450 },
+      },
+    ]);
+    assert.equal(frame[0].position.x, 100 + offset);
+    assert.equal(frame[0].width, 900 - frame[0].position.x);
+    assert.deepEqual(frame.slice(1), nodes.slice(1));
+  }
+});
+
+test("dragging after a resize uses the new bounds and moves selected members only once", () => {
+  const id = "resize-then-move";
+  const nodes = [
+    createNode(id, "groupNode", 100, 100, 500, 400),
+    createNode("left", "imageNode", 110, 150, 80, 80),
+    createNode("right", "compareNode", 440, 150, 120, 80),
+    createNode("selected", "textNode", 300, 150, 90, 80),
+  ];
+  const resized = applyVisualNodeChanges(nodes, [
+    { id, type: "position", position: { x: 200, y: 100 } },
+    {
+      id,
+      type: "dimensions",
+      resizing: true,
+      setAttributes: true,
+      dimensions: { width: 400, height: 400 },
+    },
+  ]);
+  const moved = applyVisualNodeChanges(resized, [
+    moveGroup("selected", 325, 165, false),
+    moveGroup(id, 225, 115, false),
+  ]);
+  assert.deepEqual(moved[1].position, nodes[1].position);
+  assert.deepEqual(moved[2].position, { x: 465, y: 165 });
+  assert.deepEqual(moved[3].position, { x: 325, y: 165 });
+});
+
+test("resizing one group does not suppress a simultaneous drag of another group", () => {
+  const nodes = [
+    createNode("resize", "groupNode", 0, 0, 500, 400),
+    createNode("drag", "groupNode", 600, 0, 500, 400),
+    createNode("first", "textNode", 100, 100, 120, 80),
+    createNode("second", "textNode", 700, 100, 120, 80),
+  ];
+  const next = applyVisualNodeChanges(nodes, [
+    {
+      id: "resize",
+      type: "dimensions",
+      resizing: true,
+      setAttributes: true,
+      dimensions: { width: 500, height: 480 },
+    },
+    moveGroup("drag", 625, 15, false),
+    { id: "resize", type: "position", position: { x: 0, y: -80 } },
+  ]);
+  assert.deepEqual(next[2].position, nodes[2].position);
+  assert.deepEqual(next[3].position, { x: 725, y: 115 });
 });
 
 test("keeps exact manual placement even when the drop overlaps another node", () => {

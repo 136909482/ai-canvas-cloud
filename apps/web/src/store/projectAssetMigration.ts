@@ -65,6 +65,11 @@ async function enrichWorkspaceImageAssetThumbnail(
         blob,
         originalWidth: asset.originalWidth,
         originalHeight: asset.originalHeight,
+        thumbnailParentAssetId:
+          asset.assetId ??
+          (asset.relativePath.startsWith("cloud-assets/")
+            ? asset.relativePath.slice("cloud-assets/".length)
+            : undefined),
       });
       if (thumbnailMeta.thumbnailRelativePath && stats) {
         stats.thumbnailBackfillCount += 1;

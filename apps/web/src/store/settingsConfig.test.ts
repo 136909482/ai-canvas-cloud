@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { normalizeConfig, toWorkspaceConfigFile } from "./settingsConfig.ts";
+import {
+  fromWorkspaceConfigFile,
+  normalizeConfig,
+  toWorkspaceConfigFile,
+} from "./settingsConfig.ts";
 
 test("v2 settings config keeps provider keys and model identity local", () => {
   const config = normalizeConfig({
@@ -220,6 +224,29 @@ test("incoming edge animation defaults on and persists with workspace settings",
   assert.equal(disabledConfig.storage.incomingEdgeAnimationEnabled, false);
   assert.equal(
     toWorkspaceConfigFile(disabledConfig).storage.incomingEdgeAnimationEnabled,
+    false,
+  );
+});
+
+test("canvas edges default on for older preferences and persist when hidden", () => {
+  assert.equal(normalizeConfig().storage.canvasEdgesEnabled, true);
+  const legacyConfig = {
+    ...toWorkspaceConfigFile(normalizeConfig()),
+  };
+  Reflect.deleteProperty(legacyConfig.storage, "canvasEdgesEnabled");
+  assert.equal(
+    fromWorkspaceConfigFile(legacyConfig)?.storage.canvasEdgesEnabled,
+    true,
+  );
+
+  const disabledConfig = normalizeConfig({
+    storage: { canvasEdgesEnabled: false },
+  });
+  const serializedConfig = toWorkspaceConfigFile(disabledConfig);
+  assert.equal(disabledConfig.storage.canvasEdgesEnabled, false);
+  assert.equal(serializedConfig.storage.canvasEdgesEnabled, false);
+  assert.equal(
+    fromWorkspaceConfigFile(serializedConfig)?.storage.canvasEdgesEnabled,
     false,
   );
 });

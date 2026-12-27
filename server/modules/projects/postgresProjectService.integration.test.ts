@@ -42,6 +42,19 @@ test(
         ),
       );
 
+      await pool.query(
+        isolateCurrentSchemaSql(
+          await readFile(
+            join(
+              process.cwd(),
+              "server/db/migrations/0048_add_asset_library_foundation.sql",
+            ),
+            "utf8",
+          ),
+          schemaName,
+        ),
+      );
+
       await pool.query(`
       INSERT INTO "user" (id, name, email, email_verified, username, display_username)
       VALUES

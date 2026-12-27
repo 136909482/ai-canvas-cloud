@@ -53,3 +53,39 @@ test("normalizes the extension", () => {
     "ai_canvas-20260817-143005.mp4",
   );
 });
+
+test("download uses the custom image name and actual image extension", () => {
+  assert.equal(
+    buildDownloadFileName({
+      preferredImageName: " 戴帽子的猫.png ",
+      extension: "webp",
+    }),
+    "戴帽子的猫.webp",
+  );
+  assert.equal(
+    buildDownloadFileName({ preferredImageName: "角色.v2", extension: "jpg" }),
+    "角色.v2.jpg",
+  );
+});
+
+test("custom image download names are safe on Windows and keep Unicode intact", () => {
+  assert.equal(
+    buildDownloadFileName({
+      preferredImageName: "  ../猫:样片?  ",
+      extension: "png",
+    }),
+    "_猫_样片_.png",
+  );
+  assert.equal(
+    buildDownloadFileName({ preferredImageName: "CON.png", extension: "png" }),
+    "_CON.png",
+  );
+  assert.equal(
+    buildDownloadFileName({
+      preferredImageName: "....",
+      extension: "png",
+      timestamp: FIXED_TIMESTAMP,
+    }),
+    "ai_canvas-20260817-143005.png",
+  );
+});

@@ -5,7 +5,7 @@ import {
   filterEdgesDeletedBySourceTargetExceptHandleGraph,
   filterEdgesDeletedBySourceTargetGraph,
   filterEdgesDeletedBySourceTargetHandleGraph,
-  filterNodeDeletedGraph,
+  filterNodesDeletedGraph,
   filterSelectedElementsDeletedGraph,
 } from "./canvasGraphDeletionFilters";
 
@@ -14,7 +14,11 @@ export function buildNodeDeletedGraphState(
   edges: Edge[],
   nodeId: string,
 ) {
-  const filteredGraph = filterNodeDeletedGraph(nodes, edges, nodeId);
+  const filteredGraph = filterNodesDeletedGraph(
+    nodes,
+    edges,
+    new Set([nodeId]),
+  );
   return buildSyncedGraphState(filteredGraph.nodes, filteredGraph.edges);
 }
 

@@ -46,7 +46,7 @@ import type {
 } from "@/features/richPrompt/types";
 import { recordComponentRender } from "@/utils/performanceDiagnostics";
 import { getWorkspaceAssetThumbnailRelativePath } from "@/utils/workspaceImageAsset";
-import { NodeDeleteButton, NodeHeader, NodeResizerPreset } from "../nodeShell";
+import { NodeHeader, NodeResizerPreset } from "../nodeShell";
 import { getNodeShellClassName } from "../nodeShellClassName";
 import { areNodeContentPropsEqual } from "../nodePropComparators";
 
@@ -58,7 +58,6 @@ const DEFAULT_TEXT_NODE_HEIGHT = 220;
 const MIN_TEXT_NODE_HEIGHT = 190;
 
 const UI_TEXT = {
-  deleteNode: "删除文本节点",
   titlePlaceholder: "标题",
   copyText: "复制文本",
   copied: "已复制",
@@ -278,7 +277,6 @@ export const TextNode = memo(function TextNode({
   recordComponentRender("TextNode");
   const updateNodeData = useCanvasStore((s) => s.updateNodeData);
   const addTextNode = useCanvasStore((s) => s.addTextNode);
-  const deleteNode = useCanvasStore((s) => s.deleteNode);
   const selectRichPromptReferenceKeys = useMemo(
     () => (state: { nodes: Node[]; edges: Edge[] }) =>
       buildTextNodeRichPromptReferences({
@@ -575,13 +573,6 @@ export const TextNode = memo(function TextNode({
         data-testid={`node-${id}`}
         className={getNodeShellClassName({ selected })}
       >
-        <NodeDeleteButton
-          id={id}
-          selected={selected}
-          ariaLabel={UI_TEXT.deleteNode}
-          onDelete={() => runTracked(() => deleteNode(id))}
-        />
-
         <NodeResizerPreset
           selected={selected}
           minWidth={220}

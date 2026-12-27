@@ -153,6 +153,7 @@ test("cloud asset uploader creates a session, uploads without cookies, and compl
       assetKind: "upload",
       referenceRole: "source",
       idempotencyKey: "asset_upload_request-1",
+      purpose: "image",
     },
   ]);
   assert.equal(directRequests.length, 1);
@@ -177,12 +178,14 @@ test("cloud asset uploader creates a session, uploads without cookies, and compl
 
 test("cloud asset uploader does not confirm a failed direct upload", async () => {
   let completeCount = 0;
+  let directWrites = 0;
   const uploader = createCloudAssetUploader({
     now: () => NOW,
     async createUpload(input) {
       return createUploadResponse(input);
     },
     async fetchDirectUpload() {
+      directWrites++;
       return { ok: false, status: 403 };
     },
     async completeUpload() {
@@ -201,4 +204,119 @@ test("cloud asset uploader does not confirm a failed direct upload", async () =>
     /HTTP 403/,
   );
   assert.equal(completeCount, 0);
+  assert.equal(directWrites, 1);
+});
+
+test("cloud asset uploader retries a 503 with the same signed PUT before confirming", async () => {
+  const steps: string[] = [];
+  const blob = new Blob(["image"], { type: "image/png" });
+  let created!: AssetUploadResponse;
+  const uploader = createCloudAssetUploader({
+    now: () => NOW,
+    async createUpload(input) {
+      steps.push("create");
+      created = createUploadResponse(input);
+      return created;
+    },
+    async fetchDirectUpload(url, request) {
+      assert.equal(url, created.directUpload?.url);
+      assert.equal(request.body, blob);
+      assert.equal(request.credentials, "omit");
+      steps.push("PUT");
+      return steps.length === 2
+        ? { ok: false, status: 503 }
+        : { ok: true, status: 200 };
+    },
+    async completeUpload(uploadId) {
+      assert.equal(uploadId, UPLOAD_ID);
+      steps.push("complete");
+      return completeUploadResponse(created);
+    },
+  });
+
+  const result = await uploader.upload({
+    pathSegments: ["projects", PROJECT_ID, "generated"],
+    fileName: "generated.png",
+    blob,
+  });
+
+  assert.equal(result.assetId, ASSET_ID);
+  assert.deepEqual(steps, ["create", "PUT", "PUT", "complete"]);
+});
+
+test("an explicit retry reuses a completed original after its completion response was lost", async () => {
+  const keys: string[] = [];
+  let created!: AssetUploadResponse;
+  let completed = false;
+  let directWrites = 0;
+  const uploader = createCloudAssetUploader({
+    now: () => NOW,
+    async createUpload(input) {
+      keys.push(input.idempotencyKey);
+      created = createUploadResponse(input);
+      if (completed)
+        return { ...completeUploadResponse(created), directUpload: null };
+      return created;
+    },
+    async fetchDirectUpload() {
+      directWrites++;
+      return { ok: true, status: 200 };
+    },
+    async completeUpload() {
+      completed = true;
+      throw new Error("completion response lost");
+    },
+  });
+  const input = {
+    pathSegments: ["library", "uploads"],
+    fileName: "retry.png",
+    blob: new Blob(["image"], { type: "image/png" }),
+    idempotencyKey: "asset_upload_retry",
+  };
+  await assert.rejects(uploader.upload(input), /completion response lost/);
+  const retried = await uploader.upload(input);
+  assert.equal(retried.assetId, ASSET_ID);
+  assert.equal(directWrites, 1);
+  assert.deepEqual(keys, ["asset_upload_retry", "asset_upload_retry"]);
+});
+
+test("cloud uploads preserve mask intent and thumbnail parent through direct-upload completion", async () => {
+  const requests: CreateAssetUploadRequest[] = [];
+  let current: AssetUploadResponse;
+  const uploader = createCloudAssetUploader({
+    now: () => NOW,
+    async createUpload(input) {
+      requests.push(input);
+      return (current = createUploadResponse(input));
+    },
+    async fetchDirectUpload() {
+      return { ok: true, status: 200 };
+    },
+    async completeUpload() {
+      return completeUploadResponse(current);
+    },
+  });
+  const base = {
+    pathSegments: ["projects", PROJECT_ID, "edits"],
+    fileName: "mask.png",
+    blob: new Blob(["mask"], { type: "image/png" }),
+  };
+  await uploader.upload({ ...base, purpose: "mask", referenceRole: "mask" });
+  await uploader.upload({
+    ...base,
+    assetKind: "thumbnail",
+    thumbnailParentAssetId: PROJECT_ID,
+  });
+  assert.equal(requests[0].purpose, "mask");
+  assert.equal(requests[0].referenceRole, "mask");
+  assert.equal(requests[1].purpose, "thumbnail");
+  assert.equal(requests[1].thumbnailParentAssetId, PROJECT_ID);
+  await uploader.upload({
+    ...base,
+    pathSegments: ["library", "uploads"],
+    purpose: "image",
+    libraryFolderId: PROJECT_ID,
+  });
+  assert.equal(requests[2].projectId, null);
+  assert.equal(requests[2].libraryFolderId, PROJECT_ID);
 });

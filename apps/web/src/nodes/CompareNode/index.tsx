@@ -3,17 +3,14 @@ import type {
   PointerEvent as ReactPointerEvent,
   SyntheticEvent,
 } from "react";
-import { memo, useCallback, useEffect, useMemo, useRef } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Handle, Position } from "@xyflow/react";
-import {
-  ArrowLeftRight,
-  Columns2,
-  Eye,
-  EyeOff,
-  MousePointerClick,
-} from "lucide-react";
+import { ArrowLeftRight, Columns2, MousePointerClick } from "lucide-react";
 import { CanvasImagePreview } from "@/components/CanvasImagePreview";
+import { StableNodeToolbar } from "@/components/StableNodeToolbar";
+import { loadImageDimensions } from "@/features/generateQueue/previewUtils";
 import { getCanvasNodeById } from "@/store/canvasConnectionSources";
+import { DEFAULT_COMPARE_NODE_WIDTH } from "@/store/canvasLayoutGeometry";
 import { useCanvasStore } from "@/store/useCanvasStore";
 import { useHistoryStore } from "@/store/useHistoryStore";
 import { themeClasses } from "@/styles/themeClasses";
@@ -27,7 +24,8 @@ import {
 } from "@/types";
 import { recordComponentRender } from "@/utils/performanceDiagnostics";
 import { useShallow } from "zustand/react/shallow";
-import { NodeDeleteButton, NodeHeader, NodeResizerPreset } from "../nodeShell";
+import { NodeHeader, NodeResizerPreset } from "../nodeShell";
+import { getEditableImageToolbarOffset } from "../nodeHeaderStyles";
 import { getNodeShellClassName } from "../nodeShellClassName";
 import { areNodeContentPropsEqual } from "../nodePropComparators";
 
@@ -38,9 +36,54 @@ type CompareImageSource = {
   imageUrl: string | null;
   label: string;
   thumbnailRelativePath?: string;
+  aspectRatio?: number;
 };
 
 const COMPARE_IMAGE_KEY_SEPARATOR = "\u0000";
+const FRAME_PADDING = 3;
+const FRAME_INSET = 2 * (FRAME_PADDING + 1);
+const MAX_FRAME_WIDTH = 960;
+const MAX_FRAME_HEIGHT = 760;
+const MIN_IMAGE_FRAME_EDGE = 100;
+
+function getAspectRatio(width: unknown, height: unknown) {
+  if (
+    typeof width !== "number" ||
+    typeof height !== "number" ||
+    !Number.isFinite(width) ||
+    !Number.isFinite(height) ||
+    width <= 0 ||
+    height <= 0
+  ) {
+    return undefined;
+  }
+  return width / height;
+}
+
+function getImageFrameSize(
+  aspectRatio: number,
+  frameWidth = DEFAULT_COMPARE_NODE_WIDTH,
+) {
+  const maxContentWidth = Math.min(
+    MAX_FRAME_WIDTH - FRAME_INSET,
+    Math.floor((MAX_FRAME_HEIGHT - FRAME_INSET) * aspectRatio),
+  );
+  const minContentWidth = Math.ceil(
+    (MIN_IMAGE_FRAME_EDGE - FRAME_INSET) * Math.max(1, aspectRatio),
+  );
+  const width = Math.max(
+    1,
+    Math.min(
+      maxContentWidth,
+      Math.max(minContentWidth, Math.round(frameWidth - FRAME_INSET)),
+    ),
+  );
+  const height = Math.min(
+    MAX_FRAME_HEIGHT - FRAME_INSET,
+    Math.max(1, Math.round(width / aspectRatio)),
+  );
+  return { width: width + FRAME_INSET, height: height + FRAME_INSET };
+}
 
 function encodeCompareImageSource(source: CompareImageSource) {
   return [
@@ -48,6 +91,7 @@ function encodeCompareImageSource(source: CompareImageSource) {
     source.imageUrl ?? "",
     source.label,
     source.thumbnailRelativePath ?? "",
+    source.aspectRatio ?? "",
   ].join(COMPARE_IMAGE_KEY_SEPARATOR);
 }
 
@@ -60,12 +104,14 @@ function decodeCompareImageSource(
     imageUrl = "",
     label = slotLabel(fallbackSlot),
     thumbnailRelativePath = "",
+    aspectRatio = "",
   ] = key.split(COMPARE_IMAGE_KEY_SEPARATOR);
   return {
     slot: slot === "image2" ? "image2" : "image1",
     imageUrl: imageUrl || null,
     label,
     thumbnailRelativePath: thumbnailRelativePath || undefined,
+    aspectRatio: Number(aspectRatio) || undefined,
   };
 }
 
@@ -83,19 +129,21 @@ function buildCompareImageAsset(
 }
 
 const UI_TEXT = {
-  deleteNode: "删除图片对比节点",
   title: "图片对比",
   sliderMode: "滑块",
   toggleMode: "切换",
   image1: "图1",
   image2: "图2",
   emptyTitle: "连接两张图片开始对比",
-  emptyDescription:
-    "左侧上方接图1，左侧下方接图2。支持原图和生成图做前后对比。",
+  emptyDescription: "左上接图1，左下接图2",
   missingImage1: "等待连接图1",
   missingImage2: "等待连接图2",
-  sliderLabel: "对比滑块",
 } as const;
+
+const COMPARE_TOOLS = [
+  { mode: "slider", label: UI_TEXT.sliderMode, Icon: Columns2 },
+  { mode: "toggle", label: UI_TEXT.toggleMode, Icon: MousePointerClick },
+] as const;
 
 function clampSliderPosition(value: number) {
   if (Number.isNaN(value)) {
@@ -113,6 +161,7 @@ export const CompareNode = memo(function CompareNode({
   id,
   data,
   selected,
+  dragging,
 }: CompareNodeProps) {
   recordComponentRender("CompareNode");
   const connectedImageKeys = useCanvasStore(
@@ -149,12 +198,28 @@ export const CompareNode = memo(function CompareNode({
         const thumbnailRelativePath = getWorkspaceAssetThumbnailRelativePath(
           sourceNode.data?.imageAsset,
         );
+        const imageAsset = sourceNode.data?.imageAsset as
+          WorkspaceImageAsset | null | undefined;
+        const aspectRatio =
+          getAspectRatio(
+            imageAsset?.originalWidth,
+            imageAsset?.originalHeight,
+          ) ??
+          getAspectRatio(
+            sourceNode.data?.imageNaturalWidth,
+            sourceNode.data?.imageNaturalHeight,
+          ) ??
+          getAspectRatio(
+            sourceNode.data?.imageWidth,
+            sourceNode.data?.imageHeight,
+          );
 
         bySlot.set(edge.targetHandle, {
           slot: edge.targetHandle,
           imageUrl,
           label,
           thumbnailRelativePath,
+          aspectRatio,
         });
       }
 
@@ -176,10 +241,10 @@ export const CompareNode = memo(function CompareNode({
       ];
     }),
   );
-  const { updateNodeData, deleteNode } = useCanvasStore(
+  const { updateNodeData, isResizing } = useCanvasStore(
     useShallow((s) => ({
       updateNodeData: s.updateNodeData,
-      deleteNode: s.deleteNode,
+      isResizing: Boolean(getCanvasNodeById(s.nodes, id)?.resizing),
     })),
   );
   const runTracked = useHistoryStore((s) => s.runTracked);
@@ -207,8 +272,56 @@ export const CompareNode = memo(function CompareNode({
   const hasImage1 = Boolean(connectedImages.image1.imageUrl);
   const hasImage2 = Boolean(connectedImages.image2.imageUrl);
   const hasBothImages = hasImage1 && hasImage2;
-  const activeImage =
-    activeSlot === "image2" ? connectedImages.image2 : connectedImages.image1;
+  const previewSlot = hasBothImages
+    ? activeSlot
+    : hasImage1
+      ? "image1"
+      : "image2";
+  const previewImage = connectedImages[previewSlot];
+  const { imageUrl: frameImageUrl, aspectRatio: storedAspectRatio } =
+    mode === "slider" && hasImage1 ? connectedImages.image1 : previewImage;
+  const [loadedImage, setLoadedImage] = useState<{
+    imageUrl: string;
+    aspectRatio: number;
+  } | null>(null);
+  const frameAspectRatio = frameImageUrl
+    ? (storedAspectRatio ??
+      (loadedImage?.imageUrl === frameImageUrl
+        ? loadedImage.aspectRatio
+        : undefined))
+    : undefined;
+  const minFrameSize = frameAspectRatio
+    ? getImageFrameSize(frameAspectRatio, 0)
+    : { width: 320, height: 260 };
+
+  useEffect(() => {
+    if (!frameImageUrl || storedAspectRatio) return;
+
+    let cancelled = false;
+    void loadImageDimensions(frameImageUrl)
+      .then(({ width, height }) => {
+        const aspectRatio = getAspectRatio(width, height);
+        if (!cancelled && aspectRatio) {
+          setLoadedImage({ imageUrl: frameImageUrl, aspectRatio });
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [frameImageUrl, storedAspectRatio]);
+
+  useEffect(() => {
+    if (!frameAspectRatio || dragging || isResizing) return;
+
+    const node = getCanvasNodeById(useCanvasStore.getState().nodes, id);
+    if (node?.type !== "compareNode" || node.dragging || node.resizing) return;
+
+    const size = getImageFrameSize(frameAspectRatio, node.width);
+    if (size.width !== node.width || size.height !== node.height) {
+      updateNodeData(id, size);
+    }
+  }, [dragging, frameAspectRatio, id, isResizing, updateNodeData]);
 
   const setMode = (nextMode: CompareMode) => {
     runTracked(() => updateNodeData(id, { mode: nextMode }));
@@ -269,26 +382,63 @@ export const CompareNode = memo(function CompareNode({
       data-testid={`node-${id}`}
       className={getNodeShellClassName({ selected })}
     >
-      <NodeDeleteButton
-        id={id}
-        selected={selected}
-        ariaLabel={UI_TEXT.deleteNode}
-        onDelete={() => runTracked(() => deleteNode(id))}
-      />
-
       <NodeResizerPreset
         selected={selected}
-        minWidth={320}
-        minHeight={260}
-        maxWidth={960}
-        maxHeight={760}
+        minWidth={minFrameSize.width}
+        minHeight={minFrameSize.height}
+        maxWidth={MAX_FRAME_WIDTH}
+        maxHeight={MAX_FRAME_HEIGHT}
+        keepAspectRatio={Boolean(frameAspectRatio)}
         hideVisuals
       />
+
+      <NodeHeader
+        variant="floating"
+        constrainToNode
+        icon={<ArrowLeftRight aria-hidden="true" />}
+        title={UI_TEXT.title}
+        titleClassName="text-xs font-medium leading-5"
+      />
+
+      {selected ? (
+        <StableNodeToolbar
+          position={Position.Top}
+          offset={getEditableImageToolbarOffset}
+          hideWhenNodeOffscreen
+          hideWhenNodeDragging
+        >
+          <div
+            role="toolbar"
+            aria-label="图片对比模式"
+            className={`nodrag nopan flex items-center gap-1 p-[5px] ${themeClasses.nodeToolbarPanel}`}
+            onPointerDown={stopCanvasGesture}
+            onMouseDown={stopCanvasGesture}
+          >
+            {COMPARE_TOOLS.map(({ mode: option, label, Icon }) => (
+              <button
+                key={option}
+                type="button"
+                onClick={(event) => {
+                  stopCanvasGesture(event);
+                  if (mode !== option) setMode(option);
+                }}
+                className={`${themeClasses.nodeToolbarButton} h-7 w-7 aria-pressed:border-[var(--accent-violet-muted)] aria-pressed:bg-[var(--accent-violet-soft)] aria-pressed:text-[var(--accent-violet-strong)]`}
+                aria-label={label}
+                aria-pressed={mode === option}
+                title={label}
+              >
+                <Icon aria-hidden="true" className="h-3.5 w-3.5" />
+              </button>
+            ))}
+          </div>
+        </StableNodeToolbar>
+      ) : null}
 
       <Handle
         type="target"
         position={Position.Left}
         id="image1"
+        aria-label="图1输入"
         style={{ top: "32%" }}
         className="handle-orb-anchor !w-[18px] !h-[18px] !rounded-full !border-0 !bg-transparent !p-0"
       >
@@ -303,6 +453,7 @@ export const CompareNode = memo(function CompareNode({
         type="target"
         position={Position.Left}
         id="image2"
+        aria-label="图2输入"
         style={{ top: "70%" }}
         className="handle-orb-anchor !w-[18px] !h-[18px] !rounded-full !border-0 !bg-transparent !p-0"
       >
@@ -313,57 +464,17 @@ export const CompareNode = memo(function CompareNode({
         </span>
       </Handle>
 
-      <NodeHeader
-        icon={
-          <ArrowLeftRight className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-        }
-        title={UI_TEXT.title}
-        right={
-          <div
-            className="nodrag nopan flex items-center gap-1"
-            onPointerDown={stopCanvasGesture}
-            onMouseDown={stopCanvasGesture}
-          >
-            <button
-              type="button"
-              onClick={(event) => {
-                stopCanvasGesture(event);
-                setMode("slider");
-              }}
-              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10px] transition ${
-                mode === "slider"
-                  ? themeClasses.nodeSegmentButtonActive
-                  : themeClasses.nodeSegmentButton
-              }`}
-              title={UI_TEXT.sliderMode}
-            >
-              <Columns2 className="h-3 w-3" />
-            </button>
-            <button
-              type="button"
-              onClick={(event) => {
-                stopCanvasGesture(event);
-                setMode("toggle");
-              }}
-              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10px] transition ${
-                mode === "toggle"
-                  ? themeClasses.nodeSegmentButtonActive
-                  : themeClasses.nodeSegmentButton
-              }`}
-              title={UI_TEXT.toggleMode}
-            >
-              <MousePointerClick className="h-3 w-3" />
-            </button>
-          </div>
-        }
-      />
-
-      <div className="flex min-h-0 flex-1 flex-col p-2">
+      <div
+        className="flex min-h-0 flex-1 flex-col"
+        style={{ padding: FRAME_PADDING }}
+      >
         <div
           ref={stageRef}
-          className={`relative min-h-0 flex-1 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--control-bg)] ${
-            mode === "slider" && hasBothImages ? "nodrag nopan select-none" : ""
-          }`}
+          className={`relative min-h-0 flex-1 overflow-hidden rounded-[7px] ${
+            hasBothImages
+              ? "nodrag nopan select-none"
+              : "node-drag-handle cursor-grab active:cursor-grabbing"
+          } ${mode === "slider" && hasBothImages ? "cursor-col-resize" : ""}`}
           style={
             {
               "--compare-slider-position": `${sliderPosition}%`,
@@ -386,15 +497,17 @@ export const CompareNode = memo(function CompareNode({
           }
         >
           {!hasImage1 && !hasImage2 ? (
-            <div className="flex h-full items-center justify-center px-6 text-center">
-              <div>
-                <p className="text-sm font-medium text-[var(--text-primary)]">
-                  {UI_TEXT.emptyTitle}
-                </p>
-                <p className="mt-2 text-xs leading-5 text-[var(--text-muted)]">
-                  {UI_TEXT.emptyDescription}
-                </p>
-              </div>
+            <div className="flex h-full select-none flex-col items-center justify-center gap-3 px-6 text-center text-[var(--text-muted)]">
+              <ArrowLeftRight
+                aria-hidden="true"
+                className="h-10 w-10 opacity-40"
+                strokeWidth={1.5}
+              />
+              <p className="text-xs leading-5">
+                {UI_TEXT.emptyTitle}
+                <br />
+                {UI_TEXT.emptyDescription}
+              </p>
             </div>
           ) : mode === "slider" && hasBothImages ? (
             <>
@@ -421,9 +534,18 @@ export const CompareNode = memo(function CompareNode({
                 />
               </div>
               <div
-                className="pointer-events-none absolute inset-y-0 w-px bg-[var(--accent-violet-strong)] shadow-[0_0_0_1px_var(--accent-violet-soft),0_0_18px_var(--accent-violet-glow)]"
+                className="pointer-events-none absolute inset-y-0 w-px bg-white/90 shadow-[0_0_0_1px_rgba(0,0,0,0.24)]"
                 style={{ left: "var(--compare-slider-position)" }}
               />
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute top-1/2 flex size-6 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-black/10 bg-white text-zinc-700 shadow-md"
+                style={{
+                  left: "clamp(12px, var(--compare-slider-position), calc(100% - 12px))",
+                }}
+              >
+                <ArrowLeftRight className="size-3.5" />
+              </span>
             </>
           ) : (
             <div
@@ -431,38 +553,31 @@ export const CompareNode = memo(function CompareNode({
               onClick={hasBothImages ? handleTogglePreview : undefined}
               onPointerDown={hasBothImages ? stopCanvasGesture : undefined}
             >
-              {activeImage.imageUrl ? (
-                <CanvasImagePreview
-                  src={activeImage.imageUrl}
-                  alt={slotLabel(activeSlot)}
-                  imageAsset={buildCompareImageAsset(activeImage)}
-                  className="h-full w-full object-contain"
-                  draggable={false}
-                />
-              ) : (
-                <div className="flex h-full items-center justify-center px-6 text-center text-xs text-[var(--text-muted)]">
-                  {activeSlot === "image1"
-                    ? UI_TEXT.missingImage1
-                    : UI_TEXT.missingImage2}
-                </div>
-              )}
+              <CanvasImagePreview
+                src={previewImage.imageUrl ?? ""}
+                alt={slotLabel(previewSlot)}
+                imageAsset={buildCompareImageAsset(previewImage)}
+                className="h-full w-full object-contain"
+                draggable={false}
+              />
 
               {hasBothImages ? (
                 <button
                   type="button"
                   onPointerDown={stopCanvasGesture}
                   onClick={handleTogglePreview}
-                  className="nodrag nopan absolute bottom-3 right-3 z-10 inline-flex h-11 w-11 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--panel-bg-strong)] text-[var(--text-secondary)] shadow-[var(--shadow-panel)] backdrop-blur transition hover:border-[var(--accent-violet-muted)] hover:bg-[var(--accent-violet-soft)] hover:text-[var(--accent-violet-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-violet-soft)]"
-                  aria-label="切换查看"
+                  className="absolute bottom-3 right-3 inline-flex h-7 items-center gap-1.5 rounded-md bg-black/50 px-2 text-[10px] font-medium text-white backdrop-blur-sm transition-colors hover:bg-black/75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/70"
+                  aria-label={`当前${slotLabel(previewSlot)}，切换查看另一张图`}
                   title="切换查看"
                 >
-                  {activeSlot === "image1" ? (
-                    <Eye className="h-[18px] w-[18px]" strokeWidth={1.75} />
-                  ) : (
-                    <EyeOff className="h-[18px] w-[18px]" strokeWidth={1.75} />
-                  )}
+                  {slotLabel(previewSlot)}
+                  <ArrowLeftRight aria-hidden="true" className="size-3.5" />
                 </button>
-              ) : null}
+              ) : (
+                <span className="pointer-events-none absolute bottom-3 right-3 select-none whitespace-nowrap rounded-md bg-black/50 px-2 py-1 text-[10px] font-medium leading-none text-white backdrop-blur-sm">
+                  {hasImage1 ? UI_TEXT.missingImage2 : UI_TEXT.missingImage1}
+                </span>
+              )}
             </div>
           )}
         </div>

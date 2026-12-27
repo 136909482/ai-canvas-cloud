@@ -128,7 +128,9 @@ export function extractNodeAssetReferences(
     if (primaryAssetId) {
       addReference(
         primaryAssetId,
-        getPrimaryReferenceRole(node.nodeType, value, path),
+        node.data.model === "manual-mask"
+          ? "mask"
+          : getPrimaryReferenceRole(node.nodeType, value, path),
       );
     }
 

@@ -8,6 +8,10 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   resolve: {
     alias: {
+      "@ai-canvas-cloud/contracts/chat-protocol": path.resolve(
+        __dirname,
+        "../../packages/contracts/src/chatProtocol.ts",
+      ),
       "@ai-canvas-cloud/contracts/http": path.resolve(
         __dirname,
         "../../packages/contracts/src/http.ts",

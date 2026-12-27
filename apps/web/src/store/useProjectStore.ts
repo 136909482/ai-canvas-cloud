@@ -44,11 +44,14 @@ import {
   normalizeProjectName,
 } from "@/store/projectRecords";
 import { isProjectVersionConflictError } from "@/platform/errors";
+import { createSerialSaveQueue } from "@/features/projectManager/serialSave";
 import type { ProjectRecord, ProjectSnapshot } from "@/types";
 
 type SaveProjectResult = "saved" | "storage-required" | "no-project";
 
 let manualSaveInFlight: Promise<SaveProjectResult> | null = null;
+const enqueueProjectSave = createSerialSaveQueue();
+let projectSaveSession = 0;
 
 export interface ProjectPersistenceConflict {
   projectId: string;
@@ -75,7 +78,9 @@ interface ProjectStore {
   syncActiveWorkingSnapshot: () => void;
   reloadFromWorkspace: () => Promise<void>;
   resolveActiveProjectAssetUrls: () => Promise<void>;
-  persistWorkspaceFile: () => Promise<SaveProjectResult>;
+  persistWorkspaceFile: (options?: {
+    checkpoint?: boolean;
+  }) => Promise<SaveProjectResult>;
   saveActiveProject: () => Promise<SaveProjectResult>;
   createProject: (name?: string) => Promise<string | null>;
   duplicateProject: (projectId: string) => Promise<string | null>;
@@ -360,6 +365,8 @@ export const useProjectStore = create<ProjectStore>()((set, get) => {
     isReady: false,
 
     resetForSession: () => {
+      projectSaveSession++;
+      manualSaveInFlight = null;
       platformBridge.resetSessionCache();
       resetWorkspaceToEmpty();
       useHistoryStore.getState().clearHistory();
@@ -419,86 +426,94 @@ export const useProjectStore = create<ProjectStore>()((set, get) => {
       await resolveWorkspaceNodeAssetUrls();
     },
 
-    persistWorkspaceFile: async () => {
-      const state = get();
-      const projectId = state.activeProjectId;
-      const project = state.projects.find((item) => item.id === projectId);
+    persistWorkspaceFile: (options) => {
+      const session = projectSaveSession;
+      return enqueueProjectSave(async () => {
+        if (session !== projectSaveSession) return "no-project";
+        const state = get();
+        const projectId = state.activeProjectId;
+        const project = state.projects.find((item) => item.id === projectId);
 
-      if (!projectId || !project) {
-        return "no-project";
-      }
+        if (!projectId || !project) {
+          return "no-project";
+        }
 
-      if (!isStorageConfigured()) {
-        return "storage-required";
-      }
+        if (!isStorageConfigured()) {
+          return "storage-required";
+        }
 
-      set({ isPersisting: true, lastPersistenceError: null });
+        set({ isPersisting: true, lastPersistenceError: null });
 
-      try {
-        const stats = { thumbnailBackfillCount: 0 };
-        const snapshot = sanitizeProjectSnapshotForPersistence(
-          await prepareSnapshotAssetMetadata(takeWorkspaceSnapshot(), {
-            updateLiveCanvas: true,
-            stats,
-          }),
-        );
-        await platformBridge.saveWorkspaceProject({
-          project: sanitizeProjectRecordForPersistence({
-            ...project,
-            workingSnapshot: cloneProjectSnapshot(snapshot),
-          }),
-          activeProjectId: state.activeProjectId,
-          lastOpenedProjectId: state.lastOpenedProjectId,
-        });
-        const persistedAt = Date.now();
-        const serializedSnapshot = serializeProjectSnapshot(snapshot);
-
-        set((currentState) => ({
-          projects: currentState.projects.map((project) =>
-            project.id === projectId
-              ? {
-                  ...project,
-                  workingSnapshot: cloneProjectSnapshot(snapshot),
-                }
-              : project,
-          ),
-          persistedSnapshotByProjectId: {
-            ...currentState.persistedSnapshotByProjectId,
-            [projectId]: serializedSnapshot,
-          },
-          persistenceMetaByProjectId: {
-            ...currentState.persistenceMetaByProjectId,
-            [projectId]: {
-              at: persistedAt,
-              mode: "auto",
-            },
-          },
-          isPersisting: false,
-          lastPersistenceError: null,
-          persistenceConflictByProjectId: withoutProjectConflict(
-            currentState.persistenceConflictByProjectId,
-            projectId,
-          ),
-          lastThumbnailBackfillCount: stats.thumbnailBackfillCount,
-        }));
-
-        void platformBridge
-          .createProjectCheckpoint(projectId, {
-            checkpointType: "periodic",
-          })
-          .catch((error) =>
-            setProjectPersistenceError(error, "periodic-checkpoint"),
+        try {
+          const stats = { thumbnailBackfillCount: 0 };
+          const snapshot = sanitizeProjectSnapshotForPersistence(
+            await prepareSnapshotAssetMetadata(takeWorkspaceSnapshot(), {
+              updateLiveCanvas: true,
+              stats,
+            }),
           );
+          if (session !== projectSaveSession) return "no-project";
+          await platformBridge.saveWorkspaceProject({
+            project: sanitizeProjectRecordForPersistence({
+              ...project,
+              workingSnapshot: cloneProjectSnapshot(snapshot),
+            }),
+            activeProjectId: state.activeProjectId,
+            lastOpenedProjectId: state.lastOpenedProjectId,
+          });
+          if (session !== projectSaveSession) return "no-project";
+          const persistedAt = Date.now();
+          const serializedSnapshot = serializeProjectSnapshot(snapshot);
 
-        return "saved";
-      } catch (error) {
-        set({
-          isPersisting: false,
-          lastThumbnailBackfillCount: 0,
-        });
-        setProjectPersistenceError(error, "autosave");
-        throw error;
-      }
+          set((currentState) => ({
+            projects: currentState.projects.map((project) =>
+              project.id === projectId
+                ? {
+                    ...project,
+                    workingSnapshot: cloneProjectSnapshot(snapshot),
+                  }
+                : project,
+            ),
+            persistedSnapshotByProjectId: {
+              ...currentState.persistedSnapshotByProjectId,
+              [projectId]: serializedSnapshot,
+            },
+            persistenceMetaByProjectId: {
+              ...currentState.persistenceMetaByProjectId,
+              [projectId]: {
+                at: persistedAt,
+                mode: "auto",
+              },
+            },
+            isPersisting: false,
+            lastPersistenceError: null,
+            persistenceConflictByProjectId: withoutProjectConflict(
+              currentState.persistenceConflictByProjectId,
+              projectId,
+            ),
+            lastThumbnailBackfillCount: stats.thumbnailBackfillCount,
+          }));
+
+          if (options?.checkpoint !== false)
+            void platformBridge
+              .createProjectCheckpoint(projectId, {
+                checkpointType: "periodic",
+              })
+              .catch((error) =>
+                setProjectPersistenceError(error, "periodic-checkpoint"),
+              );
+
+          return "saved";
+        } catch (error) {
+          if (session !== projectSaveSession) return "no-project";
+          set({
+            isPersisting: false,
+            lastThumbnailBackfillCount: 0,
+          });
+          setProjectPersistenceError(error, "autosave");
+          throw error;
+        }
+      });
     },
 
     saveActiveProject: () => {
@@ -506,7 +521,9 @@ export const useProjectStore = create<ProjectStore>()((set, get) => {
         return manualSaveInFlight;
       }
 
-      const save = (async () => {
+      const session = projectSaveSession;
+      const save = enqueueProjectSave(async () => {
+        if (session !== projectSaveSession) return "no-project";
         const state = get();
         const activeProject = state.projects.find(
           (project) => project.id === state.activeProjectId,
@@ -548,12 +565,15 @@ export const useProjectStore = create<ProjectStore>()((set, get) => {
             lastOpenedProjectId: state.activeProjectId,
           };
 
+          if (session !== projectSaveSession) return "no-project";
           await platformBridge.saveWorkspaceProject({
             project: sanitizeProjectRecordForPersistence(nextActiveProject),
             activeProjectId: nextState.activeProjectId,
             lastOpenedProjectId: nextState.lastOpenedProjectId,
           });
+          if (session !== projectSaveSession) return "no-project";
           await platformBridge.createProjectCheckpoint(state.activeProjectId);
+          if (session !== projectSaveSession) return "no-project";
 
           const serializedSnapshot = serializeProjectSnapshot(snapshot);
 
@@ -584,6 +604,7 @@ export const useProjectStore = create<ProjectStore>()((set, get) => {
           }));
           return "saved";
         } catch (error) {
+          if (session !== projectSaveSession) return "no-project";
           set({
             isPersisting: false,
             lastThumbnailBackfillCount: 0,
@@ -591,7 +612,7 @@ export const useProjectStore = create<ProjectStore>()((set, get) => {
           setProjectPersistenceError(error, "manual-save");
           throw error;
         }
-      })();
+      });
 
       manualSaveInFlight = save;
       const clearManualSave = () => {

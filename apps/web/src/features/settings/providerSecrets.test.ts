@@ -16,6 +16,7 @@ test("workspace config has no provider fields to redact", () => {
       themeMode: "dark" as const,
       canvasPerformanceMode: "quality" as const,
       canvasGridEnabled: true,
+      canvasEdgesEnabled: true,
       edgeStyle: "animated" as const,
       lowQualityPreviewEnabled: true,
     },

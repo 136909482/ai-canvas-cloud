@@ -37,7 +37,7 @@ import { useSettingsStore } from "@/store/useSettingsStore";
 import type { AppNodeProps, InteriorRefurnishBinding } from "@/types";
 import { InlineSelect, type InlineSelectOption } from "../InlineSelect";
 import { NodeModelSelector } from "../NodeModelSelector";
-import { NodeDeleteButton, NodeHeader, NodeResizerPreset } from "../nodeShell";
+import { NodeHeader, NodeResizerPreset } from "../nodeShell";
 import { getNodeShellClassName } from "../nodeShellClassName";
 
 type Props = AppNodeProps<"interiorRefurnishNode">;
@@ -61,12 +61,11 @@ export const InteriorRefurnishNode = memo(function InteriorRefurnishNode({
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const autoResizeEnabledRef = useRef<boolean | null>(null);
-  const { nodes, updateNodeData, onNodesChange, deleteNode } = useCanvasStore(
+  const { nodes, updateNodeData, onNodesChange } = useCanvasStore(
     useShallow((state) => ({
       nodes: state.nodes,
       updateNodeData: state.updateNodeData,
       onNodesChange: state.onNodesChange,
-      deleteNode: state.deleteNode,
     })),
   );
   const runTracked = useHistoryStore((state) => state.runTracked);
@@ -106,7 +105,11 @@ export const InteriorRefurnishNode = memo(function InteriorRefurnishNode({
         officialGenerationEnabled:
           officialRuntime.preferences?.effectiveEnabled,
       }),
-    [config, data.recognitionModel, officialRuntime.preferences?.effectiveEnabled],
+    [
+      config,
+      data.recognitionModel,
+      officialRuntime.preferences?.effectiveEnabled,
+    ],
   );
   const imageSelection = useMemo(
     () =>
@@ -249,12 +252,6 @@ export const InteriorRefurnishNode = memo(function InteriorRefurnishNode({
           updateNodeData(id, { autoResizeHeight: null });
         }}
         hideVisuals
-      />
-      <NodeDeleteButton
-        id={id}
-        selected={selected}
-        ariaLabel="删除 AI 换软装节点"
-        onDelete={() => runTracked(() => deleteNode(id))}
       />
       <Handle
         type="target"

@@ -200,7 +200,11 @@ export function recoverTaskAfterSnapshotLoad(
     };
   }
 
-  if (sanitizedTask.status === "running" && sanitizedTask.remoteTaskId) {
+  if (
+    sanitizedTask.remoteTaskId &&
+    (sanitizedTask.status === "running" ||
+      (sanitizedTask.status === "queued" && sanitizedTask.phase === "polling"))
+  ) {
     return {
       ...sanitizedTask,
       status: "queued",

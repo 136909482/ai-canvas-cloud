@@ -7,7 +7,7 @@ import {
 } from "./routeInventory.ts";
 
 test("public route inventory is complete, unique, and grouped", () => {
-  assert.equal(PUBLIC_ROUTE_INVENTORY.length, 80);
+  assert.equal(PUBLIC_ROUTE_INVENTORY.length, 88);
   assert.equal(
     new Set(PUBLIC_ROUTE_INVENTORY.map(publicRouteKey)).size,
     PUBLIC_ROUTE_INVENTORY.length,
@@ -44,12 +44,12 @@ test("public route inventory is complete, unique, and grouped", () => {
       telemetry: 1,
       "task-records": 2,
       announcements: 2,
-      assets: 5,
+      assets: 12,
       migrations: 14,
       projects: 14,
       settings: 2,
       community: 9,
-      "official-generation": 8,
+      "official-generation": 9,
       credits: 3,
     },
   );

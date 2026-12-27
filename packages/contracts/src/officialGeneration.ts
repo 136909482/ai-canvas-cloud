@@ -1,3 +1,11 @@
+import {
+  isGeminiImageModel,
+  isGptImageModelId,
+  resolveImageApiProtocol,
+  type ImageApiProtocol,
+  type ImageApiProtocolSetting,
+} from "./imageProtocol.js";
+
 export type OfficialImageResolution = "1K" | "2K" | "4K";
 export type OfficialModelStatus = "active" | "disabled";
 export type OfficialProviderProtocol = "openai-compatible" | "dashscope";
@@ -16,16 +24,17 @@ export const OFFICIAL_IMAGE_TEMPLATE_LABELS = {
 export function resolveOfficialImageParameterTemplate(
   setting: OfficialImageParameterTemplateSetting | undefined,
   modelId: string,
+  protocol: ImageApiProtocolSetting = "openai-images",
 ): OfficialImageParameterTemplate {
+  // Only Images supports the GPT quality and background controls.
+  if (resolveImageApiProtocol(modelId, protocol) !== "openai-images") {
+    if (setting === "generic" || setting === "nano-banana") return setting;
+    return isGeminiImageModel(modelId) ? "nano-banana" : "generic";
+  }
   if (setting && setting !== "auto") return setting;
   const normalized = modelId.trim().toLowerCase();
-  if (/(?:^|[-_/])gpt[-_]?image(?:[-_/]|$)/.test(normalized))
-    return "gpt-image";
-  if (
-    /nano[-_ ]?banana/.test(normalized) ||
-    (normalized.includes("gemini") && normalized.includes("image"))
-  )
-    return "nano-banana";
+  if (isGptImageModelId(normalized)) return "gpt-image";
+  if (isGeminiImageModel(normalized)) return "nano-banana";
   return "generic";
 }
 
@@ -49,6 +58,12 @@ export interface OfficialModelSummary {
   id: string;
   name: string;
   parameterTemplate?: OfficialImageParameterTemplate;
+  optionsByResolution?: Partial<
+    Record<
+      keyof OfficialModelPrices,
+      { qualityAndBackground: boolean; mask: boolean }
+    >
+  >;
   capabilities: {
     generate: boolean;
     edit: boolean;
@@ -60,6 +75,20 @@ export interface OfficialModelSummary {
 export interface OfficialModelsResponse {
   preferences: OfficialGenerationPreferences;
   models: OfficialModelSummary[];
+}
+
+export interface OfficialModelHealth {
+  id: string;
+  name: string;
+  /** Percent of successful terminal requests. Null means no observations. */
+  successRate: number | null;
+  /** 24 consecutive one-hour periods ending at asOf, oldest first. */
+  hours: (number | null)[];
+}
+
+export interface OfficialModelHealthResponse {
+  asOf: string;
+  models: OfficialModelHealth[];
 }
 
 export type CreditLedgerEntryType =
@@ -157,9 +186,17 @@ export interface AdminOfficialProviderSummary {
   displayName: string;
   protocol: OfficialProviderProtocol;
   baseUrl: string;
+  status: "active" | "disabled";
+  imageModelCount: number;
+  chatModelCount: number;
+  linkedChatModels: { id: string; name: string }[];
   credentialsConfigured: boolean;
   createdAt: string;
 }
+
+export type AdminDeleteOfficialModelRequest =
+  | { providerRevisionId: string; kind: "image"; expectedUpdatedAt: string }
+  | { providerRevisionId: string; kind: "chat" };
 
 export interface AdminCreateOfficialProviderRequest {
   displayName: string;
@@ -168,22 +205,92 @@ export interface AdminCreateOfficialProviderRequest {
   apiKey: string;
 }
 
+export type AdminUpdateOfficialProviderRequest = Omit<
+  AdminCreateOfficialProviderRequest,
+  "apiKey"
+> & { apiKey?: string };
+
 export interface AdminOfficialProviderModelOption {
   id: string;
   name: string | null;
 }
 
+export interface AdminImageChannel {
+  providerRevisionId: string;
+  upstreamModelId: string;
+  imageApiProtocol: ImageApiProtocolSetting;
+  parameterTemplate: OfficialImageParameterTemplateSetting;
+  enabled: boolean;
+}
+
+export interface AdminImageAttempt {
+  priority: number;
+  providerName: string;
+  imageApiProtocol: ImageApiProtocol;
+  status: "running" | "failed" | "succeeded" | "skipped";
+  startedAt: string;
+  completedAt: string | null;
+  httpStatus: number | null;
+  reason: string | null;
+}
+
+export interface AdminImageTaskLog extends Pick<
+  OfficialGenerationTask,
+  | "id"
+  | "modelName"
+  | "resolution"
+  | "operationType"
+  | "price"
+  | "status"
+  | "failureCategory"
+  | "createdAt"
+  | "startedAt"
+  | "completedAt"
+> {
+  userNo: string | null;
+  billingStatus: "reserved" | "captured" | "released";
+  attempts: AdminImageAttempt[];
+}
+
+export const ADMIN_IMAGE_TASK_PAGE_SIZE = 20;
+export const ADMIN_IMAGE_TASK_MAX_PAGE = 10_000;
+
+export interface AdminImageTaskQuery {
+  detailId?: string;
+  page?: number;
+  keyword?: string;
+  status?: OfficialGenerationTaskStatus;
+  withFailures?: boolean;
+  skipTotal?: boolean;
+}
+export interface AdminImageTaskPage {
+  detail?: AdminImageTaskLog | null;
+  items: AdminImageTaskLog[];
+  total: number | null;
+}
+
 export interface AdminOfficialModel extends OfficialModelSummary {
+  primaryEnabled?: boolean;
+  fallbackChannels?: AdminImageChannel[];
+  imageApiProtocolSetting: ImageApiProtocolSetting;
+  imageApiProtocol: ImageApiProtocol;
   parameterTemplateSetting?: OfficialImageParameterTemplateSetting;
   providerRevisionId: string;
   providerName: string;
   upstreamModelId: string;
   status: OfficialModelStatus;
+  archivedAt: string | null;
   createdAt: string;
   updatedAt: string;
 }
 
+export type AdminUpdateOfficialModelRequest = { expectedUpdatedAt: string } & (
+  AdminUpsertOfficialModelRequest | { status: OfficialModelStatus }
+);
 export interface AdminUpsertOfficialModelRequest {
+  primaryEnabled?: boolean;
+  fallbackChannels?: AdminImageChannel[];
+  imageApiProtocol?: ImageApiProtocolSetting;
   parameterTemplate?: OfficialImageParameterTemplateSetting;
   providerRevisionId: string;
   publicName: string;

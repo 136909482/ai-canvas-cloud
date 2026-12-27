@@ -144,6 +144,7 @@ function request(
 
 function concretePath(path: string) {
   return path
+    .replace(":id", "123e4567-e89b-42d3-a456-426614174000")
     .replace(":userId", "user_123")
     .replace(":assetId", "123e4567-e89b-42d3-a456-426614174000")
     .replace(":announcementId", "123e4567-e89b-42d3-a456-426614174001")
@@ -152,9 +153,27 @@ function concretePath(path: string) {
 }
 
 function bodyFor(path: string) {
+  if (path.endsWith("/official-models/:id/delete"))
+    return {
+      providerRevisionId: "123e4567-e89b-42d3-a456-426614174001",
+      kind: "image",
+      expectedUpdatedAt: "2026-01-01T00:00:00.000Z",
+    };
+  if (/\/official-providers(?:\/:id)?$/.test(path))
+    return {
+      displayName: "Test provider",
+      protocol: "openai-compatible",
+      baseUrl: "https://example.com/v1",
+      apiKey: "test-only",
+    };
+  if (/^\/admin\/v1\/official-models\/[^/]+\/(archive|restore)$/.test(path))
+    return { expectedUpdatedAt: "2026-01-01T00:00:00.000Z" };
   if (/\/official-models(?:\/|$)/.test(path))
     return {
       providerRevisionId: "123e4567-e89b-42d3-a456-426614174000",
+      ...(path.endsWith("/:id")
+        ? { expectedUpdatedAt: "2026-01-01T00:00:00.000Z" }
+        : {}),
       publicName: "Test image model",
       upstreamModelId: "test-image",
       parameterTemplate: "nano-banana",
@@ -172,7 +191,10 @@ function bodyFor(path: string) {
   return {};
 }
 
-async function listen(options: { env?: string } = {}) {
+async function listen(
+  options: { env?: string } = {},
+  officialGenerationService = serviceProxy<AdminOfficialGenerationService>(),
+) {
   const serverOptions = {
     config: { ...config, ...options },
     adminService,
@@ -185,7 +207,7 @@ async function listen(options: { env?: string } = {}) {
     announcementService: serviceProxy<AdminAnnouncementService>(),
     communityModerationService: serviceProxy<AdminCommunityModerationService>(),
     systemUpdateService,
-    officialGenerationService: serviceProxy<AdminOfficialGenerationService>(),
+    officialGenerationService,
     logger,
     readinessChecks: {
       postgres: async () => ({ ok: true, latencyMs: 1 }),
@@ -241,13 +263,268 @@ test("Admin Fastify registers and serves the complete route inventory", async ()
   }
 });
 
-test("Admin official model templates accept supported choices and reject unknown settings", async () => {
+test("Admin provider changes require CSRF, a valid id and explicit lifecycle actions", async () => {
+  const actions: string[] = [];
+  const { server, port } = await listen(
+    {},
+    serviceProxy<AdminOfficialGenerationService>({
+      async setProviderEnabled(id, enabled) {
+        actions.push(`${id}/${enabled ? "enable" : "disable"}`);
+        return { id, status: enabled ? "active" : "disabled" } as Awaited<
+          ReturnType<AdminOfficialGenerationService["setProviderEnabled"]>
+        >;
+      },
+      async deleteModel(id, input) {
+        actions.push(`${id}/${input.kind}/${input.providerRevisionId}`);
+        return { ok: true };
+      },
+      async deleteProvider(id) {
+        actions.push(`${id}/delete`);
+        return { ok: true };
+      },
+    }),
+  );
+  try {
+    const id = "123e4567-e89b-42d3-a456-426614174000";
+    const path = `/admin/v1/official-providers/${id}`;
+    const options = {
+      method: "POST",
+      origin: "http://localhost:5174",
+      body: {},
+    };
+    const token = await request(port, { path: "/admin/v1/auth/csrf" });
+    const authorized = {
+      ...options,
+      csrf: JSON.parse(token.text).token,
+      cookie: token.headers["set-cookie"]?.[0]?.split(";")[0],
+    };
+    for (const action of ["disable", "enable", "delete"]) {
+      assert.equal(
+        (await request(port, { ...options, path: `${path}/${action}` })).status,
+        403,
+      );
+      assert.equal(
+        (await request(port, { ...authorized, path: `${path}/${action}` }))
+          .status,
+        200,
+      );
+    }
+    assert.deepEqual(actions, [
+      `${id}/disable`,
+      `${id}/enable`,
+      `${id}/delete`,
+    ]);
+    const deletion = `/admin/v1/official-models/${id}/delete`;
+    const binding = {
+      kind: "image",
+      expectedUpdatedAt: "2026-01-01T00:00:00.000Z",
+      providerRevisionId: "123e4567-e89b-42d3-a456-426614174001",
+    };
+    assert.equal(
+      (await request(port, { ...options, path: deletion, body: binding }))
+        .status,
+      403,
+    );
+    for (const invalid of [
+      {},
+      { ...binding, kind: "arbitrary" },
+      { ...binding, providerRevisionId: "invalid" },
+    ])
+      assert.equal(
+        (await request(port, { ...authorized, path: deletion, body: invalid }))
+          .status,
+        400,
+      );
+    assert.equal(
+      (await request(port, { ...authorized, path: deletion, body: binding }))
+        .status,
+      200,
+    );
+    assert.equal(actions.at(-1), `${id}/image/${binding.providerRevisionId}`);
+    assert.equal(
+      (
+        await request(port, {
+          ...authorized,
+          path: "/admin/v1/official-providers/invalid/delete",
+        })
+      ).status,
+      400,
+    );
+    const body = {
+      displayName: "Relay",
+      baseUrl: "https://example.test/v1",
+      protocol: "openai-compatible",
+    };
+    assert.equal(
+      (await request(port, { ...authorized, path, body })).status,
+      200,
+    );
+    assert.equal(
+      (
+        await request(port, {
+          ...authorized,
+          path: "/admin/v1/official-providers",
+          body,
+        })
+      ).status,
+      400,
+    );
+    assert.equal(
+      (
+        await request(port, {
+          ...authorized,
+          path,
+          body: { ...body, apiKey: "" },
+        })
+      ).status,
+      400,
+    );
+    assert.equal(
+      (
+        await request(port, {
+          ...authorized,
+          path,
+          body: { ...body, protocol: "invalid" },
+        })
+      ).status,
+      400,
+    );
+  } finally {
+    await closeAdminApiServer(server, 1000);
+  }
+});
+
+test("Admin official model archive actions require CSRF and dispatch by action", async () => {
+  const calls: [string, boolean][] = [];
+  const { server, port } = await listen(
+    {},
+    serviceProxy<AdminOfficialGenerationService>({
+      async setModelArchived(id, archived) {
+        calls.push([id, archived]);
+        return {
+          id,
+          status: "disabled",
+          archivedAt: archived ? new Date().toISOString() : null,
+        } as Awaited<
+          ReturnType<AdminOfficialGenerationService["setModelArchived"]>
+        >;
+      },
+    }),
+  );
+  try {
+    const id = "123e4567-e89b-42d3-a456-426614174000";
+    const path = `/admin/v1/official-models/${id}`;
+    const options = {
+      method: "POST",
+      origin: "http://localhost:5174",
+      body: { expectedUpdatedAt: "2026-01-01T00:00:00.000Z" },
+    };
+    assert.equal(
+      (await request(port, { ...options, path: `${path}/archive` })).status,
+      403,
+    );
+    const csrfResponse = await request(port, { path: "/admin/v1/auth/csrf" });
+    const csrf = JSON.parse(csrfResponse.text).token as string;
+    const cookie = csrfResponse.headers["set-cookie"]?.[0]?.split(";")[0];
+    assert(cookie);
+    const authorized = { ...options, csrf, cookie };
+    assert.equal(
+      (
+        await request(port, {
+          ...authorized,
+          path: "/admin/v1/official-models/invalid/archive",
+        })
+      ).status,
+      400,
+    );
+    for (const action of ["archive", "restore"]) {
+      const response = await request(port, {
+        ...authorized,
+        path: `${path}/${action}`,
+      });
+      assert.equal(response.status, 200, response.text);
+      assert.equal(
+        Boolean(JSON.parse(response.text).archivedAt),
+        action === "archive",
+      );
+    }
+    assert.deepEqual(calls, [
+      [id, true],
+      [id, false],
+    ]);
+  } finally {
+    await closeAdminApiServer(server, 1_000);
+  }
+});
+
+test("Admin official model templates and image protocols accept supported choices and reject unknown settings", async () => {
   const { server, port } = await listen();
   try {
     const csrfResponse = await request(port, { path: "/admin/v1/auth/csrf" });
     const csrf = JSON.parse(csrfResponse.text).token as string;
     const cookie = csrfResponse.headers["set-cookie"]?.[0]?.split(";")[0];
     assert(cookie);
+    for (const [query, expected] of [
+      ["page=1&withFailures=true&status=failed", 200],
+      ["page=10000", 200],
+      ["page=10001", 400],
+      ["page=9999999", 400],
+      ["detailId=invalid", 400],
+      ["detailId=123e4567-e89b-42d3-a456-426614174000", 200],
+      ["page=-1", 400],
+      ["status=other", 400],
+      ["withFailures=1", 400],
+    ] as const) {
+      assert.equal(
+        (
+          await request(port, {
+            path: "/admin/v1/official-image-tasks?" + query,
+          })
+        ).status,
+        expected,
+      );
+    }
+    for (const [patch, expected] of [
+      [{ status: "active" }, 400],
+      [
+        { status: "disabled", expectedUpdatedAt: "2026-12-24T00:00:00.000Z" },
+        200,
+      ],
+      [{ status: "disabled", expectedUpdatedAt: "invalid" }, 400],
+    ] as const) {
+      const response = await request(port, {
+        path: "/admin/v1/official-models/123e4567-e89b-42d3-a456-426614174000",
+        method: "POST",
+        origin: "http://localhost:5174",
+        csrf,
+        cookie,
+        body: patch,
+      });
+      assert.equal(response.status, expected, response.text);
+    }
+    for (const enabled of [true, false, "false"]) {
+      const response = await request(port, {
+        path: "/admin/v1/official-models",
+        method: "POST",
+        origin: "http://localhost:5174",
+        csrf,
+        cookie,
+        body: {
+          ...bodyFor("/official-models"),
+          primaryEnabled: true,
+          fallbackChannels: [
+            {
+              providerRevisionId: "21111111-1111-4111-8111-111111111111",
+              upstreamModelId: "test",
+              enabled,
+              imageApiProtocol: "auto",
+              parameterTemplate: "auto",
+            },
+          ],
+        },
+      });
+      assert.equal(response.status, typeof enabled === "boolean" ? 201 : 400);
+    }
     for (const parameterTemplate of [
       "auto",
       "generic",
@@ -267,6 +544,23 @@ test("Admin official model templates accept supported choices and reject unknown
         response.status,
         parameterTemplate === "invalid" ? 400 : 201,
       );
+    }
+    for (const imageApiProtocol of [
+      "auto",
+      "gemini-generate-content",
+      "openai-images",
+      "openai-chat-completions",
+      "invalid",
+    ]) {
+      const response = await request(port, {
+        path: "/admin/v1/official-models",
+        method: "POST",
+        origin: "http://localhost:5174",
+        csrf,
+        cookie,
+        body: { ...bodyFor("/official-models"), imageApiProtocol },
+      });
+      assert.equal(response.status, imageApiProtocol === "invalid" ? 400 : 201);
     }
   } finally {
     await closeAdminApiServer(server, 1_000);
@@ -299,5 +593,34 @@ test("Admin Fastify keeps writes behind CSRF and docs outside production", async
     );
   } finally {
     await closeAdminApiServer(production.server, 1_000);
+  }
+});
+
+test("deferred official chat administration routes remain unavailable", async () => {
+  const { server, port } = await listen();
+  try {
+    const csrfResponse = await request(port, { path: "/admin/v1/auth/csrf" });
+    const csrf = JSON.parse(csrfResponse.text).token as string;
+    const cookie = csrfResponse.headers["set-cookie"]?.[0]?.split(";")[0];
+    for (const [method, path] of [
+      ["GET", "/admin/v1/official-chat-models"],
+      ["POST", "/admin/v1/official-chat-models"],
+      [
+        "POST",
+        "/admin/v1/official-chat-models/123e4567-e89b-42d3-a456-426614174000",
+      ],
+    ]) {
+      const response = await request(port, {
+        method,
+        path,
+        cookie,
+        csrf,
+        origin: "http://localhost:5174",
+        ...(method === "POST" ? { body: {} } : {}),
+      });
+      assert.equal(response.status, 404, `${method} ${path}`);
+    }
+  } finally {
+    await closeAdminApiServer(server, 1_000);
   }
 });

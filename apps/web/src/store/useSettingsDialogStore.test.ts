@@ -8,14 +8,15 @@ import {
 test("Vault and cloud task-record settings are exposed", () => {
   assert.deepEqual(EXPOSED_SETTINGS_CATEGORY_IDS, [
     "account",
-    "community",
     "devices",
     "models",
     "credits",
-    "storage",
+    "modelHealth",
     "canvas",
     "appearance",
+    "storage",
     "tasks",
+    "community",
   ]);
 
   const store = useSettingsDialogStore.getState();
@@ -24,5 +25,16 @@ test("Vault and cloud task-record settings are exposed", () => {
   assert.equal(useSettingsDialogStore.getState().activeCategory, "models");
   store.setActiveCategory("tasks");
   assert.equal(useSettingsDialogStore.getState().activeCategory, "tasks");
-  useSettingsDialogStore.getState().close();
+  store.close();
+  store.open();
+  assert.equal(useSettingsDialogStore.getState().showDirectory, true);
+  assert.equal(useSettingsDialogStore.getState().activeCategory, "tasks");
+  store.setActiveCategory("tasks");
+  assert.equal(useSettingsDialogStore.getState().showDirectory, false);
+  store.backToDirectory();
+  assert.equal(useSettingsDialogStore.getState().showDirectory, true);
+  store.open("credits");
+  assert.equal(useSettingsDialogStore.getState().showDirectory, false);
+  assert.equal(useSettingsDialogStore.getState().activeCategory, "credits");
+  store.close();
 });

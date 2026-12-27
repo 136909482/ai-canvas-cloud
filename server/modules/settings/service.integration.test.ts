@@ -86,11 +86,12 @@ test(
 
       await service.update({ canvasPerformanceMode: "performance" }, actorA);
       const updatedA = await service.update(
-        { lowQualityPreviewEnabled: false },
+        { lowQualityPreviewEnabled: false, canvasEdgesEnabled: false },
         actorA,
       );
       assert.equal(updatedA.settings?.canvasPerformanceMode, "performance");
       assert.equal(updatedA.settings?.lowQualityPreviewEnabled, false);
+      assert.equal(updatedA.settings?.canvasEdgesEnabled, false);
       const raw = await pool.query<{ ui_state_json: Record<string, unknown> }>(
         `SELECT ui_state_json FROM workspace_user_state
          WHERE workspace_id = $1 AND user_id = 'settings-user-a'`,
@@ -104,6 +105,14 @@ test(
       });
       await service.update({ themeMode: "light" }, actorB);
       assert.equal((await service.get(actorA)).settings?.themeMode, "dark");
+      assert.equal(
+        (await service.get(actorA)).settings?.canvasEdgesEnabled,
+        false,
+      );
+      assert.equal(
+        (await service.get(actorB)).settings?.canvasEdgesEnabled,
+        true,
+      );
       await assert.rejects(
         () =>
           service.get({

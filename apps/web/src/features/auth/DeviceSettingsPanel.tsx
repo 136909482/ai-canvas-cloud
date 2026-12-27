@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { DeviceSummary } from "@ai-canvas-cloud/contracts";
 import {
   Laptop,
@@ -15,6 +15,11 @@ import {
   getDevicePresentation,
 } from "./devicePresentation";
 import { useAuthStore } from "./useAuthStore";
+import {
+  SettingsGroup,
+  SettingsEmpty,
+} from "@/components/toolbar/SettingsLayout";
+import { SettingsConfirm } from "@/components/toolbar/SettingsSubdialog";
 import { themeClasses } from "@/styles/themeClasses";
 
 export function DeviceSettingsPanel() {
@@ -22,19 +27,8 @@ export function DeviceSettingsPanel() {
   const [devices, setDevices] = useState<DeviceSummary[]>([]);
   const [devicesError, setDevicesError] = useState<string | null>(null);
   const [isLoadingDevices, setIsLoadingDevices] = useState(false);
+  const [toRemove, setToRemove] = useState<DeviceSummary | null>(null);
   const [removingDeviceId, setRemovingDeviceId] = useState<string | null>(null);
-
-  const currentDeviceRecord = useMemo(
-    () => devices.find((item) => item.current) ?? null,
-    [devices],
-  );
-  const currentDevice = useMemo(
-    () =>
-      currentDeviceRecord
-        ? getDevicePresentation(currentDeviceRecord.deviceLabel)
-        : null,
-    [currentDeviceRecord],
-  );
 
   const loadDevices = useCallback(async () => {
     setIsLoadingDevices(true);
@@ -42,7 +36,13 @@ export function DeviceSettingsPanel() {
 
     try {
       const response = await fetchAuthDevices();
-      setDevices(response.devices);
+      setDevices(
+        [...response.devices].sort(
+          (a, b) =>
+            Number(b.current) - Number(a.current) ||
+            Date.parse(b.lastSeenAt) - Date.parse(a.lastSeenAt),
+        ),
+      );
     } catch (error) {
       setDevicesError(error instanceof Error ? error.message : String(error));
     } finally {
@@ -74,132 +74,139 @@ export function DeviceSettingsPanel() {
     }
   };
 
-  return (
-    <section className="mx-auto w-full max-w-4xl">
-      <div className="mb-4 flex items-start justify-between gap-4">
-        <div className="min-w-0">
-          <p className={`text-xs leading-5 ${themeClasses.textMuted}`}>
-            查看当前设备和曾经登录过的设备。移除只会删除历史记录，不会让该设备永久失去登录资格。
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={() => void loadDevices()}
-          disabled={isLoadingDevices}
-          aria-label="刷新设备列表"
-          title="刷新设备列表"
-          className={`${themeClasses.iconButton} h-8 w-8 shrink-0 rounded-[8px] disabled:cursor-not-allowed disabled:opacity-50`}
-        >
-          <RefreshCw
-            className={`h-3.5 w-3.5 ${isLoadingDevices ? "animate-spin" : ""}`}
-          />
-        </button>
-      </div>
+  const current = devices.filter((item) => item.current);
+  const history = devices.filter((item) => !item.current);
+  function renderDevice(item: DeviceSummary) {
+    const device = getDevicePresentation(item.deviceLabel);
+    const DeviceIcon =
+      device.formFactor === "tablet"
+        ? Tablet
+        : device.formFactor === "mobile"
+          ? Smartphone
+          : Laptop;
+    const isRemoving = removingDeviceId === item.id;
 
-      <div className="mb-4 flex min-h-10 flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--control-bg)] px-3 py-2">
-        <span className={`text-xs font-medium ${themeClasses.textSecondary}`}>
-          已记录设备{" "}
-          <strong className={`ml-1 font-semibold ${themeClasses.textPrimary}`}>
-            {devices.length}
-          </strong>
-        </span>
+    return (
+      <article key={item.id} className="flex items-start gap-3 py-4">
         <span
-          className={`max-w-full truncate text-[11px] ${themeClasses.textMuted}`}
+          className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] ${item.current ? "bg-[var(--accent-violet-soft)] text-[var(--sc-highlight)]" : "bg-[var(--control-bg-hover)] text-[var(--text-secondary)]"}`}
         >
-          {currentDevice
-            ? `本机：${currentDevice.title} · ${currentDevice.os}`
-            : "正在识别当前设备"}
+          <DeviceIcon className="h-4 w-4" />
         </span>
-      </div>
 
-      <div className="space-y-2.5">
-        {devices.map((item) => {
-          const device = getDevicePresentation(item.deviceLabel);
-          const DeviceIcon =
-            device.formFactor === "tablet"
-              ? Tablet
-              : device.formFactor === "mobile"
-                ? Smartphone
-                : Laptop;
-          const isRemoving = removingDeviceId === item.id;
-
-          return (
-            <article
-              key={item.id}
-              className="flex items-start gap-3 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--panel-bg-strong)] px-3.5 py-3"
+        <div className="min-w-0 flex-1">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5 pr-1">
+            <strong
+              className={`min-w-0 truncate text-[13px] font-semibold ${themeClasses.textPrimary}`}
             >
-              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] bg-[var(--control-bg-hover)] text-[var(--text-secondary)]">
-                <DeviceIcon className="h-4 w-4" />
-              </span>
-
-              <div className="min-w-0 flex-1">
-                <div className="flex min-w-0 flex-wrap items-center gap-1.5 pr-1">
-                  <strong
-                    className={`min-w-0 truncate text-[13px] font-semibold ${themeClasses.textPrimary}`}
-                  >
-                    {device.title}
-                  </strong>
-                  {item.current ? (
-                    <span className="rounded-[5px] bg-emerald-400/15 px-1.5 py-0.5 text-[9px] font-medium text-emerald-300">
-                      本机
-                    </span>
-                  ) : null}
-                  <span className="rounded-[5px] bg-[var(--control-bg-hover)] px-1.5 py-0.5 text-[9px] text-[var(--text-muted)]">
-                    {device.os}
-                  </span>
-                </div>
-
-                <div
-                  className={`mt-1 space-y-0.5 text-[10px] leading-4 ${themeClasses.textMuted}`}
-                >
-                  <p>
-                    最近活跃：{formatRelativeTime(item.lastSeenAt)}（
-                    {formatAbsoluteTime(item.lastSeenAt)}）
-                  </p>
-                  <p>首次登录：{formatAbsoluteTime(item.firstSeenAt)}</p>
-                  <p className="truncate" title={device.userAgent ?? undefined}>
-                    {device.userAgent ?? "未记录设备 User Agent"}
-                  </p>
-                </div>
-              </div>
-
-              {!item.current ? (
-                <button
-                  type="button"
-                  disabled={isRemoving}
-                  onClick={() => void handleRemoveDevice(item.id)}
-                  aria-label={`移除 ${device.title}`}
-                  className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[7px] border border-red-400/35 px-2 text-[10px] font-medium text-red-400 transition hover:border-red-400/60 hover:bg-red-500/10 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  {isRemoving ? (
-                    <Loader2 className="h-3 w-3 animate-spin" />
-                  ) : (
-                    <Trash2 className="h-3 w-3" />
-                  )}
-                  移除
-                </button>
-              ) : null}
-            </article>
-          );
-        })}
-
-        {!isLoadingDevices && devices.length === 0 ? (
-          <div
-            className={`rounded-[10px] border border-dashed border-[var(--border-subtle)] px-4 py-8 text-center text-xs ${themeClasses.textMuted}`}
-          >
-            暂时没有可显示的登录设备。
+              {device.os === "未知系统" && device.browser === "未知浏览器"
+                ? device.title
+                : device.browser + " · " + device.os}
+            </strong>
+            {item.current ? <span className="sc-tag">本机</span> : null}
           </div>
-        ) : null}
-      </div>
 
-      {devicesError ? (
-        <div
-          role="alert"
-          className="mt-3 rounded-[10px] border border-red-400/20 bg-red-500/10 px-3 py-2 text-xs leading-5 text-red-500 dark:text-red-200"
-        >
-          {devicesError}
+          <div
+            className={`mt-1 space-y-0.5 text-xs leading-5 ${themeClasses.textMuted}`}
+          >
+            <p>
+              最近活跃{" "}
+              <time
+                dateTime={item.lastSeenAt}
+                title={formatAbsoluteTime(item.lastSeenAt)}
+              >
+                {formatRelativeTime(item.lastSeenAt)}
+              </time>
+            </p>
+            <details>
+              <summary className="w-fit cursor-pointer">设备详情</summary>
+              <p>首次登录 {formatAbsoluteTime(item.firstSeenAt)}</p>
+              <p>上次活跃 {formatAbsoluteTime(item.lastSeenAt)}</p>
+              {device.userAgent && (
+                <p className="break-all">{device.userAgent}</p>
+              )}
+            </details>
+          </div>
         </div>
-      ) : null}
-    </section>
+
+        {!item.current ? (
+          <button
+            type="button"
+            disabled={!!removingDeviceId || isLoadingDevices}
+            onClick={() => setToRemove(item)}
+            aria-label={`移除 ${device.title}`}
+            className="sc-button hover:text-red-500"
+          >
+            {isRemoving ? (
+              <Loader2 className="h-3 w-3 animate-spin" />
+            ) : (
+              <Trash2 className="h-3 w-3" />
+            )}
+            移除
+          </button>
+        ) : null}
+      </article>
+    );
+  }
+  return (
+    <>
+      <SettingsGroup
+        title="当前设备"
+        action={
+          <button
+            type="button"
+            className="sc-icon"
+            onClick={() => void loadDevices()}
+            disabled={isLoadingDevices || !!removingDeviceId}
+            aria-label="刷新设备列表"
+            title="刷新设备列表"
+          >
+            <RefreshCw
+              size={15}
+              className={isLoadingDevices ? "animate-spin" : ""}
+            />
+          </button>
+        }
+      >
+        {devicesError && (
+          <p className="sc-error" role="alert">
+            {devicesError}
+          </p>
+        )}
+        {current.length ? (
+          current.map(renderDevice)
+        ) : (
+          <SettingsEmpty>
+            {isLoadingDevices ? "正在读取设备…" : "暂无当前设备信息"}
+          </SettingsEmpty>
+        )}
+      </SettingsGroup>
+      <SettingsGroup title={`其他登录设备 · ${history.length}`}>
+        <p className="sc-hint">
+          按最近活跃时间排列。移除只会删除历史记录，设备仍可重新登录。
+        </p>
+        <div className="divide-y divide-[var(--border-subtle)]">
+          {history.map(renderDevice)}
+        </div>
+        {!isLoadingDevices && !history.length && !devicesError && (
+          <SettingsEmpty>暂无其他设备的登录记录</SettingsEmpty>
+        )}
+      </SettingsGroup>
+      {toRemove && (
+        <SettingsConfirm
+          title="移除设备记录"
+          danger
+          action="移除"
+          onClose={() => setToRemove(null)}
+          onConfirm={() => {
+            void handleRemoveDevice(toRemove.id);
+            setToRemove(null);
+          }}
+        >
+          移除 {getDevicePresentation(toRemove.deviceLabel).title}{" "}
+          的登录记录？该设备的登录权限保持不变。
+        </SettingsConfirm>
+      )}
+    </>
   );
 }

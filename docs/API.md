@@ -7,7 +7,7 @@
 - 普通 API 前缀为 `/api/v1`，Admin API 前缀为 `/admin/v1`。
 - 浏览器认证使用服务端不透明 HttpOnly Cookie；普通用户与 Admin Cookie/Secret/Origin 完全隔离。
 - JSON 在路由前执行字节、严格 UTF-8、重复键、Unicode、有限数值、深度和 entries 上限校验。
-- 所有响应携带 request ID；列表使用不透明 keyset cursor，不开放任意 offset 扫描。
+- 所有响应携带 request ID；列表默认使用不透明 keyset cursor，后台图片任务日志使用有上限的页码分页。
 - 创建、图批次、上传、迁移等写操作使用幂等键。
 - 时间使用 ISO 8601 UTC，ID 对客户端是不透明字符串。
 - 所有资源作用域由可信 session 推导，客户端 `userId/workspaceId` 不参与授权。
@@ -166,7 +166,9 @@ GET   /api/v1/settings
 PATCH /api/v1/settings
 ```
 
-两个接口都从可信 session 取得 `userId` 与当前 `workspaceId`，不接受客户端身份字段。GET 在尚未初始化时返回 `{ settings: null, updatedAt: null }`；初始化后返回完整画布偏好和更新时间。PATCH 至少包含一个字段并按字段合并，只接受 `autosaveIntervalMs`、`canvasTopBarCollapsed`、`alignmentGuidesEnabled`、`incomingEdgeAnimationEnabled`、`themeMode`、`canvasPerformanceMode`、`canvasGridEnabled`、`edgeStyle` 和 `lowQualityPreviewEnabled`。自动保存间隔只允许 `15000|30000|60000|120000|300000`，未知字段、Provider 配置、Key 和身份字段统一拒绝。
+两个接口都从可信 session 取得 `userId` 与当前 `workspaceId`，不接受客户端身份字段。GET 在尚未初始化时返回 `{ settings: null, updatedAt: null }`；初始化后返回完整画布偏好和更新时间。PATCH 至少包含一个字段并按字段合并，只接受 `autosaveIntervalMs`、`canvasTopBarCollapsed`、`alignmentGuidesEnabled`、`incomingEdgeAnimationEnabled`、`themeMode`、`canvasPerformanceMode`、`canvasGridEnabled`、`canvasEdgesEnabled`、`edgeStyle` 和 `lowQualityPreviewEnabled`。自动保存间隔只允许 `15000|30000|60000|120000|300000`，未知字段、Provider 配置、Key 和身份字段统一拒绝。
+
+`canvasEdgesEnabled` 默认为 `true`，只控制节点连接线的显示，不修改连接关系；历史偏好缺少此字段时读取为 `true`，并保留其他偏好值。
 
 偏好修改采用字段级最后写入生效，不使用项目版本冲突协议。新设备在登录或刷新后读取当前云端值；首个升级后的设备仅在云端尚无偏好时把旧本地配置作为初始值。网络失败时浏览器可以保留按用户和工作区隔离的非敏感待同步补丁，但不得把 Provider Vault 或任务状态混入该缓存。
 
@@ -228,7 +230,49 @@ GET  /api/v1/assets/:assetId/url
 
 浏览器直传使用 `credentials: omit`。complete 请求体为空，服务端重新读取对象 metadata 并验证大小、MIME 和可选 hash。对象缺失返回 `ASSET_NOT_READY`，会话过期返回 `ASSET_UPLOAD_EXPIRED`，metadata 不符返回 `ASSET_VALIDATION_FAILED`。
 
+创建上传时，同 workspace 内相同幂等键及元数据复用原会话。pending 会话返回 `directUpload` 对象；upload 和 asset 均 completed 且原资产未删除时，即使原上传期限已过，也返回原会话与原资产，`directUpload: null`，禁止再次直传或签发覆盖地址。完成态重试不重新收录或改写个人库整理、回收站状态。元数据不一致返回 `409 VALIDATION_FAILED`；已删除资产返回 `404 RESOURCE_NOT_FOUND`；未完成会话过期返回 `409 ASSET_UPLOAD_EXPIRED`。客户端只在明确会话过期后为下一次手动重试更换幂等键，网络失败和完成结果不明时保持原键。
+
+上传描述支持可选 `purpose=image|mask|thumbnail|preview|video` 和 `thumbnailParentAssetId`（UUID 或 null）。新浏览器显式传递用途，编辑器蒙版另存及官方蒙版输入传递 mask；旧请求缺少用途时，明确的辅助 kind/role 可确定用途，其余保持 legacy，不自动收录。用途与 MIME、辅助 kind/role 冲突，或非缩略图携带父资产时返回 `400 VALIDATION_FAILED`；幂等键已绑定其他用途或父资产时返回 `409 VALIDATION_FAILED`。缩略图父图须为同 workspace 已完成的可用原图，跨 workspace、已删除或辅助父图统一 `404 RESOURCE_NOT_FOUND`。
+
+完成确认在原事务内自动收录 personal workspace 的成品图，缩略图仅关联父图，不作为库条目；重复完成不修改库内整理信息或回收站标记。若来源项目删除后恢复该上传需要重新占用额度，额度不足返回 `409 QUOTA_EXCEEDED`，完成状态及库写入一起回滚，用户可释放空间后重试。官方结果成功结算和目录包成功 commit 使用同一收录规则；失败或取消的任务/导入不收录暂存内容。
+
 GET 只读取当前 workspace 的 completed 资产；`/url` 返回短期私有 URL。跨 workspace、已删除或不存在统一 404，非 completed 不签名。签名 URL 不能长期写入节点、检查点或本地持久化。
+
+独立上传可带 `libraryFolderId`（UUID/null），只允许无 projectId 且 `purpose=image` 的上传；目标必须属于当前 personal workspace 且未删除，否则返回 `404 RESOURCE_NOT_FOUND`。目标意图持久化并参与上传幂等比较。上传过程中删除文件夹不取消上传，完成时回落未分类；重复完成不覆盖后来整理的文件夹。
+
+## 个人资产库
+
+```text
+GET    /api/v1/asset-library/items
+PATCH  /api/v1/asset-library/items/:id
+POST   /api/v1/asset-library/items/batch
+GET    /api/v1/asset-library/folders
+POST   /api/v1/asset-library/folders
+PATCH  /api/v1/asset-library/folders/:id
+DELETE /api/v1/asset-library/folders/:id
+```
+
+所有接口从可信 session 解析 workspace/user，仅支持 personal workspace；读取允许成员，写入要求 owner/admin/editor。跨账号与不存在统一 `404 RESOURCE_NOT_FOUND`，不接受请求中的身份字段。团队 workspace 返回 `403 ACCESS_DENIED`。响应使用 `Cache-Control: no-store`，浏览器列表缓存需按账号与工作区隔离。
+
+`GET items` 查询参数：`limit=1..100`（默认 60）、`cursor`、`search`（最多 255 个 Unicode 字符，按名称大小写不敏感的字面子串搜索）、`folderId=<uuid>|unclassified`（不传代表全部）、`favorite=true|false`、`state=active|trash`（默认 active）。返回 `{items,nextCursor}`，按 `(collected_at,id)` 倒序；游标绑定 workspace 和筛选条件并保留数据库微秒精度，切换筛选需丢弃旧游标。到期回收站不进入列表。非法游标、布尔值、名称、数量或未知字段返回 `400 VALIDATION_FAILED`。
+
+条目字段：`id,assetId,thumbnailAssetId,name,folderId,favorite,state,collectedAt,updatedAt,trashedAt,trashExpiresAt,mimeType,byteSize,width,height,source`；`source` 为 asset kind。缺少可用缩略图时 `thumbnailAssetId=null`，客户端用原图兜底。列表不带签名地址或对象 key，沿用 `/assets/:assetId/url` 按需签发。
+
+`PATCH items/:id` 至少接受 `name`、`folderId`（UUID/null）、`favorite`（明确布尔值）之一，返回 `{item}`；仅可整理 active 条目。名称去首尾空白后 1–255 个 Unicode 字符，不接受控制字符。改名只改库条目，已有节点标题保持原值。
+
+`POST items/batch` 接受 `ids`（1–100 个条目 UUID，去重后整批授权）和以下一种操作，返回 `{items}`：
+
+- `{action:"move",folderId:<uuid>|null}`。
+- `{action:"favorite",favorite:true|false}`。
+- `{action:"trash"}` 或 `{action:"restore"}`。
+
+整批单事务，任一条无权、不存在或状态不允许则整体失败。移动/收藏仅允许 active；重复 trash 不重算 720 小时期限，重复 restore 对 active 不做改变。恢复在取得资产锁后重新检查资产完成状态、删除状态和服务端期限；到期或底层已删除返回 `409 ASSET_LIBRARY_STATE_INVALID`，不等待维护任务。库操作不改写画布引用。
+
+`GET folders` 返回 `{folders:[{id,name,createdAt,updatedAt}]}`，按大小写不敏感名称及 ID 排序。`POST folders` 接受 `{name,idempotencyKey:<uuid>}`，返回 `201 {folder}`。名称去首尾空白后 1–80 个 Unicode 字符，同 workspace 活动文件夹名称不区分大小写唯一，冲突为 `409 ASSET_LIBRARY_FOLDER_NAME_UNAVAILABLE`。同键同原始名称返回现有文件夹（包括后续重命名），同键换名称返回 `409 ASSET_LIBRARY_IDEMPOTENCY_CONFLICT`；同键的文件夹已删除则返回 `409 ASSET_LIBRARY_STATE_INVALID`，不重建。
+
+`PATCH folders/:id` 接受 `{name}`，返回 `{folder}`；`DELETE` 返回 `{ok:true}`，清空所有库条目的该文件夹归属（包括回收站），再软删除文件夹，重复删除成功。图片、收藏和回收站期限保持；已删名称可以用新幂等键再次创建。
+
+`GET /api/v1/workspaces/current/usage` 额外返回可兼容旧客户端的 `unassigned:{fileCount,usedBytes,reservedBytes}`，表示无未删除项目归属的计费物理资产（含库原图/缩略图及 pending 资产）。同一资产最多归属一个项目或未归属分类，总额与分类在同一数据库快照读取。目录包暂存上传预留继续包含在 `storage.reservedBytes`，不算物理资产分类。
 
 ## 社区公开资料
 
@@ -457,9 +501,42 @@ Vault 解密、设备模型绑定以及浏览器自定义 Provider/CORS 错误�
 ## 官方生成与积分 API
 
 - `GET/PATCH /api/v1/official-generation/preferences`：读取平台/个人/有效开关并更新个人偏好。
-- `GET /api/v1/official-models`：仅在有效开关开启时返回可用官方模型的公开能力、已解析的 `parameterTemplate`（`generic`、`gpt-image`、`nano-banana`）和 1K/2K/4K 价格；不公开上游模型 ID。
+- `GET /api/v1/official-models`：仅在有效开关开启时返回可用官方模型的公开能力、已解析的 `parameterTemplate`（`generic`、`gpt-image`、`nano-banana`）、1K/2K/4K 价格和 `optionsByResolution`。仅列出已定价且有可用渠道的分辨率，按档位合并画质和背景（`qualityAndBackground`）及蒙版（`mask`）能力。不公开上游模型 ID。
+- `GET /api/v1/official-models/health` 返回 `{asOf,models:[{id,name,successRate,hours}]}`。登录且工作区授权通过后，按平台和个人开关返回当前公开的生图模型，临时冷却的渠道保留历史。开关未启用时模型列表为空。按全站任务完成时间统计截至 `asOf` 的连续 24 小时，`hours` 从旧到新共 24 个百分比值，最后一格为最近 1 小时。无已完成样本为 `null`。仅计 `succeeded` 和 `failed`，按最终任务结果计一次，全天成功率按任务加权。只公开模型名称、公开 ID 和比例，不返回任何账号、任务、提示词或渠道明细。
 - `GET /api/v1/credits`、`GET /api/v1/credits/entries?cursor=`、`POST /api/v1/credits/redeem`：余额、分页不可变流水与单次兑换。
-- `POST /api/v1/official-image-tasks`：以项目、客户端任务幂等键、官方模型、分辨率和当前 workspace 图片资产 ID 提交；可选 `quality`（`auto/low/medium/high`）和 `background`（`auto/opaque/transparent`）仅在 GPT Image 模板生效。服务端在同一事务重新授权、冻结模板及请求到加密快照并预留积分；客户端不能指定模板。Nano Banana 模板使用兼容图片接口的 `image_size`、`aspect_ratio` 和内联参考图，不支持蒙版重绘。
+- `POST /api/v1/official-image-tasks` 以项目、客户端任务幂等键、官方模型、分辨率和当前 workspace 图片资产 ID 提交。编辑或带蒙版的请求必须包含至少一张区别于蒙版的原图或参考图，否则返回 `400 VALIDATION_FAILED`。可选 `quality`（`auto/low/medium/high`）和 `background`（`auto/opaque/transparent`）仅在 Images 的 GPT Image 模板生效。服务端在同一事务重新授权、将已解析接口、模板及请求冻结到加密快照并预留积分。普通客户端不能指定接口或模板。Gemini 原生、Chat Completions 和 Images 的 Nano Banana 模板不支持蒙版重绘，提交蒙版或非自动画质、背景时跳过不支持的渠道。没有兼容渠道或全部冷却时，在预留前返回 `409 OFFICIAL_MODEL_UNAVAILABLE`。参考图、编辑原图和蒙版合计最多 8 个不同资产，按实际发送次数累计最多 12 MiB，超出返回 `400 VALIDATION_FAILED`。客户端任务 ID 和幂等键必须对应同一条任务。新任务重放会核对项目、模型、分辨率、操作、提示词、反向提示词、比例、画质、背景、参考图顺序、原图和蒙版，冲突返回 `409 VALIDATION_FAILED`。
+- 同一用户在同一工作区重放已受理的相同请求时，即使用户或平台随后关闭了官方生成，服务端仍返回原任务，不再次预留积分。客户端未收到提交回执时沿用原幂等键，已知远程任务 ID 时继续查询。仅在确认任务失败或取消后，用户手动重试才使用新的任务 ID 和幂等键。
 - `GET /api/v1/official-image-tasks`、`GET /api/v1/official-image-tasks/:taskId`：跨设备恢复任务；`cancel` 只允许排队任务并退款，`acknowledge` 确认成功资产已接入画布。
 - Admin `/admin/v1/official-providers`、`official-models`、`credit-settings`、`redemption-code-batches` 和 `users/:id/credits` 写操作仅超级管理员可用并受 Origin、CSRF、权限与脱敏审计保护；客服仅可读取用户积分摘要和流水。
-- Admin 官方模型写入支持 `parameterTemplate: auto|generic|gpt-image|nano-banana`；默认自动识别，管理响应的 `parameterTemplateSetting` 保留原始选择，`parameterTemplate` 返回解析结果。手动模板优先于上游名称识别，修改配置不影响已经提交的任务。
+- `GET /admin/v1/official-providers` 只列出当前版本，返回 `status`（`active` 或 `disabled`）、`imageModelCount`（含归档）和 `chatModelCount`。计数排除已删除的模型。`linkedChatModels` 仅含存量对话模型的 ID 和名称，用于清理关联。列表和写入响应均不返回密钥。新建时向同一路径提交 `POST`，填写 `displayName`、`protocol`、`baseUrl` 和 `apiKey`。编辑使用 `POST /admin/v1/official-providers/:id`，服务地址未变时可省略 `apiKey` 沿用原密钥。更换地址却未提供新密钥时返回 `400 VALIDATION_FAILED`。编辑返回新的版本 ID，自动更新关联模型，保留启停状态。
+- `POST /admin/v1/official-providers/:id/disable` 和 `POST /admin/v1/official-providers/:id/enable` 接收空对象并返回服务商摘要。停用后模型开关保持原状，新任务跳过该服务商。仅当没有可用渠道时，用户目录才隐藏相关模型，新任务返回 `409 OFFICIAL_MODEL_UNAVAILABLE`，绑定停用服务商返回 `409 OFFICIAL_PROVIDER_DISABLED`。管理员仍能手动测试连接。已提交的任务和幂等重试沿用提交时的版本。
+- `POST /admin/v1/official-providers/:id/delete` 接收空对象。有图片或对话模型引用时返回 `409 OFFICIAL_PROVIDER_IN_USE`，包括停用和归档的模型。成功后返回 `{"ok":true}`，管理列表移除该版本，保留历史任务引用。不存在、已替换或已删除的版本返回 `404 RESOURCE_NOT_FOUND`。
+- `POST /admin/v1/official-models/:id/delete` 接收服务商版本 `providerRevisionId` 和模型类型 `kind`（`image` 或 `chat`），需要超级管理员权限。删除图片模型还须传 `expectedUpdatedAt`，版本冲突返回 `409 OFFICIAL_MODEL_CONFLICT`。允许直接移除已归档或已停用的模型，返回 `{"ok":true}`。删除将停用模型并解除当前关联，保留已提交的任务及积分记录。模型已删除、不存在或服务商绑定不匹配时返回 `404 RESOURCE_NOT_FOUND`。删除最后一个模型后仍需单独确认删除服务商。存量对话模型仅在关联清理时提供删除操作，不开放对话模型配置或生成接口。
+- `GET /admin/v1/official-models` 返回包含归档模型、排除已删除模型的管理列表，`archivedAt` 是归档时间或 `null`；后台默认展示未归档的模型。`POST /admin/v1/official-models/:id/archive` 和 `POST /admin/v1/official-models/:id/restore` 接收 `expectedUpdatedAt`，状态变化前版本冲突返回 `409 OFFICIAL_MODEL_CONFLICT`。成功返回更新后的模型。归档和恢复可重复请求；首次归档会停用模型，恢复后保持停用。普通更新接口对归档模型返回 `409 OFFICIAL_MODEL_ARCHIVED`；不存在的模型返回 `404 RESOURCE_NOT_FOUND`。归档后新任务会收到 `409 OFFICIAL_MODEL_UNAVAILABLE`，已提交的任务和幂等重试保留原结果。
+- `POST /admin/v1/official-models` 和 `POST /admin/v1/official-models/:id` 支持可选的 `imageApiProtocol`，取值为 `auto`、`gemini-generate-content`、`openai-images` 或 `openai-chat-completions`。创建时省略默认为 `auto`，更新时省略保留原值。自动识别按上游 ID 将 Gemini 图片和 Nano Banana 路由到原生接口，其他模型走 Images。管理响应的 `imageApiProtocolSetting` 保留原始选择，`imageApiProtocol` 返回实际接口。普通目录及任务响应不返回这些字段。
+- 官方图片模型的首个渠道沿用顶层字段，`primaryEnabled` 默认开启。`fallbackChannels` 按优先级排列最多 11 个备用渠道，每项包含 `providerRevisionId`、`upstreamModelId`、`imageApiProtocol`、`parameterTemplate` 和 `enabled`。更新时传空数组移除所有备用渠道，省略则保留。服务商关联计数按模型去重，包含停用渠道。同一模型内，同一服务商和上游模型 ID 组合不得重复。用户目录每个模型只有一项，模板取首个已启用、服务商可用且未冷却的渠道。
+- `POST /admin/v1/official-models/:id` 更新需携带最近一次读取的 `updatedAt` 作为 `expectedUpdatedAt`，冲突返回 `409 OFFICIAL_MODEL_CONFLICT`。仅切换开关时只传 `status` 和 `expectedUpdatedAt`。创建或完整更新模型时，某档价格为 `null` 表示不开放该分辨率，至少设置一档价格。
+- `GET /admin/v1/official-image-tasks` 仅允许具有 `official_generation.write` 权限的超级管理员查看。按提交时间倒序，每页 20 项。`page` 取 1 至 10000，越界返回 `400`。`keyword` 支持完整任务 ID、用户编号、公开模型名或服务商名称，`status` 匹配任务状态，`withFailures=true` 查有失败调用的任务，包含最终成功的任务。默认返回 `{items,total}`，轮询可传 `skipTotal=true` 跳过统计，此时 `total` 为 `null`。每项含任务状态、计费状态、时间、用户编号及按优先级排序的 `attempts`，记录渠道、协议、起止时间、HTTP 状态、调用状态及脱敏原因。旧任务无调用明细。不返回提示词、密钥、上游响应、图片地址或请求信封。轮询可传 `detailId`（任务 UUID），响应的 `detail` 独立返回该任务，任务移出当前页后仍可查看，列表和计数不变。完整 UUID 优先按任务 ID 精确查询。
+- Admin 官方模型写入支持 `parameterTemplate: auto|generic|gpt-image|nano-banana`。管理响应的 `parameterTemplateSetting` 保留原始选择，`parameterTemplate` 返回当前接口可用的模板。GPT Image 画质和背景仅适用于 Images。手动选择生图接口独立于模板，修改配置只影响新任务。
+
+## 画布官方 AI 对话
+
+以下为暂缓发布功能的保留契约。当前普通 API 和 Admin API 均未注册这些路由，请求返回 404；开发 OpenAPI 与运行时路由清单不包含这些接口。恢复发布前需重新接入并验收，不影响既有官方图片生成接口。
+
+全部路由要求普通用户会话；请求身份来自可信 session。创建和执行还要求可编辑项目与当前 workspace 成员关系。正文只用于当次请求，不保存云聊天历史。自定义对话由浏览器直连受控 Provider，不经过这些接口。
+
+| 路由                                             | 行为                                                                                          |
+| ------------------------------------------------ | --------------------------------------------------------------------------------------------- |
+| `GET /api/v1/official-chat-models`               | 返回有效开关及公开文本模型 `{id,name,supportsVision,contextCharacters,maxOutputTokens,price}` |
+| `POST /api/v1/official-chat-requests`            | `{id,projectId,modelId,expectedPrice}`，UUID id 同时为幂等标识；核对价格、冻结快照并预留      |
+| `GET /api/v1/official-chat-requests/:id`         | 当前用户请求元数据和最新积分，不返回正文或上游配置                                            |
+| `POST /api/v1/official-chat-requests/:id/cancel` | 幂等主动停止；已输出正文扣除，否则退款                                                        |
+| `POST /api/v1/official-chat-requests/:id/stream` | `{messages:[{role:"user"或"assistant",text,imageAssetIds?}]}`；从 ready 领取并返回 SSE        |
+
+消息须按 user/assistant 交替且以 user 结束，最多 64 条（客户端最多 63 条），总字数受模型快照限制，最多 8 次图片引用；仅 user 可带图片，模型必须支持识图。图片必须是当前 workspace 已完成且未删除的 JPEG/PNG/WebP 私有资产，每图不超过 10MB、去重后合计不超过 20MB。执行请求体上限 1MB。
+
+普通 JSON 响应为 `{request:{id,projectId,modelName,price,status,billingStatus,hasOutput},balance}`；SSE 使用 `data: <JSON>`，事件为 `{type:"delta",text}`、`{type:"done",result}` 或 `{type:"error",message,result?}`，期间可发送注释心跳。响应 `Cache-Control: no-store`。无结束事件的断流视为失败，通过 GET 元数据确认结算，不自动重放或主动付费取消。成功扣除，失败退款；主动停止已有正文仍扣除。重新生成须使用新 UUID。请求最多执行 180 秒，预留 5 分钟过期后退款。
+
+价格变化/模型停用/开关关闭返回 `409 OFFICIAL_MODEL_UNAVAILABLE`，不足返回 `409 CREDIT_INSUFFICIENT`，请求重放或状态无效返回 `409 OFFICIAL_TASK_STATE_INVALID`；跨账号/项目不可见返回 404 或相应授权错误。重试创建相同 UUID 不会重复预留。公开响应和流错误不得包含 Provider 凭据、endpoint 或上游正文错误。
+
+Admin `GET/POST /admin/v1/official-chat-models` 与 `POST /admin/v1/official-chat-models/:id` 复用 `official_generation.write` 权限，写入受 CSRF 保护。配置字段为 `providerRevisionId,publicName,upstreamModelId,supportsVision,contextCharacters,maxOutputTokens,price,status`。上下文字数 1000～128000、输出 256～16384 tokens、单次积分 1～1000000，状态 active/disabled；修改不影响已预留请求。审计只记录公开名称、定价和能力变更，不记录聊天内容或密钥。

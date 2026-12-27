@@ -10,6 +10,11 @@ export function getNodeHeaderScale(zoom: number) {
   return Math.min(6, Math.max(1, 1 / safeZoom));
 }
 
+// Keep the screen-space image toolbar above the title at every canvas zoom.
+export function getEditableImageToolbarOffset(zoom: number) {
+  return Math.max(26, 20 * zoom + 6);
+}
+
 export function getNodeHeaderClassName(variant: NodeHeaderVariant) {
   return variant === "floating"
     ? FLOATING_NODE_HEADER_CLASS_NAME

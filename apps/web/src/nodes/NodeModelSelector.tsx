@@ -25,6 +25,10 @@ import type {
 import { ModelOptionIcon } from "@/components/icons/ModelOptionIcon";
 import { InlineSelect, type InlineSelectOption } from "./InlineSelect";
 import { fetchOfficialModels } from "@/features/officialGeneration/api";
+import {
+  currentModelStatus,
+  useModelHealth,
+} from "@/features/officialGeneration/modelHealth";
 import { getOfficialModelCreditCost } from "@/features/officialGeneration/modelPricing";
 import {
   isOfficialModelReference,
@@ -38,6 +42,38 @@ import {
 
 const EMPTY_PROVIDER_VALUE = "__provider-empty__";
 const EMPTY_MODEL_VALUE = "__model-empty__";
+
+function modelTriggerLabel(name: string, detail: string) {
+  if (!detail || name === detail) return name;
+  return (
+    <>
+      <span className="block">{name}</span>
+      <span className="block text-[10px] leading-3 font-normal text-[var(--text-muted)]">
+        {detail}
+      </span>
+    </>
+  );
+}
+
+function ImageModelStatus({ id }: { id: string }) {
+  const status = currentModelStatus(useModelHealth(), id);
+  return (
+    <span
+      className="inline-flex min-w-[3.2rem] items-center gap-1 text-[10px] font-normal text-[var(--text-muted)]"
+      data-tooltip={
+        status
+          ? `近 1 小时${status.label} · 在「官方模型状态」查看 24 小时记录`
+          : undefined
+      }
+    >
+      <span
+        aria-hidden
+        className={`size-1.5 rounded-full ${status?.tone === "ok" ? "bg-emerald-500" : status?.tone === "mixed" ? "bg-emerald-400" : status?.tone === "failed" ? "bg-rose-500" : "bg-[var(--text-muted)]"}`}
+      />
+      {status?.label ?? "—"}
+    </span>
+  );
+}
 
 type NodeModelSelectorProps = {
   category: ModelCategory;
@@ -204,12 +240,7 @@ export function NodeModelSelector({
           value: model.id,
           label: `${modelLabel} · ${providerName}`,
           title: `${modelLabel} / ${providerName}`,
-          triggerLabel: modelLabel,
-          triggerTrailing: (
-            <span className="block max-w-[8em] shrink-0 overflow-hidden text-right text-[10px] font-normal text-[var(--text-muted)] text-ellipsis whitespace-nowrap">
-              {providerName}
-            </span>
-          ),
+          triggerLabel: modelTriggerLabel(modelLabel, providerName),
           icon: renderModelIcon?.(model) ?? <ModelOptionIcon model={model} />,
         };
       }),
@@ -280,7 +311,7 @@ export function NodeModelSelector({
       const selectedModelLabel =
         unavailableOfficialModel?.name ||
         selection.selectedModel?.modelId ||
-        (officialUnavailable ? "官方模型" : issueLabel);
+        (officialUnavailable ? "平台模型" : issueLabel);
       const providerLabel = selection.selectedProvider?.name || issueLabel;
       options.push({
         value: groupedModelValue,
@@ -288,17 +319,12 @@ export function NodeModelSelector({
         title: [selectedModelLabel, providerLabel, issueLabel]
           .filter(Boolean)
           .join(" / "),
-        triggerLabel: selectedModelLabel,
+        triggerLabel: modelTriggerLabel(selectedModelLabel, issueLabel),
         triggerIcon: selection.selectedModel
           ? (renderModelIcon?.(selection.selectedModel) ?? (
               <ModelOptionIcon model={selection.selectedModel} />
             ))
           : undefined,
-        triggerTrailing: issueLabel ? (
-          <span className="block w-[6em] shrink-0 overflow-hidden text-right text-[10px] font-normal text-[var(--text-muted)] text-ellipsis whitespace-nowrap">
-            {issueLabel}
-          </span>
-        ) : undefined,
         group: selection.selectedModel
           ? {
               key: `unavailable:${selection.selectedModel.modelId}`,
@@ -331,7 +357,7 @@ export function NodeModelSelector({
       options.push({
         value,
         label: official.name,
-        title: `${official.name} / 官方模型${price ? ` / ${price} 算力` : ""}`,
+        title: `${official.name} / 平台模型${price ? ` / ${price} 积分` : ""}`,
         triggerLabel: official.name,
         triggerIcon: <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />,
         triggerTrailing: (
@@ -341,7 +367,7 @@ export function NodeModelSelector({
                 <span className="relative top-px">{price}</span>
                 <Zap
                   className="h-3 w-3 shrink-0 fill-current"
-                  aria-label="算力"
+                  aria-label="积分"
                 />
               </span>
             ) : (
@@ -350,10 +376,16 @@ export function NodeModelSelector({
           </span>
         ),
         trailing: price ? (
-          <span className="inline-flex items-center gap-0.5 text-[10px] leading-none font-normal text-[var(--text-secondary)]">
-            <span className="relative top-px">{price}</span>
-            <Zap className="h-3 w-3 shrink-0 fill-current" aria-label="算力" />
-          </span>
+          <>
+            <ImageModelStatus id={official.id} />
+            <span className="inline-flex items-center gap-0.5 text-[10px] leading-none font-normal text-[var(--text-secondary)]">
+              <span className="relative top-px">{price}</span>
+              <Zap
+                className="h-3 w-3 shrink-0 fill-current"
+                aria-label="积分"
+              />
+            </span>
+          </>
         ) : (
           <span className="text-[10px] font-normal text-[var(--text-muted)]">
             不可用
@@ -361,7 +393,7 @@ export function NodeModelSelector({
         ),
         group: {
           key: "official",
-          label: "官方模型",
+          label: "平台模型",
           icon: <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />,
         },
         disabled: !price,
@@ -385,14 +417,9 @@ export function NodeModelSelector({
           icon: (
             <Server className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
           ),
-          triggerLabel: group.modelId,
+          triggerLabel: modelTriggerLabel(group.modelId, providerName),
           triggerIcon: renderModelIcon?.(model) ?? (
             <ModelOptionIcon model={model} />
-          ),
-          triggerTrailing: (
-            <span className="block w-[6em] shrink-0 overflow-hidden text-right text-[10px] font-normal text-[var(--text-muted)] text-ellipsis whitespace-nowrap">
-              {providerName}
-            </span>
           ),
           section: {
             key: "custom",
@@ -441,6 +468,7 @@ export function NodeModelSelector({
     return (
       <div className={`min-w-0 ${className}`}>
         <InlineSelect
+          wrapLabels
           value={groupedModelValue}
           appearance={appearance}
           options={groupedModelOptions}
@@ -461,6 +489,7 @@ export function NodeModelSelector({
   return (
     <div className={`grid min-w-0 grid-cols-2 gap-1.5 ${className}`}>
       <InlineSelect
+        wrapLabels
         value={activeProviderId || EMPTY_PROVIDER_VALUE}
         options={providerOptions}
         ariaLabel={providerAriaLabel}
@@ -476,6 +505,7 @@ export function NodeModelSelector({
       />
 
       <InlineSelect
+        wrapLabels
         value={modelValue}
         options={modelOptions}
         ariaLabel={modelAriaLabel}

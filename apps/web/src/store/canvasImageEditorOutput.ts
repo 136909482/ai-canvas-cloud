@@ -31,6 +31,7 @@ export function buildImageEditorOutputState({
   const sourceNode = nodes.find((node) => node.id === sourceNodeId);
   if (
     sourceNode?.type !== "imageNode" &&
+    sourceNode?.type !== "generateNode" &&
     sourceNode?.type !== "generatedPreviewNode"
   ) {
     return null;
@@ -65,6 +66,9 @@ export function buildImageEditorOutputState({
         id: `edge-${sourceNodeId}-${previewId}`,
         source: sourceNodeId,
         target: previewId,
+        ...(sourceNode.type === "generateNode"
+          ? { sourceHandle: "image", targetHandle: "input" }
+          : {}),
         animated: true,
       },
     ],

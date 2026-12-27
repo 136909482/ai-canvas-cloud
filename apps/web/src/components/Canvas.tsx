@@ -27,6 +27,11 @@ import {
 } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { importImageFile } from "@/features/imageImport/runtime";
+import { LIBRARY_DRAG_TYPE } from "@/features/assetLibrary/model";
+import {
+  getLibraryDragItem,
+  insertLibraryImage,
+} from "@/features/assetLibrary/runtime";
 import {
   getCanvasImagePerformanceStats,
   shouldUseCanvasPerformanceRendering,
@@ -58,6 +63,10 @@ import {
   getSingleSelectedNodeId,
   shouldAnimateConnectedEdge,
 } from "./canvas/incomingEdgeAnimation";
+import {
+  getGeneratingImageNodeIds,
+  shouldShowGenerationEdgeFlow,
+} from "./canvas/generationEdgeFlow";
 import {
   CANVAS_NODE_DRAG_MIME_TYPE,
   getFirstImageFile,
@@ -150,7 +159,7 @@ function getQuickCreateMenuPosition(clientX: number, clientY: number) {
   });
 }
 
-export function Canvas() {
+export function Canvas({ handToolActive }: { handToolActive: boolean }) {
   recordComponentRender("Canvas");
   const themeMode = useSettingsStore((state) => state.config.storage.themeMode);
   const alignmentGuidesEnabled = useSettingsStore(
@@ -164,6 +173,9 @@ export function Canvas() {
   );
   const canvasGridEnabled = useSettingsStore(
     (state) => state.config.storage.canvasGridEnabled,
+  );
+  const canvasEdgesEnabled = useSettingsStore(
+    (state) => state.config.storage.canvasEdgesEnabled,
   );
   const edgeStyle = useSettingsStore((state) => state.config.storage.edgeStyle);
   const workspaceConfigured = useSettingsStore(
@@ -233,7 +245,7 @@ export function Canvas() {
   const shouldUseLiteRendering = shouldUsePerformanceRendering;
   const shouldFitView =
     !shouldUsePerformanceRendering && nodes.length <= LARGE_CANVAS_NODE_LIMIT;
-  const shouldShowMiniMap =
+  const miniMapAvailable =
     !shouldUseLiteRendering && nodes.length <= LARGE_CANVAS_NODE_LIMIT;
   const shouldShowBackground = canvasGridEnabled && !shouldUseLiteRendering;
   const shouldShowAlignmentGuides =
@@ -754,6 +766,15 @@ export function Canvas() {
   const handleCanvasNodeDragOverCapture = useCallback(
     (event: DragEvent<HTMLDivElement>) => {
       if (
+        event.dataTransfer.types.includes(LIBRARY_DRAG_TYPE) &&
+        isCanvasNodeDropTarget(event.target)
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        event.dataTransfer.dropEffect = "copy";
+        return;
+      }
+      if (
         !hasCanvasNodeDragTransfer(event.dataTransfer) ||
         !isCanvasNodeDropTarget(event.target)
       ) {
@@ -769,6 +790,28 @@ export function Canvas() {
 
   const handleCanvasNodeDropCapture = useCallback(
     (event: DragEvent<HTMLDivElement>) => {
+      if (
+        event.dataTransfer.types.includes(LIBRARY_DRAG_TYPE) &&
+        isCanvasNodeDropTarget(event.target)
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        const item = getLibraryDragItem(
+          event.dataTransfer.getData(LIBRARY_DRAG_TYPE),
+        );
+        if (item)
+          void insertLibraryImage(
+            item,
+            screenToFlowPosition({ x: event.clientX, y: event.clientY }),
+          ).catch((error: unknown) => {
+            notify({
+              tone: "error",
+              title: "图片添加失败",
+              message: error instanceof Error ? error.message : "请重试",
+            });
+          });
+        return;
+      }
       if (
         !hasCanvasNodeDragTransfer(event.dataTransfer) ||
         !isCanvasNodeDropTarget(event.target)
@@ -796,7 +839,13 @@ export function Canvas() {
         addNodeByType(draggedTool.type, exactPosition, "exact");
       });
     },
-    [addNodeByType, canvasNodeCatalog, runTracked, screenToFlowPosition],
+    [
+      addNodeByType,
+      canvasNodeCatalog,
+      runTracked,
+      screenToFlowPosition,
+      notify,
+    ],
   );
 
   const handleCanvasDragOver = useCallback(
@@ -954,6 +1003,10 @@ export function Canvas() {
   const useStepEdges = edgeStyle === "step";
   const useSmoothStepEdges = edgeStyle === "smoothstep";
   const selectedNodeId = useMemo(() => getSingleSelectedNodeId(nodes), [nodes]);
+  const generatingImageNodeIds = useMemo(
+    () => getGeneratingImageNodeIds(nodes),
+    [nodes],
+  );
   const shouldAnimateSelectedConnectedEdges =
     incomingEdgeAnimationEnabled && !shouldUseLiteRendering;
   const edgeOptions = useMemo<DefaultEdgeOptions>(
@@ -971,17 +1024,25 @@ export function Canvas() {
   const renderedEdges = useMemo(
     () =>
       edges.map((edge) => {
-        const animated = shouldAnimateConnectedEdge(
+        const generationFlow = shouldShowGenerationEdgeFlow(
           edge,
-          selectedNodeId,
-          shouldAnimateSelectedConnectedEdges,
+          generatingImageNodeIds,
+          !shouldUseLiteRendering,
         );
+        const animated =
+          !generationFlow &&
+          shouldAnimateConnectedEdge(
+            edge,
+            selectedNodeId,
+            shouldAnimateSelectedConnectedEdges,
+          );
         const baseStyle = useDashedEdges
           ? { ...edge.style, strokeDasharray: "6 4" }
           : edge.style;
 
         return {
           ...edge,
+          data: { ...edge.data, canvasGenerationFlow: generationFlow },
           type: useStepEdges
             ? "step"
             : useSmoothStepEdges
@@ -993,7 +1054,7 @@ export function Canvas() {
           style: animated
             ? {
                 ...baseStyle,
-                stroke: "var(--accent-violet-strong)",
+                stroke: "var(--xy-edge-stroke-selected)",
                 strokeWidth: 1.8,
               }
             : baseStyle,
@@ -1001,6 +1062,8 @@ export function Canvas() {
       }),
     [
       edges,
+      generatingImageNodeIds,
+      shouldUseLiteRendering,
       selectedNodeId,
       shouldAnimateSelectedConnectedEdges,
       useDashedEdges,
@@ -1016,6 +1079,7 @@ export function Canvas() {
       onDropCapture={handleCanvasNodeDropCapture}
     >
       <CanvasFlowLayer
+        handToolActive={handToolActive}
         nodes={nodes}
         edges={renderedEdges}
         edgeOptions={edgeOptions}
@@ -1034,12 +1098,13 @@ export function Canvas() {
         shouldUseLiteRendering={shouldUseLiteRendering}
         imagePreviewCount={imagePerformanceStats.imageNodeCount}
         shouldShowAlignmentGuides={shouldShowAlignmentGuides}
+        shouldShowEdges={canvasEdgesEnabled}
         shouldUseInternalDrag={shouldUseInternalDrag}
         shouldCullOffscreenElements={shouldCullOffscreenElements}
         shouldStabilizeViewportElements={shouldStabilizeViewportElements}
         shouldFitView={shouldFitView}
         shouldShowBackground={shouldShowBackground}
-        shouldShowMiniMap={shouldShowMiniMap}
+        miniMapAvailable={miniMapAvailable}
         miniMapNodeColor={miniMapNodeColor}
         miniMapSelectedNodeColor={miniMapSelectedNodeColor}
         miniMapMaskColor={miniMapMaskColor}

@@ -31,6 +31,7 @@ test("workspace cache isolates accounts and keeps pending cloud patches", () => 
         themeMode: "dark" as const,
         canvasPerformanceMode: "quality" as const,
         canvasGridEnabled: true,
+        canvasEdgesEnabled: true,
         edgeStyle: "animated" as const,
         lowQualityPreviewEnabled: true,
       },
@@ -39,11 +40,15 @@ test("workspace cache isolates accounts and keeps pending cloud patches", () => 
     const identityB = { userId: "user-b", workspaceId: "workspace-b" };
     writeWorkspaceConfigCache(identityA, config, {
       canvasPerformanceMode: "performance",
+      canvasEdgesEnabled: false,
     });
     assert.deepEqual(readWorkspaceConfigCache(identityA), {
       version: 2,
       config,
-      pendingPatch: { canvasPerformanceMode: "performance" },
+      pendingPatch: {
+        canvasPerformanceMode: "performance",
+        canvasEdgesEnabled: false,
+      },
     });
     assert.equal(readWorkspaceConfigCache(identityB), null);
   } finally {
@@ -66,6 +71,7 @@ test("legacy workspace cache remains readable until cloud migration succeeds", (
       themeMode: "dark" as const,
       canvasPerformanceMode: "quality" as const,
       canvasGridEnabled: true,
+      canvasEdgesEnabled: true,
       edgeStyle: "animated" as const,
       lowQualityPreviewEnabled: true,
     },

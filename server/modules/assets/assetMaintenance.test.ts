@@ -60,6 +60,14 @@ test("GC retention prioritizes live and checkpoint references before grace", () 
   };
   assert.equal(classifyAssetGcRetention(base), "eligible");
   assert.equal(
+    classifyAssetGcRetention({ ...base, hasLibraryReference: true }),
+    "library_reference",
+  );
+  assert.equal(
+    classifyAssetGcRetention({ ...base, hasDerivativeReference: true }),
+    "derivative_reference",
+  );
+  assert.equal(
     classifyAssetGcRetention({
       ...base,
       gcEligibleAt: "2026-07-11T00:00:00.000Z",

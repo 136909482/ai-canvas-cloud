@@ -3,6 +3,7 @@ import { useTaskQueueStore } from "@/store/useTaskQueueStore";
 import type { GenerateTask, WorkspaceImageAsset } from "@/types";
 import { selectLatestSuccessfulImageTask } from "./taskResultPolicy";
 import { normalizeGptImageBackground } from "@/constants/generateNode";
+import { summarizeImagePrompt } from "@/features/canvasGeneration/generatedImageTitle";
 
 type SourceTaskStatus = "queued" | "generating" | "done" | "error";
 
@@ -125,7 +126,15 @@ export function syncSourceNodeAfterTaskSettles(
         : "",
     activeTaskId: null,
     ...(sourceNode?.type === "generateNode" && latestImageUrl
-      ? { imageUrl: latestImageUrl }
+      ? {
+          imageUrl: latestImageUrl,
+          generatedImageTitle: summarizeImagePrompt(
+            latestSuccessfulPreview
+              ? (latestSuccessfulImageTask?.prompt ??
+                  latestSuccessfulPreview.data.prompt)
+              : task.prompt,
+          ),
+        }
       : {}),
     ...(sourceNode?.type === "generateNode" && latestImageAsset !== undefined
       ? { imageAsset: latestImageAsset }

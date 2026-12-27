@@ -1,7 +1,7 @@
 import type { GenerateTask } from "@/types";
 import { isOfficialModelReference } from "@/features/officialGeneration/modelReference";
 
-export type TaskQueueFilter = "all" | "active" | "finished";
+export type TaskQueueFilter = "all" | "active" | "finished" | "done" | "error";
 
 export function filterTaskQueueTasks(
   tasks: GenerateTask[],
@@ -11,6 +11,9 @@ export function filterTaskQueueTasks(
     return tasks;
   }
 
+  if (filter === "done" || filter === "error") {
+    return tasks.filter((task) => task.status === filter);
+  }
   const active = filter === "active";
   return tasks.filter(
     (task) =>
@@ -18,19 +21,28 @@ export function filterTaskQueueTasks(
   );
 }
 
-export function getTaskQueuePosition(tasks: GenerateTask[], taskId: string) {
-  const task = tasks.find((candidate) => candidate.id === taskId);
-  if (!task || task.status !== "queued") return null;
-
-  const position = tasks
-    .filter(
-      (candidate) =>
-        candidate.kind === task.kind && candidate.status === "queued",
-    )
-    .sort((left, right) => left.createdAt - right.createdAt)
-    .findIndex((candidate) => candidate.id === taskId);
-
-  return position >= 0 ? position + 1 : null;
+export function buildTaskQueueView(tasks: GenerateTask[]) {
+  const running = tasks.filter((task) => task.status === "running");
+  const queued = tasks
+    .filter((task) => task.status === "queued")
+    .sort((left, right) => left.createdAt - right.createdAt);
+  const finished = filterTaskQueueTasks(tasks, "finished").sort(
+    (left, right) =>
+      (right.finishedAt ?? right.createdAt) -
+      (left.finishedAt ?? left.createdAt),
+  );
+  const positions = new Map<string, number>();
+  const waiting = { image: 0, video: 0 };
+  for (const task of queued) positions.set(task.id, ++waiting[task.kind]);
+  return {
+    ordered: [...running, ...queued, ...finished],
+    positions,
+    activeCount: running.length + queued.length,
+    doneCount: filterTaskQueueTasks(finished, "done").length,
+    errorCount: filterTaskQueueTasks(finished, "error").length,
+    runningImages: running.filter((task) => task.kind === "image").length,
+    runningVideos: running.filter((task) => task.kind === "video").length,
+  };
 }
 
 export function getTaskProgressLabel(task: GenerateTask) {

@@ -19,6 +19,8 @@ export type AssetGcRetentionReason =
   | "current_reference"
   | "checkpoint_reference"
   | "community_reference"
+  | "library_reference"
+  | "derivative_reference"
   | "grace_period"
   | "eligible";
 
@@ -38,7 +40,7 @@ export interface AssetMaintenanceObjectStorage extends AssetObjectStorage {
     objects: AssetMaintenanceObject[];
     nextStartAfter: string | null;
   }>;
-  deleteObject: (objectKey: string) => Promise<void>;
+  deleteObject: (objectKey: string, signal?: AbortSignal) => Promise<void>;
 }
 
 export function validateAssetMaintenanceBatchSize(value: number | undefined) {
@@ -85,6 +87,8 @@ export function classifyAssetGcRetention(input: {
   hasCurrentReference: boolean;
   hasCheckpointReference: boolean;
   hasCommunityReference: boolean;
+  hasLibraryReference?: boolean;
+  hasDerivativeReference?: boolean;
   gcEligibleAt: string;
   cutoff: Date;
 }): AssetGcRetentionReason {
@@ -97,6 +101,8 @@ export function classifyAssetGcRetention(input: {
   if (input.hasCommunityReference) {
     return "community_reference";
   }
+  if (input.hasLibraryReference) return "library_reference";
+  if (input.hasDerivativeReference) return "derivative_reference";
   if (new Date(input.gcEligibleAt).getTime() > input.cutoff.getTime()) {
     return "grace_period";
   }

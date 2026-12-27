@@ -11,6 +11,9 @@ import type {
   ModelCategory,
   RuntimeModelConfig,
 } from "@/types";
+import { generateOpenAiChatImage } from "@/api/image/openai";
+import { resolveImageApiProtocol } from "@/features/settings/imageApiProtocol";
+import { generateWithGemini } from "@/api/image/gemini";
 import {
   startCustomImageGeneration,
   waitForCustomImageGeneration,
@@ -65,6 +68,16 @@ export function resolveTaskAdapterId(
   }
 
   if (modelConfig.protocol === "openai-compatible") {
+    if (category === "image") {
+      const selected = resolveImageApiProtocol(
+        modelConfig.modelId,
+        modelConfig.imageApiProtocol,
+      );
+      if (selected === "gemini-generate-content")
+        return "gemini-generate-content";
+      if (selected === "openai-chat-completions")
+        return "openai-chat-image-sync";
+    }
     return modelConfig.requestMode === "async"
       ? "openai-compatible-task-polling"
       : "openai-compatible-sync";
@@ -78,6 +91,12 @@ export function resolveTaskExecutionMode(
   category: ModelCategory,
 ): GenerateTaskExecutionMode {
   if (category === "video") return "polling";
+  const adapterId = resolveTaskAdapterId(modelConfig, category);
+  if (
+    adapterId === "gemini-generate-content" ||
+    adapterId === "openai-chat-image-sync"
+  )
+    return "sync";
   return modelConfig.requestMode === "async" ? "polling" : "sync";
 }
 
@@ -141,6 +160,23 @@ const imageProviderAdapters: Record<
   ImageProviderAdapterId,
   ImageProviderAdapter
 > = {
+  "gemini-generate-content": {
+    id: "gemini-generate-content",
+    executionMode: "sync",
+    async start(params) {
+      return { type: "completed", output: await generateWithGemini(params) };
+    },
+  },
+  "openai-chat-image-sync": {
+    id: "openai-chat-image-sync",
+    executionMode: "sync",
+    async start(params) {
+      return {
+        type: "completed",
+        output: await generateOpenAiChatImage(params),
+      };
+    },
+  },
   "openai-compatible-sync": syncOpenAiAdapter,
   "openai-compatible-task-polling": pollingOpenAiAdapter,
   "dashscope-image-sync": syncDashscopeAdapter,

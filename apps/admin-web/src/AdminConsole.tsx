@@ -28,6 +28,7 @@ const SiteConfigView = lazy(() =>
     default: module.SiteConfigView,
   })),
 );
+const OfficialTaskLog = lazy(() => import("./OfficialTaskLog"));
 const OfficialGenerationView = lazy(() =>
   import("./OfficialGenerationView").then((module) => ({
     default: module.OfficialGenerationView,
@@ -76,6 +77,7 @@ export default function AdminConsole({
     "official-generation": (
       <OfficialGenerationView view="official-generation" />
     ),
+    "image-tasks": <OfficialTaskLog />,
     providers: <OfficialGenerationView view="providers" />,
     credits: <OfficialGenerationView view="credits" />,
     codes: <OfficialGenerationView view="codes" />,

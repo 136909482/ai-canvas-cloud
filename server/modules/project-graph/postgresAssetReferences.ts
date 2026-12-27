@@ -1,10 +1,13 @@
 import { type DbClient } from "../../db/postgres.js";
 import { AuthServiceError } from "../auth/service.js";
+import { assetLibraryRetentionSql } from "../assets/libraryRetention.js";
+import { enrollCompletedLibraryImages } from "../assets/libraryEnrollment.js";
 import {
   collectAssetIdsFromNodeReferenceChanges,
   type NodeAssetReferenceChange,
 } from "./assetReferences.js";
 import {
+  billableAssetPredicate,
   lockWorkspaceStorageQuota,
   readWorkspaceStorageUsage,
 } from "../workspaces/usage.js";
@@ -98,6 +101,7 @@ async function releaseRemovedAssetQuota(
       SET quota_released_at = COALESCE(quota_released_at, now()), updated_at = now()
       WHERE a.workspace_id = $1
         AND a.deleted_at IS NULL
+        AND NOT ${assetLibraryRetentionSql("a")}
         AND EXISTS (
           SELECT 1
           FROM asset_references removed_reference
@@ -133,22 +137,27 @@ async function restoreReleasedAssetQuota(
   const uniqueAssetIds = [...new Set(assetIds)];
   if (uniqueAssetIds.length === 0) return;
 
+  await lockWorkspaceStorageQuota(client, workspaceId);
   const rows = await client.query<{ bytes: string | number }>(
     `
-      SELECT COALESCE(SUM(byte_size), 0) AS bytes
-      FROM assets
-      WHERE workspace_id = $1
-        AND id = ANY($2::uuid[])
-        AND quota_released_at IS NOT NULL
-        AND deleted_at IS NULL
-        AND status <> 'deleted'
+      SELECT COALESCE(SUM(a.byte_size), 0) AS bytes
+      FROM assets a
+      WHERE a.workspace_id = $1
+        AND (a.id = ANY($2::uuid[]) OR EXISTS (
+          SELECT 1 FROM asset_derivatives d
+          WHERE d.workspace_id = a.workspace_id
+            AND d.child_asset_id = a.id
+            AND d.parent_asset_id = ANY($2::uuid[])
+        ))
+        AND NOT ${billableAssetPredicate("a")}
+        AND a.deleted_at IS NULL
+        AND a.status = 'completed'
     `,
     [workspaceId, uniqueAssetIds],
   );
   const restoreBytes = Number(rows.rows[0]?.bytes ?? 0);
   if (restoreBytes <= 0) return;
 
-  await lockWorkspaceStorageQuota(client, workspaceId);
   const usage = await readWorkspaceStorageUsage(client, workspaceId);
   if (usage.storage.totalBytes + restoreBytes > usage.storage.quotaBytes) {
     throw new AuthServiceError({
@@ -211,6 +220,11 @@ async function insertNodeAssetReferences(
       rows.map((row) => row.nodeId),
       rows.map((row) => row.referenceRole),
     ],
+  );
+  await enrollCompletedLibraryImages(
+    client,
+    workspaceId,
+    collectAssetIdsFromNodeReferenceChanges(changes),
   );
 }
 

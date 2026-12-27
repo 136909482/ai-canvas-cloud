@@ -91,9 +91,33 @@ export function validateModelDraftLike(
 }
 
 export function getModelDraftValidationMessage(
-  model: Pick<ModelEntry, "modelId"> | null | undefined,
+  model:
+    | (Pick<ModelEntry, "modelId"> &
+        Partial<
+          Pick<ModelEntry, "category" | "contextCharacters" | "maxOutputTokens">
+        >)
+    | null
+    | undefined,
 ) {
-  return validateModelDraftLike(model)?.message ?? "";
+  const diagnostic = validateModelDraftLike(model)?.message;
+  if (diagnostic) return diagnostic;
+  if (model?.category === "chat") {
+    if (
+      model.contextCharacters !== undefined &&
+      (!Number.isInteger(model.contextCharacters) ||
+        model.contextCharacters < 1000 ||
+        model.contextCharacters > 128000)
+    )
+      return "上下文字数应为 1000～128000 的整数";
+    if (
+      model.maxOutputTokens !== undefined &&
+      (!Number.isInteger(model.maxOutputTokens) ||
+        model.maxOutputTokens < 256 ||
+        model.maxOutputTokens > 16384)
+    )
+      return "最大输出应为 256～16384 的整数";
+  }
+  return "";
 }
 
 export function validateProviderProfileDraft(

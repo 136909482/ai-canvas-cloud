@@ -41,7 +41,7 @@ test("account settings renders verified identity and security actions", () => {
 
   assert.match(markup, /Artist_01/);
   assert.match(markup, /artist@example\.com/);
-  assert.match(markup, /UID 10001/);
+  assert.equal(markup.match(/UID 10001/g)?.length, 1);
   assert.match(markup, /邮箱已验证/);
   assert.match(markup, /修改密码/);
   assert.match(markup, /修改昵称/);

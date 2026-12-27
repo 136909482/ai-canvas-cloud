@@ -750,7 +750,7 @@ export function retryGenerateTask(taskId: string) {
   const taskStore = useTaskQueueStore.getState();
   const task = taskStore.tasks.find((item) => item.id === taskId);
 
-  if (!task) {
+  if (!task || task.status !== "error") {
     return null;
   }
 
@@ -768,9 +768,19 @@ export function retryGenerateTask(taskId: string) {
     task.providerBindingFingerprint !==
       providerSnapshot.providerBindingFingerprint;
 
+  // A lost response or failed poll must reuse the original request. Only
+  // a confirmed failure/cancellation permits a new billable submission.
+  const officialImage =
+    task.kind === "image" && isOfficialModelReference(task.model);
+  const newOfficialAttempt =
+    officialImage &&
+    Boolean(task.remoteTaskId) &&
+    (task.officialTerminalStatus === "failed" ||
+      task.officialTerminalStatus === "canceled");
   if (
     task.remoteTaskId &&
-    !bindingChanged &&
+    !newOfficialAttempt &&
+    (officialImage || !bindingChanged) &&
     (task.kind === "video" || task.kind === "image")
   ) {
     taskStore.queueRemoteTask(taskId);
@@ -809,32 +819,36 @@ export function retryGenerateTask(taskId: string) {
           },
         );
 
-  taskStore.markTaskQueued(taskId, {
-    kind: task.kind,
-    sourceNodeId: task.sourceNodeId,
-    previewNodeId,
-    model: task.model,
-    prompt: task.prompt,
-    negativePrompt: task.negativePrompt,
-    ratio: task.ratio,
-    resolution: task.resolution,
-    operationType: task.operationType,
-    sourceImageNodeId: task.sourceImageNodeId,
-    maskImageUrl: task.maskImageUrl ?? null,
-    ...refreshedImageSources,
-    inputFidelity: task.inputFidelity ?? null,
-    quality: task.quality ?? null,
-    background: task.background ?? null,
-    googleSearch: Boolean(task.googleSearch),
-    googleImageSearch: Boolean(task.googleImageSearch),
-    videoMode: task.videoMode ?? null,
-    videoDuration: task.videoDuration ?? null,
-    ...providerSnapshot,
-  });
+  const nextId = taskStore.markTaskQueued(
+    taskId,
+    {
+      kind: task.kind,
+      sourceNodeId: task.sourceNodeId,
+      previewNodeId,
+      model: task.model,
+      prompt: task.prompt,
+      negativePrompt: task.negativePrompt,
+      ratio: task.ratio,
+      resolution: task.resolution,
+      operationType: task.operationType,
+      sourceImageNodeId: task.sourceImageNodeId,
+      maskImageUrl: task.maskImageUrl ?? null,
+      ...refreshedImageSources,
+      inputFidelity: task.inputFidelity ?? null,
+      quality: task.quality ?? null,
+      background: task.background ?? null,
+      googleSearch: Boolean(task.googleSearch),
+      googleImageSearch: Boolean(task.googleImageSearch),
+      videoMode: task.videoMode ?? null,
+      videoDuration: task.videoDuration ?? null,
+      ...providerSnapshot,
+    },
+    newOfficialAttempt,
+  );
 
   const nextTask = useTaskQueueStore
     .getState()
-    .tasks.find((item) => item.id === taskId);
+    .tasks.find((item) => item.id === nextId);
   if (!nextTask) {
     return null;
   }
@@ -853,7 +867,7 @@ export function retryGenerateTask(taskId: string) {
     syncPreviewNodeWithTask(nextTask, "queued");
   }
 
-  return taskId;
+  return nextId;
 }
 
 function syncSourceNodeAfterTaskRemoval(task: GenerateTask) {

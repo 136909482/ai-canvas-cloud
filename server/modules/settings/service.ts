@@ -22,6 +22,7 @@ const PREFERENCE_KEYS = [
   "themeMode",
   "canvasPerformanceMode",
   "canvasGridEnabled",
+  "canvasEdgesEnabled",
   "edgeStyle",
   "lowQualityPreviewEnabled",
 ] as const satisfies readonly (keyof CanvasPreferences)[];
@@ -78,6 +79,7 @@ function isCanvasPreferences(value: unknown): value is CanvasPreferences {
     (value.canvasPerformanceMode === "quality" ||
       value.canvasPerformanceMode === "performance") &&
     typeof value.canvasGridEnabled === "boolean" &&
+    typeof value.canvasEdgesEnabled === "boolean" &&
     (value.edgeStyle === "animated" ||
       value.edgeStyle === "solid" ||
       value.edgeStyle === "step" ||
@@ -88,7 +90,14 @@ function isCanvasPreferences(value: unknown): value is CanvasPreferences {
 
 function parseDocument(value: unknown): CanvasPreferencesDocument | null {
   if (!isRecord(value) || value.schemaVersion !== 1) return null;
-  if (!isCanvasPreferences(value.settings)) return null;
+  // Older documents omit this display preference; preserve their other values.
+  const settings = isRecord(value.settings)
+    ? {
+        canvasEdgesEnabled: DEFAULT_CANVAS_PREFERENCES.canvasEdgesEnabled,
+        ...value.settings,
+      }
+    : value.settings;
+  if (!isCanvasPreferences(settings)) return null;
   if (
     typeof value.updatedAt !== "string" ||
     !Number.isFinite(Date.parse(value.updatedAt))
@@ -97,7 +106,7 @@ function parseDocument(value: unknown): CanvasPreferencesDocument | null {
   }
   return {
     schemaVersion: 1,
-    settings: value.settings,
+    settings,
     updatedAt: new Date(value.updatedAt).toISOString(),
   };
 }

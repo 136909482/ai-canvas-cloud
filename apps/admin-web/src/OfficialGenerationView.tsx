@@ -10,36 +10,37 @@ import {
   ProCard,
   ProForm,
   ProFormDigit,
-  ProFormSelect,
   ProFormText,
   ProTable,
   type ProFormInstance,
 } from "@ant-design/pro-components";
-import { matchesModel, type ModelFilters } from "./officialModelFilters";
+import { OfficialProvidersPanel } from "./OfficialProvidersPanel";
+import { OfficialChannelEditor } from "./OfficialChannelEditor";
+import {
+  IMAGE_API_LABELS,
+  modelChannels,
+  matchesModel,
+  type ModelFilters,
+} from "./officialModelFilters";
 import { useCan } from "@refinedev/core";
 import type {
   AdminCreditSettings,
+  AdminDeleteOfficialModelRequest,
   AdminOfficialModel,
   AdminOfficialProviderSummary,
   AdminRedemptionBatch,
-  AdminCreateOfficialProviderRequest,
-  OfficialImageParameterTemplateSetting,
+  AdminImageChannel,
 } from "@ai-canvas-cloud/contracts";
-import {
-  OFFICIAL_IMAGE_TEMPLATE_LABELS,
-  resolveOfficialImageParameterTemplate,
-} from "@ai-canvas-cloud/contracts";
+import { OFFICIAL_IMAGE_TEMPLATE_LABELS } from "@ai-canvas-cloud/contracts";
 import {
   Button,
   Checkbox,
   Alert,
-  AutoComplete,
   Divider,
   Form,
   Input,
   InputNumber,
   Modal,
-  Select,
   Flex,
   Grid,
   Popconfirm,
@@ -74,25 +75,37 @@ function message(error: unknown) {
     : "请求未完成，请稍后重试";
 }
 
+type DeleteTarget =
+  | { kind: "provider"; id: string; name: string }
+  | (AdminDeleteOfficialModelRequest & {
+      id: string;
+      name: string;
+      providerName: string;
+    });
+
 type ModelDraft = {
-  providerRevisionId: string;
   publicName: string;
-  upstreamModelId: string;
-  parameterTemplate: OfficialImageParameterTemplateSetting;
+  channels: AdminImageChannel[];
   generate: boolean;
   edit: boolean;
   references: boolean;
-  price1K: number;
-  price2K: number;
-  price4K: number;
+  price1K: number | null;
+  price2K: number | null;
+  price4K: number | null;
 };
 
 function emptyModelDraft(providerRevisionId = ""): ModelDraft {
   return {
-    providerRevisionId,
     publicName: "",
-    upstreamModelId: "",
-    parameterTemplate: "auto",
+    channels: [
+      {
+        providerRevisionId,
+        upstreamModelId: "",
+        imageApiProtocol: "auto",
+        parameterTemplate: "auto",
+        enabled: true,
+      },
+    ],
     generate: true,
     edit: false,
     references: false,
@@ -104,29 +117,30 @@ function emptyModelDraft(providerRevisionId = ""): ModelDraft {
 
 export function OfficialGenerationView({ view }: { view: GenerationView }) {
   const [params] = useSearchParams();
-  const [filters, setFilters] = useState<ModelFilters>({});
+  const providerId = params.get("provider") || undefined;
   const redirect =
     view === "official-generation" && officialTabRedirect(params.get("tab"));
   if (redirect) return <Navigate to={redirect} replace />;
   return (
     <GenerationPage
-      key={view}
+      key={`${view}:${providerId ?? ""}`}
       view={view}
-      filters={filters}
-      setFilters={setFilters}
+      providerId={providerId}
     />
   );
 }
 
 function GenerationPage({
   view,
-  filters,
-  setFilters,
+  providerId,
 }: {
   view: GenerationView;
-  filters: ModelFilters;
-  setFilters: (values: ModelFilters) => void;
+  providerId?: string;
 }) {
+  const initialFilters: ModelFilters = providerId
+    ? { providerRevisionId: providerId, status: "any" }
+    : {};
+  const [filters, setFilters] = useState<ModelFilters>(initialFilters);
   const navigate = useNavigate();
   const tab = view === "official-generation" ? "models" : view;
   const { data: access, isLoading: accessLoading } = useCan({
@@ -142,13 +156,8 @@ function GenerationPage({
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [togglingId, setTogglingId] = useState<string | null>(null);
-  const [modelOptions, setModelOptions] = useState<
-    { id: string; name: string | null }[]
-  >([]);
-  const [modelsLoading, setModelsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [providerOpen, setProviderOpen] = useState(false);
   const [modelOpen, setModelOpen] = useState(false);
   const [codes, setCodes] = useState<string[] | null>(null);
   const [batchOpen, setBatchOpen] = useState(false);
@@ -157,10 +166,16 @@ function GenerationPage({
     null,
   );
   const searchRef = useRef<ProFormInstance>(undefined);
+  const [modelArchiveTarget, setModelArchiveTarget] =
+    useState<AdminOfficialModel | null>(null);
+  const [modelArchiveError, setModelArchiveError] = useState<string | null>(
+    null,
+  );
+  const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const visibleModels = models.filter((item) => matchesModel(item, filters));
   const [signupBonus, setSignupBonus] = useState(0);
   const requestId = useRef(0);
-  const catalogRequest = useRef(0);
   const [loadError, setLoadError] = useState<string | null>(null);
   const { md, sm, lg } = Grid.useBreakpoint();
 
@@ -213,70 +228,71 @@ function GenerationPage({
     if (tab === "models") searchRef.current?.setFieldsValue(filters);
   }, [filters, tab]);
 
-  async function createProvider(values: AdminCreateOfficialProviderRequest) {
-    const displayName = values.displayName.trim();
-    const baseUrl = values.baseUrl.trim();
-    const apiKey = values.apiKey.trim();
-    setBusy(true);
-    setError(null);
-    try {
-      const created = await adminApi.createOfficialProvider({
-        displayName,
-        protocol: values.protocol,
-        baseUrl,
-        apiKey,
-      });
-      setProviderOpen(false);
-      setProviders((items) => [created, ...items]);
-      setNotice("服务商已创建，密钥不会再次展示");
-      return true;
-    } catch (cause) {
-      setError(message(cause));
-      return false;
-    } finally {
-      setBusy(false);
-    }
-  }
-
   async function createModel() {
     const publicName = modelDraft.publicName.trim();
-    const upstreamModelId = modelDraft.upstreamModelId.trim();
-    if (!modelDraft.providerRevisionId || !publicName || !upstreamModelId) {
-      setError("请先选择服务商，并填写公开名称和上游模型 ID");
+    const channels = modelDraft.channels.map((c) => ({
+      ...c,
+      upstreamModelId: c.upstreamModelId.trim(),
+    }));
+    const first = channels[0];
+    if (
+      !first ||
+      !publicName ||
+      channels.some((c) => !c.providerRevisionId || !c.upstreamModelId)
+    ) {
+      setError("请填写公开名称，并为每个渠道选择服务商和填写上游模型 ID");
+      return;
+    }
+    const key = (c: AdminImageChannel) =>
+      JSON.stringify([
+        c.providerRevisionId,
+        c.upstreamModelId.trim().toLowerCase(),
+      ]);
+    if (new Set(channels.map(key)).size !== channels.length) {
+      setError("同一服务商不能重复添加相同的上游模型 ID");
       return;
     }
     if (
       models.some(
         (item) =>
           item.id !== editingModel?.id &&
-          item.providerRevisionId === modelDraft.providerRevisionId &&
-          item.upstreamModelId.trim().toLowerCase() ===
-            upstreamModelId.toLowerCase(),
+          modelChannels(item).some((c) =>
+            channels.some((channel) => key(c) === key(channel)),
+          ),
       )
     ) {
-      setError("该服务商已添加过这个上游模型 ID");
+      setError("该服务商的上游模型 ID 已关联其他官方模型");
       return;
     }
     if (!modelDraft.generate && !modelDraft.edit) {
       setError("请至少勾选文生图或图片编辑中的一项");
       return;
     }
+    const prices = [modelDraft.price1K, modelDraft.price2K, modelDraft.price4K];
     if (
-      ![modelDraft.price1K, modelDraft.price2K, modelDraft.price4K].every(
-        (price) => Number.isInteger(price) && price >= 1,
+      prices.every((price) => price === null) ||
+      prices.some(
+        (price) =>
+          price !== null &&
+          (!Number.isInteger(price) || price < 1 || price > 1000000),
       )
     ) {
-      setError("1K、2K、4K 价格必须是大于 0 的整数");
+      setError(
+        "请至少开放一种分辨率，积分须为 1 至 1000000 的整数，留空表示未开放。",
+      );
       return;
     }
     setBusy(true);
     setError(null);
     try {
       const input = {
-        providerRevisionId: modelDraft.providerRevisionId,
         publicName,
-        upstreamModelId,
-        parameterTemplate: modelDraft.parameterTemplate,
+        providerRevisionId: first.providerRevisionId,
+        upstreamModelId: first.upstreamModelId,
+        imageApiProtocol: first.imageApiProtocol,
+        parameterTemplate: first.parameterTemplate,
+        primaryEnabled: first.enabled,
+        fallbackChannels: channels.slice(1),
         capabilities: {
           generate: modelDraft.generate,
           edit: modelDraft.edit,
@@ -290,18 +306,18 @@ function GenerationPage({
         status: editingModel?.status ?? "active",
       } as const;
       const saved = editingModel
-        ? await adminApi.updateOfficialModel(editingModel.id, input)
+        ? await adminApi.updateOfficialModel(editingModel.id, {
+            ...input,
+            expectedUpdatedAt: editingModel.updatedAt,
+          })
         : await adminApi.createOfficialModel(input);
       setModels((items) =>
         editingModel
           ? items.map((item) => (item.id === saved.id ? saved : item))
           : [saved, ...items],
       );
-      catalogRequest.current++;
-      setModelsLoading(false);
       setModelOpen(false);
       setEditingModel(null);
-      setModelOptions([]);
       setModelDraft(emptyModelDraft());
       setNotice(editingModel ? "官方模型已更新" : "官方模型已创建");
     } catch (cause) {
@@ -311,35 +327,15 @@ function GenerationPage({
     }
   }
 
-  async function discoverProviderModels() {
-    if (!modelDraft.providerRevisionId) return;
-    const id = ++catalogRequest.current;
-    setModelsLoading(true);
-    setError(null);
-    try {
-      const result = await adminApi.officialProviderModels(
-        modelDraft.providerRevisionId,
-      );
-      if (catalogRequest.current !== id) return;
-      setModelOptions(
-        [...new Map(result.items.map((item) => [item.id, item])).values()].sort(
-          (left, right) => left.id.localeCompare(right.id),
-        ),
-      );
-      if (result.items.length === 0)
-        setNotice("服务商未返回可用模型，请手动填写模型 ID");
-      else setNotice(`已获取 ${result.items.length} 个模型`);
-    } catch (cause) {
-      if (catalogRequest.current === id) setError(message(cause));
-    } finally {
-      if (catalogRequest.current === id) setModelsLoading(false);
-    }
-  }
-
   function openNewModel() {
     setEditingModel(null);
-    setModelOptions([]);
-    setModelDraft(emptyModelDraft(providers[0]?.id ?? ""));
+    setModelDraft(
+      emptyModelDraft(
+        linkedProvider?.status === "active"
+          ? linkedProvider.id
+          : (activeProvider?.id ?? ""),
+      ),
+    );
     setError(null);
     setNotice(null);
     setModelOpen(true);
@@ -347,18 +343,15 @@ function GenerationPage({
 
   function openEditModel(item: AdminOfficialModel) {
     setEditingModel(item);
-    setModelOptions([{ id: item.upstreamModelId, name: item.upstreamModelId }]);
     setModelDraft({
-      providerRevisionId: item.providerRevisionId,
       publicName: item.name,
-      upstreamModelId: item.upstreamModelId,
-      parameterTemplate: item.parameterTemplateSetting ?? "auto",
+      channels: modelChannels(item),
       generate: item.capabilities.generate,
       edit: item.capabilities.edit,
       references: item.capabilities.references,
-      price1K: item.prices["1K"] ?? 1,
-      price2K: item.prices["2K"] ?? 1,
-      price4K: item.prices["4K"] ?? 1,
+      price1K: item.prices["1K"],
+      price2K: item.prices["2K"],
+      price4K: item.prices["4K"],
     });
     setError(null);
     setNotice(null);
@@ -372,12 +365,7 @@ function GenerationPage({
     setError(null);
     try {
       const updated = await adminApi.updateOfficialModel(model.id, {
-        providerRevisionId: model.providerRevisionId,
-        publicName: model.name,
-        upstreamModelId: model.upstreamModelId,
-        parameterTemplate: model.parameterTemplateSetting ?? "auto",
-        capabilities: model.capabilities,
-        prices: model.prices,
+        expectedUpdatedAt: model.updatedAt,
         status: active ? "active" : "disabled",
       });
       setModels((items) =>
@@ -387,6 +375,79 @@ function GenerationPage({
       setError(message(cause));
     } finally {
       setTogglingId(null);
+      setBusy(false);
+    }
+  }
+
+  function requestDeletion(target: DeleteTarget) {
+    setNotice(null);
+    setError(null);
+    setDeleteError(null);
+    setDeleteTarget(target);
+  }
+
+  async function confirmDeletion() {
+    if (!deleteTarget || busy) return;
+    setBusy(true);
+    setDeleteError(null);
+    try {
+      if (deleteTarget.kind === "provider") {
+        await adminApi.deleteOfficialProvider(deleteTarget.id);
+        setDeleteTarget(null);
+        void navigate(adminPath("providers"), { replace: true });
+        return;
+      }
+      const { id, kind, providerRevisionId, name } = deleteTarget;
+      await adminApi.deleteOfficialModel(
+        id,
+        deleteTarget.kind === "image"
+          ? {
+              providerRevisionId,
+              kind: "image",
+              expectedUpdatedAt: deleteTarget.expectedUpdatedAt,
+            }
+          : { providerRevisionId, kind: "chat" },
+      );
+      setDeleteTarget(null);
+      if (!linkedProvider)
+        setNotice(`已删除模型「${name}」，已解除与服务商的关联。`);
+      setModels((items) =>
+        items.filter((item) => kind !== "image" || item.id !== id),
+      );
+      await load();
+    } catch (cause) {
+      if (
+        cause instanceof AdminApiError &&
+        (cause.status === 404 || cause.status === 409)
+      ) {
+        setDeleteTarget(null);
+        setError(message(cause));
+        await load();
+      } else setDeleteError(message(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function confirmModelArchive() {
+    if (!modelArchiveTarget || busy) return;
+    const { id, archivedAt } = modelArchiveTarget;
+    setBusy(true);
+    setModelArchiveError(null);
+    setError(null);
+    setNotice(null);
+    try {
+      const next = await adminApi.setOfficialModelArchived(
+        id,
+        !archivedAt,
+        modelArchiveTarget.updatedAt,
+      );
+      setModels((items) => items.map((item) => (item.id === id ? next : item)));
+      setModelArchiveTarget(null);
+      setNotice(archivedAt ? "模型已恢复，当前为停用状态" : "模型已归档");
+    } catch (cause) {
+      setModelArchiveError(message(cause));
+    } finally {
       setBusy(false);
     }
   }
@@ -456,9 +517,29 @@ function GenerationPage({
     showSizeChanger: true,
     hideOnSinglePage: true,
   };
+  const linkedProvider = providers.find(
+    (item) => item.id === filters.providerRevisionId,
+  );
+  // Filters such as "archived" can hide other models that still block deletion.
+  const linkedCount = linkedProvider
+    ? models.filter((item) =>
+        modelChannels(item).some(
+          (c) => c.providerRevisionId === linkedProvider.id,
+        ),
+      ).length + linkedProvider.chatModelCount
+    : 0;
+  const activeProvider = providers.find((item) => item.status === "active");
+  const disabledProviders = new Set(
+    providers
+      .filter((item) => item.status === "disabled")
+      .map((item) => item.id),
+  );
   const providerOptions = providers.map((item) => ({
     value: item.id,
-    label: item.displayName,
+    label:
+      item.status === "disabled"
+        ? item.displayName + "（已停用）"
+        : item.displayName,
   }));
   return (
     <PageContainer
@@ -478,17 +559,94 @@ function GenerationPage({
           }
         />
       )}
-      {!providerOpen && !modelOpen && !batchOpen && (
+      {tab !== "providers" && !modelOpen && !batchOpen && (
         <Feedback error={error} success={notice} />
       )}
       {tab === "models" && (
         <>
-          {!providers.length && !loading && !loadError && (
+          {linkedProvider && !loadError && !loading && (
+            <Alert
+              className="page-feedback"
+              type={linkedCount ? "info" : "success"}
+              showIcon
+              message={
+                linkedCount
+                  ? `「${linkedProvider.displayName}」还关联 ${linkedCount} 个模型`
+                  : `「${linkedProvider.displayName}」已无关联模型`
+              }
+              action={
+                <Space wrap>
+                  <Button
+                    size="small"
+                    onClick={() => void navigate(adminPath("providers"))}
+                  >
+                    返回服务商列表
+                  </Button>
+                  {linkedCount === 0 && (
+                    <Button
+                      size="small"
+                      danger
+                      disabled={busy}
+                      onClick={() =>
+                        requestDeletion({
+                          kind: "provider",
+                          id: linkedProvider.id,
+                          name: linkedProvider.displayName,
+                        })
+                      }
+                    >
+                      删除服务商
+                    </Button>
+                  )}
+                </Space>
+              }
+            />
+          )}
+          {!!linkedProvider?.linkedChatModels?.length && (
+            <ProTable<{ id: string; name: string }>
+              rowKey="id"
+              className="page-feedback"
+              headerTitle="关联对话模型"
+              dataSource={linkedProvider.linkedChatModels}
+              search={false}
+              options={false}
+              pagination={pagination}
+              size="small"
+              columns={[
+                { title: "模型名称", dataIndex: "name" },
+                {
+                  title: "操作",
+                  width: 90,
+                  key: "action",
+                  render: (_, item) => (
+                    <Button
+                      type="link"
+                      danger
+                      className="admin-table-action"
+                      disabled={busy || loading}
+                      onClick={() =>
+                        requestDeletion({
+                          id: item.id,
+                          name: item.name,
+                          providerRevisionId: linkedProvider.id,
+                          providerName: linkedProvider.displayName,
+                          kind: "chat",
+                        })
+                      }
+                    >
+                      删除
+                    </Button>
+                  ),
+                },
+              ]}
+            />
+          )}
+          {!linkedProvider && !activeProvider && !loading && !loadError && (
             <Alert
               className="page-feedback"
               type="info"
               showIcon
-              message="添加第一个模型前，请先配置服务商。"
+              message="请先添加或启用服务商，再创建模型。"
               action={
                 <Button
                   size="small"
@@ -511,7 +669,7 @@ function GenerationPage({
                 key="new"
                 type="primary"
                 icon={<PlusOutlined />}
-                disabled={!providers.length || busy || loading || !!loadError}
+                disabled={!activeProvider || busy || loading || !!loadError}
                 onClick={openNewModel}
               >
                 新建模型
@@ -520,19 +678,30 @@ function GenerationPage({
             formRef={searchRef}
             search={{
               labelWidth: "auto",
-              span: lg ? 6 : sm ? 12 : 24,
+              span: lg ? (providerId ? 8 : 6) : sm ? 12 : 24,
               searchGutter: sm ? [20, 16] : [16, 12],
             }}
-            onSubmit={setFilters}
-            onReset={() => setFilters({})}
+            onSubmit={(values) =>
+              setFilters(
+                providerId
+                  ? { ...values, providerRevisionId: providerId }
+                  : values,
+              )
+            }
+            onReset={() => setFilters(initialFilters)}
             loading={loading}
             options={tableOptions}
             pagination={pagination}
             dataSource={visibleModels}
             tableLayout="fixed"
-            scroll={lg ? { x: 752 } : undefined}
+            scroll={lg && !providerId ? { x: 800 } : undefined}
             size={md ? "middle" : "small"}
-            locale={{ emptyText: "暂无符合条件的模型" }}
+            locale={{
+              emptyText:
+                linkedProvider && linkedCount === 0
+                  ? "暂无关联图片模型"
+                  : "暂无符合条件的模型",
+            }}
             columns={[
               {
                 title: "关键词",
@@ -546,6 +715,7 @@ function GenerationPage({
               {
                 title: "服务商",
                 dataIndex: "providerRevisionId",
+                search: providerId ? false : undefined,
                 hideInTable: true,
                 valueType: "select",
                 fieldProps: {
@@ -560,12 +730,14 @@ function GenerationPage({
                 dataIndex: "status",
                 hideInTable: true,
                 valueType: "select",
-                initialValue: "all",
+                initialValue: providerId ? "any" : "all",
                 fieldProps: { allowClear: false },
                 valueEnum: {
-                  all: "全部状态",
+                  all: "未归档",
+                  any: "全部（含归档）",
                   active: "已启用",
                   disabled: "已停用",
+                  archived: "已归档",
                 },
               },
               {
@@ -585,7 +757,10 @@ function GenerationPage({
                     </Typography.Text>
                     {!lg && (
                       <Typography.Text type="secondary">
-                        {item.providerName} ·{" "}
+                        {modelChannels(item).length > 1
+                          ? `${modelChannels(item).length} 个渠道`
+                          : item.providerName}{" "}
+                        · {IMAGE_API_LABELS[item.imageApiProtocol]} ·{" "}
                         {
                           OFFICIAL_IMAGE_TEMPLATE_LABELS[
                             item.parameterTemplate ?? "generic"
@@ -604,25 +779,53 @@ function GenerationPage({
               {
                 title: "服务商",
                 dataIndex: "providerName",
-                width: 100,
-                ellipsis: true,
+                width: 150,
+                render: (_, item) => (
+                  <Flex vertical gap={2}>
+                    {modelChannels(item).map((c, i) => (
+                      <Typography.Text
+                        key={i}
+                        type={
+                          !c.enabled ||
+                          disabledProviders.has(c.providerRevisionId)
+                            ? "secondary"
+                            : undefined
+                        }
+                        ellipsis={{ tooltip: c.upstreamModelId }}
+                      >
+                        {i + 1} ·{" "}
+                        {providers.find((p) => p.id === c.providerRevisionId)
+                          ?.displayName ?? item.providerName}
+                        {!c.enabled ||
+                        disabledProviders.has(c.providerRevisionId)
+                          ? "（停用）"
+                          : ""}
+                      </Typography.Text>
+                    ))}
+                  </Flex>
+                ),
                 search: false,
                 responsive: ["lg"],
               },
               {
-                title: "参数模板",
+                title: "生图接口 / 参数模板",
                 dataIndex: "parameterTemplate",
                 width: 164,
                 search: false,
                 responsive: ["lg"],
                 render: (_, item) => (
-                  <Tag>
-                    {
-                      OFFICIAL_IMAGE_TEMPLATE_LABELS[
-                        item.parameterTemplate ?? "generic"
-                      ]
-                    }
-                  </Tag>
+                  <Flex vertical align="start" gap={2}>
+                    <Typography.Text>
+                      {IMAGE_API_LABELS[item.imageApiProtocol]}
+                    </Typography.Text>
+                    <Tag>
+                      {
+                        OFFICIAL_IMAGE_TEMPLATE_LABELS[
+                          item.parameterTemplate ?? "generic"
+                        ]
+                      }
+                    </Tag>
+                  </Flex>
                 ),
               },
               {
@@ -639,33 +842,86 @@ function GenerationPage({
                 key: "enabled",
                 width: sm ? 90 : 72,
                 search: false,
-                render: (_, item) => (
-                  <Switch
-                    aria-label={`启用 ${item.name}`}
-                    checked={item.status === "active"}
-                    checkedChildren={sm ? "启用" : undefined}
-                    unCheckedChildren={sm ? "停用" : undefined}
-                    loading={togglingId === item.id}
-                    disabled={busy || loading}
-                    onChange={(checked) => void toggleModel(item, checked)}
-                  />
-                ),
+                render: (_, item) =>
+                  item.archivedAt ? (
+                    <Tag title={formatDateTime(item.archivedAt)}>已归档</Tag>
+                  ) : !modelChannels(item).some(
+                      (c) =>
+                        c.enabled &&
+                        !disabledProviders.has(c.providerRevisionId),
+                    ) ? (
+                    <Tag
+                      title={
+                        item.status === "active"
+                          ? "请在编辑中开启渠道并检查服务商状态"
+                          : "模型已停用"
+                      }
+                    >
+                      渠道停用
+                    </Tag>
+                  ) : (
+                    <Switch
+                      aria-label={`启用 ${item.name}`}
+                      checked={item.status === "active"}
+                      checkedChildren={sm ? "启用" : undefined}
+                      unCheckedChildren={sm ? "停用" : undefined}
+                      loading={togglingId === item.id}
+                      disabled={busy || loading}
+                      onChange={(checked) => void toggleModel(item, checked)}
+                    />
+                  ),
               },
               {
                 title: "操作",
                 key: "action",
                 valueType: "option",
-                width: 64,
+                width: sm ? 146 : 58,
                 fixed: "right",
                 render: (_, item) => (
-                  <Button
-                    type="link"
-                    className="admin-table-action"
-                    disabled={busy || !!loadError}
-                    onClick={() => openEditModel(item)}
+                  <Space
+                    direction={sm ? "horizontal" : "vertical"}
+                    size={sm ? 12 : 4}
                   >
-                    编辑
-                  </Button>
+                    {!item.archivedAt && (
+                      <Button
+                        type="link"
+                        className="admin-table-action"
+                        disabled={busy || !!loadError}
+                        onClick={() => openEditModel(item)}
+                      >
+                        编辑
+                      </Button>
+                    )}
+                    <Button
+                      type="link"
+                      className="admin-table-action"
+                      disabled={busy}
+                      onClick={() => {
+                        setModelArchiveError(null);
+                        setModelArchiveTarget(item);
+                      }}
+                    >
+                      {item.archivedAt ? "恢复" : "归档"}
+                    </Button>
+                    <Button
+                      type="link"
+                      danger
+                      className="admin-table-action"
+                      disabled={busy || loading}
+                      onClick={() =>
+                        requestDeletion({
+                          kind: "image",
+                          expectedUpdatedAt: item.updatedAt,
+                          id: item.id,
+                          name: item.name,
+                          providerName: item.providerName,
+                          providerRevisionId: item.providerRevisionId,
+                        })
+                      }
+                    >
+                      删除
+                    </Button>
+                  </Space>
                 ),
               },
             ]}
@@ -673,101 +929,11 @@ function GenerationPage({
         </>
       )}
       {tab === "providers" && (
-        <ProTable<AdminOfficialProviderSummary>
-          key="providers"
-          rowKey="id"
-          headerTitle="服务商列表"
-          tooltip="每次新建都会保存独立的服务商版本，密钥加密保存。"
-          search={false}
+        <OfficialProvidersPanel
+          providers={providers}
           loading={loading}
-          dataSource={providers}
-          pagination={pagination}
-          options={tableOptions}
-          toolBarRender={() => [
-            <Button
-              key="add"
-              type="primary"
-              icon={<PlusOutlined />}
-              disabled={loading || busy || !!loadError}
-              onClick={() => {
-                setError(null);
-                setNotice(null);
-                setProviderOpen(true);
-              }}
-            >
-              新建服务商
-            </Button>,
-          ]}
-          scroll={md ? { x: 760 } : undefined}
-          columns={[
-            {
-              title: "服务商名称",
-              dataIndex: "displayName",
-              render: (_, item) => (
-                <Flex vertical className="admin-record">
-                  <Typography.Text strong>{item.displayName}</Typography.Text>
-                  {!md && (
-                    <>
-                      <Typography.Text type="secondary">
-                        {item.protocol}
-                      </Typography.Text>
-                      <Typography.Text
-                        type="secondary"
-                        ellipsis={{ tooltip: item.baseUrl }}
-                      >
-                        {item.baseUrl}
-                      </Typography.Text>
-                      <Typography.Text type="secondary">
-                        {formatDateTime(item.createdAt)}
-                      </Typography.Text>
-                    </>
-                  )}
-                </Flex>
-              ),
-            },
-            {
-              title: "协议",
-              dataIndex: "protocol",
-              width: 168,
-              responsive: ["md"],
-            },
-            {
-              title: "服务地址",
-              dataIndex: "baseUrl",
-              ellipsis: true,
-              responsive: ["md"],
-            },
-            {
-              title: "创建时间",
-              dataIndex: "createdAt",
-              width: 182,
-              responsive: ["md"],
-              render: (_, item) => formatDateTime(item.createdAt),
-            },
-            {
-              title: "操作",
-              key: "actions",
-              valueType: "option",
-              width: 105,
-              fixed: "right",
-              render: (_, item) => (
-                <Button
-                  type="link"
-                  className="admin-table-action"
-                  onClick={() => {
-                    setError(null);
-                    setNotice(null);
-                    void adminApi
-                      .testOfficialProvider(item.id)
-                      .then(() => setNotice("服务地址与网络边界检查通过"))
-                      .catch((cause) => setError(message(cause)));
-                  }}
-                >
-                  连接测试
-                </Button>
-              ),
-            },
-          ]}
+          reload={load}
+          loadFailed={!!loadError}
         />
       )}
       {tab === "credits" && (
@@ -902,58 +1068,6 @@ function GenerationPage({
           ]}
         />
       )}
-      <ModalForm<AdminCreateOfficialProviderRequest>
-        title="新建服务商"
-        width={520}
-        open={providerOpen}
-        onOpenChange={(open) => {
-          if (!busy) {
-            setProviderOpen(open);
-            setError(null);
-          }
-        }}
-        modalProps={{ destroyOnHidden: true, maskClosable: false }}
-        preserve={false}
-        autoComplete="off"
-        onFinish={createProvider}
-        submitter={{ searchConfig: { submitText: "创建服务商" } }}
-      >
-        <Feedback error={error} />
-        <ProFormText
-          name="displayName"
-          label="显示名称"
-          rules={[{ required: true, whitespace: true }]}
-        />
-        <ProFormSelect
-          name="protocol"
-          label="协议"
-          initialValue="openai-compatible"
-          options={[
-            { value: "openai-compatible", label: "OpenAI Compatible" },
-            { value: "dashscope", label: "DashScope" },
-          ]}
-          rules={[{ required: true }]}
-        />
-        <ProFormText
-          name="baseUrl"
-          label="HTTPS 服务地址"
-          placeholder="https://"
-          rules={[
-            {
-              required: true,
-              pattern: /^https:\/\/\S+$/i,
-              message: "请填写 HTTPS 服务地址",
-            },
-          ]}
-        />
-        <ProFormText.Password
-          name="apiKey"
-          label="API Key"
-          fieldProps={{ autoComplete: "new-password" }}
-          rules={[{ required: true, whitespace: true }]}
-          extra="密钥加密保存，创建后无法再次查看。"
-        />
-      </ModalForm>
       <ModalForm<BatchDraft>
         title="生成兑换码"
         width={520}
@@ -1000,15 +1114,67 @@ function GenerationPage({
         />
       </ModalForm>
 
+      {deleteTarget && (
+        <Modal
+          title={deleteTarget.kind === "provider" ? "删除服务商" : "删除模型"}
+          open
+          confirmLoading={busy}
+          okText="确认删除"
+          okButtonProps={{ danger: true }}
+          cancelText="取消"
+          onOk={() => void confirmDeletion()}
+          onCancel={() => {
+            if (!busy) setDeleteTarget(null);
+          }}
+        >
+          {deleteTarget.kind === "provider" ? (
+            <p>
+              确认删除服务商「{deleteTarget.name}
+              」？删除后无法恢复此配置，已提交的任务和历史记录会保留。
+            </p>
+          ) : (
+            <>
+              <p>
+                确认删除「{deleteTarget.providerName}」下的模型「
+                {deleteTarget.name}」？
+              </p>
+              <p>
+                删除会解除该模型的所有渠道关联，无法通过归档恢复。若只需移除某个渠道，请返回编辑模型。已提交的任务和历史记录会保留。
+              </p>
+            </>
+          )}
+          <Feedback error={deleteError} />
+        </Modal>
+      )}
+      <Modal
+        title={modelArchiveTarget?.archivedAt ? "恢复官方模型" : "归档官方模型"}
+        open={Boolean(modelArchiveTarget)}
+        confirmLoading={busy}
+        okText={modelArchiveTarget?.archivedAt ? "恢复" : "归档"}
+        cancelText="取消"
+        onOk={() => void confirmModelArchive()}
+        onCancel={() => {
+          if (!busy) setModelArchiveTarget(null);
+        }}
+      >
+        <p>
+          <strong>{modelArchiveTarget?.name}</strong>
+          {modelArchiveTarget?.archivedAt
+            ? "会恢复到常用列表并保持停用。手动启用后，用户才可再次选择。"
+            : "将从常用列表移除并保留与服务商的关联，可在「已归档」中恢复。如需解除关联，请选择「删除」。"}
+        </p>
+        {modelArchiveError && (
+          <Alert type="error" message={modelArchiveError} />
+        )}
+      </Modal>
+
       <DrawerForm
         title={editingModel ? "编辑官方模型" : "新建官方模型"}
-        width={sm ? 560 : "100%"}
+        width={sm ? 640 : "100%"}
         open={modelOpen}
         onOpenChange={(open) => {
           if (busy) return;
           if (!open) {
-            catalogRequest.current++;
-            setModelsLoading(false);
             setError(null);
             setNotice(null);
           }
@@ -1018,31 +1184,14 @@ function GenerationPage({
         onFinish={createModel}
         submitter={{
           searchConfig: { submitText: editingModel ? "保存修改" : "创建模型" },
-          submitButtonProps: { disabled: modelsLoading },
+          submitButtonProps: { disabled: busy },
         }}
       >
         <Feedback error={error} success={notice} />
-        <Form.Item label="服务商" required>
-          <Select
-            value={modelDraft.providerRevisionId}
-            options={providerOptions}
-            onChange={(providerRevisionId) => {
-              catalogRequest.current++;
-              setModelsLoading(false);
-              setNotice(null);
-              setModelOptions([]);
-              setModelDraft((draft) => ({
-                ...draft,
-                providerRevisionId,
-                upstreamModelId: "",
-                publicName: "",
-                parameterTemplate: "auto",
-              }));
-            }}
-          />
-        </Form.Item>
         <Form.Item label="公开名称" required>
           <Input
+            aria-label="公开名称"
+            maxLength={120}
             value={modelDraft.publicName}
             onChange={(event) =>
               setModelDraft((draft) => ({
@@ -1052,72 +1201,17 @@ function GenerationPage({
             }
           />
         </Form.Item>
-        <Form.Item
-          label="上游模型 ID"
-          required
-          extra="向服务商请求时使用此 ID，可获取目录或手动填写。"
-        >
-          <Space.Compact style={{ width: "100%" }}>
-            <AutoComplete
-              showSearch
-              value={modelDraft.upstreamModelId || undefined}
-              placeholder="选择或输入模型 ID"
-              options={modelOptions.map((item) => ({
-                value: item.id,
-                label: item.name ? `${item.name} (${item.id})` : item.id,
-              }))}
-              onChange={(upstreamModelId) => {
-                const option = modelOptions.find(
-                  (item) => item.id === upstreamModelId,
-                );
-                setModelDraft((draft) => ({
-                  ...draft,
-                  upstreamModelId,
-                  publicName:
-                    draft.publicName || option?.name || upstreamModelId,
-                }));
-              }}
-              onSearch={(upstreamModelId) =>
-                setModelDraft((draft) => ({ ...draft, upstreamModelId }))
-              }
-              style={{ flex: 1 }}
-            />
-            <Button
-              loading={modelsLoading}
-              onClick={() => void discoverProviderModels()}
-              disabled={!modelDraft.providerRevisionId}
-            >
-              获取模型
-            </Button>
-          </Space.Compact>
-        </Form.Item>
-        <Form.Item
-          label="参数模板"
-          extra={
-            modelDraft.parameterTemplate === "auto"
-              ? `当前识别：${OFFICIAL_IMAGE_TEMPLATE_LABELS[resolveOfficialImageParameterTemplate("auto", modelDraft.upstreamModelId)]}，可手动切换`
-              : modelDraft.parameterTemplate === "gpt-image"
-                ? "显示画质与背景，并用于生成请求"
-                : modelDraft.parameterTemplate === "nano-banana"
-                  ? "使用 Nano Banana 的比例、清晰度和参考图参数，适用于兼容图片接口"
-                  : "使用通用比例和清晰度参数"
+        <OfficialChannelEditor
+          channels={modelDraft.channels}
+          providers={providers}
+          onChange={(channels, name) =>
+            setModelDraft((draft) => ({
+              ...draft,
+              channels,
+              publicName: draft.publicName || name || "",
+            }))
           }
-        >
-          <Select<OfficialImageParameterTemplateSetting>
-            value={modelDraft.parameterTemplate}
-            options={(
-              Object.keys(
-                OFFICIAL_IMAGE_TEMPLATE_LABELS,
-              ) as OfficialImageParameterTemplateSetting[]
-            ).map((value) => ({
-              value,
-              label: OFFICIAL_IMAGE_TEMPLATE_LABELS[value],
-            }))}
-            onChange={(parameterTemplate) =>
-              setModelDraft((draft) => ({ ...draft, parameterTemplate }))
-            }
-          />
-        </Form.Item>
+        />
         <Form.Item label="能力">
           <Space wrap>
             <Checkbox
@@ -1156,33 +1250,39 @@ function GenerationPage({
           </Space>
         </Form.Item>
         <Divider orientation="left" plain>
-          计费价格（提交任务时锁定）
+          计费价格（留空不开放，提交任务时锁定）
         </Divider>
         <Space wrap>
           <Form.Item label="1K 积分">
             <InputNumber
               min={1}
+              placeholder="未开放"
+              max={1000000}
               value={modelDraft.price1K}
               onChange={(value) =>
-                setModelDraft((draft) => ({ ...draft, price1K: value ?? 1 }))
+                setModelDraft((draft) => ({ ...draft, price1K: value }))
               }
             />
           </Form.Item>
           <Form.Item label="2K 积分">
             <InputNumber
               min={1}
+              placeholder="未开放"
+              max={1000000}
               value={modelDraft.price2K}
               onChange={(value) =>
-                setModelDraft((draft) => ({ ...draft, price2K: value ?? 1 }))
+                setModelDraft((draft) => ({ ...draft, price2K: value }))
               }
             />
           </Form.Item>
           <Form.Item label="4K 积分">
             <InputNumber
               min={1}
+              placeholder="未开放"
+              max={1000000}
               value={modelDraft.price4K}
               onChange={(value) =>
-                setModelDraft((draft) => ({ ...draft, price4K: value ?? 1 }))
+                setModelDraft((draft) => ({ ...draft, price4K: value }))
               }
             />
           </Form.Item>

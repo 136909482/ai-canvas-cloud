@@ -192,7 +192,7 @@ export function getNodeModelIssueLabel(selection: NodeModelSelection) {
     isOfficialModelReference(selection.reference) &&
     !selection.diagnostic
   )
-    return "官方接口服务已关闭";
+    return "平台模型已关闭";
 
   switch (selection.diagnostic?.code) {
     case "modelDisabled":

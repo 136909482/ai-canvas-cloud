@@ -5,6 +5,9 @@ const NODE_SHELL_SELECTED_CLASS =
 const NODE_SHELL_UNSELECTED_CLASS =
   "border-[var(--node-border)] hover:border-[var(--node-border-hover)]";
 
+export const IMAGE_CARD_CONTENT_CLASS =
+  "node-drag-handle relative flex min-h-0 flex-1 cursor-grab overflow-hidden rounded-[7px] bg-[var(--node-bg)] active:cursor-grabbing";
+
 type NodeShellClassNameOptions = {
   selected: boolean;
   className?: string;

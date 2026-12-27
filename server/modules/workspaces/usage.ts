@@ -3,7 +3,13 @@ import type {
   WorkspaceUsageResponse,
 } from "@ai-canvas-cloud/contracts";
 import type { DbClient, DbPool } from "../../db/postgres.js";
+import { withTransaction } from "../../db/postgres.js";
 import { AuthServiceError } from "../auth/service.js";
+import {
+  assetLibraryBillableReferenceSql,
+  assetLibraryHistorySql,
+  assetLibraryRetentionSql,
+} from "../assets/libraryRetention.js";
 import type { ProjectActor } from "../projects/service.js";
 import {
   createWorkspaceAuthorizationService,
@@ -30,9 +36,12 @@ interface WorkspaceProjectStorageRow {
   updated_at: Date | string;
 }
 
-function billableAssetPredicate(assetAlias: "a") {
+export function billableAssetPredicate(assetAlias: "a") {
   return `
     (
+      ${assetLibraryRetentionSql(assetAlias)}
+      OR (${assetLibraryHistorySql(assetAlias)} AND ${assetLibraryBillableReferenceSql(assetAlias)})
+      OR (NOT ${assetLibraryHistorySql(assetAlias)} AND
       ${assetAlias}.quota_released_at IS NULL
       AND (
         ${assetAlias}.origin_project_id IS NULL
@@ -53,7 +62,7 @@ function billableAssetPredicate(assetAlias: "a") {
             AND ar.asset_id = ${assetAlias}.id
             AND referenced_project.deleted_at IS NULL
         )
-      )
+      ))
     )
   `;
 }
@@ -104,6 +113,41 @@ function toIso(value: Date | string) {
     : new Date(value).toISOString();
 }
 
+// One physical asset is attributed to at most one project across all classifications.
+function projectAssignmentSql() {
+  return `COALESCE(
+    (SELECT a.origin_project_id FROM projects origin_project
+      WHERE origin_project.workspace_id=a.workspace_id AND origin_project.id=a.origin_project_id AND origin_project.deleted_at IS NULL),
+    (SELECT ar.project_id FROM asset_references ar JOIN projects p ON p.workspace_id=ar.workspace_id AND p.id=ar.project_id
+      WHERE ar.workspace_id=a.workspace_id AND ar.asset_id=a.id AND p.deleted_at IS NULL ORDER BY ar.project_id LIMIT 1),
+    (SELECT s.project_id FROM project_snapshots s JOIN projects p ON p.id=s.project_id
+      WHERE p.workspace_id=a.workspace_id AND p.deleted_at IS NULL AND s.is_valid AND s.asset_manifest_json ? a.id::text ORDER BY s.project_id LIMIT 1)
+  )`;
+}
+
+async function readUnassignedUsage(client: DbClient, workspaceId: string) {
+  const row = (
+    await client.query<{
+      file_count: string;
+      used_bytes: string;
+      reserved_bytes: string;
+    }>(
+      `
+    SELECT COUNT(*) AS file_count,
+      COALESCE(SUM(a.byte_size) FILTER (WHERE a.status IN ('completed','failed','quarantined')),0) AS used_bytes,
+      COALESCE(SUM(a.byte_size) FILTER (WHERE a.status='pending'),0) AS reserved_bytes
+    FROM assets a WHERE a.workspace_id=$1 AND a.deleted_at IS NULL AND a.status<>'deleted'
+      AND ${billableAssetPredicate("a")} AND ${projectAssignmentSql()} IS NULL`,
+      [workspaceId],
+    )
+  ).rows[0]!;
+  return {
+    fileCount: toSafeBytes(row.file_count, "fileCount"),
+    usedBytes: toSafeBytes(row.used_bytes, "usedBytes"),
+    reservedBytes: toSafeBytes(row.reserved_bytes, "reservedBytes"),
+  };
+}
+
 export async function readWorkspaceProjectStorageUsage(
   client: Pick<DbClient, "query">,
   workspaceId: string,
@@ -128,39 +172,7 @@ export async function readWorkspaceProjectStorageUsage(
        AND a.deleted_at IS NULL
        AND a.status <> 'deleted'
        AND ${billableAssetPredicate("a")}
-       AND p.id = COALESCE(
-         (
-           SELECT a.origin_project_id
-           FROM projects origin_project
-           WHERE origin_project.workspace_id = a.workspace_id
-             AND origin_project.id = a.origin_project_id
-             AND origin_project.deleted_at IS NULL
-         ),
-         (
-           SELECT ar.project_id
-           FROM asset_references ar
-           JOIN projects referenced_project
-             ON referenced_project.workspace_id = ar.workspace_id
-            AND referenced_project.id = ar.project_id
-           WHERE ar.workspace_id = a.workspace_id
-             AND ar.asset_id = a.id
-             AND referenced_project.deleted_at IS NULL
-           ORDER BY ar.project_id
-           LIMIT 1
-         ),
-         (
-           SELECT snapshot.project_id
-           FROM project_snapshots snapshot
-           JOIN projects snapshot_project
-             ON snapshot_project.id = snapshot.project_id
-           WHERE snapshot_project.workspace_id = a.workspace_id
-             AND snapshot_project.deleted_at IS NULL
-             AND snapshot.is_valid
-             AND snapshot.asset_manifest_json ? a.id::text
-           ORDER BY snapshot.project_id
-           LIMIT 1
-         )
-       )
+       AND p.id = ${projectAssignmentSql()}
       WHERE p.workspace_id = $1
         AND p.deleted_at IS NULL
       GROUP BY p.id, p.name, p.node_count, p.archived_at, p.updated_at
@@ -297,14 +309,21 @@ export function createPostgresWorkspaceUsageService(
         userId: actor.userId,
         workspaceId: actor.workspaceId,
       });
-      const [usage, projects] = await Promise.all([
-        readWorkspaceStorageUsage(pool, actor.workspaceId),
-        readWorkspaceProjectStorageUsage(pool, actor.workspaceId),
-      ]);
-      return {
-        ...usage,
-        projects,
-      };
+      return withTransaction(pool, async (client) => {
+        await client.query(
+          "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY",
+        );
+        const usage = await readWorkspaceStorageUsage(
+          client,
+          actor.workspaceId,
+        );
+        const projects = await readWorkspaceProjectStorageUsage(
+          client,
+          actor.workspaceId,
+        );
+        const unassigned = await readUnassignedUsage(client, actor.workspaceId);
+        return { ...usage, projects, unassigned };
+      });
     },
   };
 }

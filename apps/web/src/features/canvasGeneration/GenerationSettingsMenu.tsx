@@ -1,10 +1,7 @@
 import { MenuSurface } from "@/components/MenuSurface";
 import { useEffect, useId, useRef, useState } from "react";
 import { ChevronDown, SlidersHorizontal } from "lucide-react";
-import {
-  GENERATE_OUTPUT_COUNTS,
-  GPT_IMAGE_BACKGROUNDS,
-} from "@/constants/generateNode";
+import { GPT_IMAGE_BACKGROUNDS } from "@/constants/generateNode";
 import {
   RatioPreview,
   SettingsSection,
@@ -15,7 +12,6 @@ import {
   GPT_IMAGE_BACKGROUND_LABELS,
   GPT_IMAGE_QUALITY_LABELS,
   RATIOS,
-  RESOLUTIONS,
   getRatioLabel,
   getResolutionLabel,
 } from "@/nodes/GenerateNode/modelSettings";
@@ -26,8 +22,9 @@ type SettingsController = Pick<
   GenerateNodeController,
   | "ratio"
   | "resolution"
+  | "resolutionOptions"
+  | "resolutionWarning"
   | "quality"
-  | "outputCount"
   | "background"
   | "showBackgroundSettings"
   | "settingsSummary"
@@ -80,7 +77,7 @@ export function GenerationSettingsMenu({
       <button
         ref={triggerRef}
         type="button"
-        aria-label="生成参数：比例、清晰度、画质、背景和张数"
+        aria-label="生成参数：比例、清晰度、画质和背景"
         aria-expanded={open}
         aria-haspopup="dialog"
         aria-controls={open ? panelId : undefined}
@@ -136,18 +133,26 @@ export function GenerationSettingsMenu({
             <SettingsSection title="清晰度">
               <SettingsSegment
                 value={controller.resolution}
-                options={RESOLUTIONS}
+                options={controller.resolutionOptions}
                 ariaLabel="选择分辨率"
                 onChange={(resolution) =>
                   controller.updateGenerationSettings({ resolution })
                 }
                 groupClassName="h-10 rounded-[9px] border-[color-mix(in_srgb,var(--text-primary)_11%,transparent)] bg-[var(--control-bg)] p-1 shadow-none"
                 buttonClassName="rounded-[7px] text-[11px] hover:bg-[color-mix(in_srgb,var(--text-primary)_5%,transparent)]"
-                slider
+                slider={!controller.resolutionWarning}
                 renderOption={getResolutionLabel}
               />
             </SettingsSection>
           ) : null}
+          {controller.resolutionWarning && (
+            <p
+              role="status"
+              className="px-1 text-[11px] text-amber-700 dark:text-amber-300"
+            >
+              {controller.resolutionWarning}
+            </p>
+          )}
           {controller.isGptImageSettingsModel ? (
             <SettingsSection title="画质">
               <SettingsSegment
@@ -182,20 +187,6 @@ export function GenerationSettingsMenu({
               />
             </SettingsSection>
           ) : null}
-          <SettingsSection title="张数">
-            <SettingsSegment
-              value={controller.outputCount}
-              options={GENERATE_OUTPUT_COUNTS}
-              ariaLabel="选择生成张数"
-              onChange={(outputCount) =>
-                controller.updateGenerationSettings({ outputCount })
-              }
-              groupClassName="h-10 rounded-[9px] border-[color-mix(in_srgb,var(--text-primary)_11%,transparent)] bg-[var(--control-bg)] p-1 shadow-none"
-              buttonClassName="rounded-[7px] text-[11px] hover:bg-[color-mix(in_srgb,var(--text-primary)_5%,transparent)]"
-              slider
-              renderOption={(outputCount) => `${outputCount} 张`}
-            />
-          </SettingsSection>
         </div>
       </MenuSurface>
     </div>

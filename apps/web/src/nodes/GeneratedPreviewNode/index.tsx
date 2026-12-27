@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useState } from "react";
 import { Handle, Position, type OnResizeEnd } from "@xyflow/react";
+import { generatedImageName } from "@/features/canvasGeneration/generatedImageTitle";
 import {
   Brush,
   Check,
@@ -23,11 +24,12 @@ import type { AppNodeProps } from "@/types";
 import { themeClasses } from "@/styles/themeClasses";
 import { recordComponentRender } from "@/utils/performanceDiagnostics";
 import {
-  NodeDeleteButton,
   NodeEmptyState,
+  NodeHeader,
   NodeResizerPreset,
   NodeStatusSurface,
 } from "../nodeShell";
+import { getEditableImageToolbarOffset } from "../nodeHeaderStyles";
 import { getNodeShellClassName } from "../nodeShellClassName";
 import { areNodeContentPropsEqual } from "../nodePropComparators";
 import { resolvePreviewModelLabel } from "./previewMetadata";
@@ -41,7 +43,6 @@ type GeneratedPreviewNodeProps = AppNodeProps<"generatedPreviewNode">;
 const UI_TEXT = {
   downloadFailed: "图片下载失败",
   retryLater: "图片下载失败，请稍后重试",
-  deletePreviewNode: "删除生成预览节点",
   previewTitle: "生成预览",
   savePreviewImage: "保存预览图片",
   noPreviewImage: "当前没有可保存的预览图片",
@@ -152,7 +153,6 @@ export const GeneratedPreviewNode = memo(function GeneratedPreviewNode({
   dragging,
 }: GeneratedPreviewNodeProps) {
   recordComponentRender("GeneratedPreviewNode");
-  const deleteNode = useCanvasStore((s) => s.deleteNode);
   const updateNodeData = useCanvasStore((s) => s.updateNodeData);
   const openImageEditor = useImageEditorStore((s) => s.open);
   const modelName = useSettingsStore(
@@ -230,7 +230,10 @@ export const GeneratedPreviewNode = memo(function GeneratedPreviewNode({
   }
 
   const previewMeta = previewMetaParts.join(" / ");
-  const nodeTitle = hasImage ? previewMeta : UI_TEXT.previewTitle;
+  const preferredImageName = hasImage ? generatedImageName(data) : "";
+  const nodeTitle = hasImage
+    ? preferredImageName || previewMeta
+    : UI_TEXT.previewTitle;
 
   useEffect(() => {
     if (!data.imageUrl || (data.imageWidth > 0 && data.imageHeight > 0)) {
@@ -298,6 +301,7 @@ export const GeneratedPreviewNode = memo(function GeneratedPreviewNode({
       await downloadCanvasImage({
         imageUrl: data.imageUrl,
         imageAsset: data.imageAsset,
+        preferredName: preferredImageName,
       });
     } catch (error) {
       setSaveError(error instanceof Error ? error.message : UI_TEXT.retryLater);
@@ -317,9 +321,11 @@ export const GeneratedPreviewNode = memo(function GeneratedPreviewNode({
       imageUrl: data.imageUrl,
       imageAsset: data.imageAsset ?? null,
       title: nodeTitle,
+      preferredDownloadName: preferredImageName,
       sourceImageNodeId: data.sourceImageNodeId ?? null,
     });
   }, [
+    preferredImageName,
     data.imageAsset,
     data.imageUrl,
     data.sourceImageNodeId,
@@ -376,7 +382,7 @@ export const GeneratedPreviewNode = memo(function GeneratedPreviewNode({
         <StableNodeToolbar
           isVisible={!dragging && hasImage ? undefined : false}
           position={Position.Top}
-          offset={10}
+          offset={getEditableImageToolbarOffset}
         >
           <div className={NODE_TOOLBAR_CLASS_NAME}>
             <button
@@ -440,13 +446,6 @@ export const GeneratedPreviewNode = memo(function GeneratedPreviewNode({
         data-testid={`node-${id}`}
         className={getNodeShellClassName({ selected })}
       >
-        <NodeDeleteButton
-          id={id}
-          selected={selected}
-          ariaLabel={UI_TEXT.deletePreviewNode}
-          onDelete={() => runTracked(() => deleteNode(id))}
-        />
-
         <NodeResizerPreset
           selected={selected}
           minWidth={260}
@@ -484,12 +483,25 @@ export const GeneratedPreviewNode = memo(function GeneratedPreviewNode({
           </span>
         </Handle>
 
+        <NodeHeader
+          variant="floating"
+          constrainToNode
+          icon={<ImageIcon className="text-violet-500" aria-hidden="true" />}
+          title={nodeTitle}
+          titleClassName="text-xs font-medium leading-5"
+          imageRename={
+            hasImage
+              ? {
+                  selected,
+                  onRename: (name) =>
+                    runTracked(() =>
+                      updateNodeData(id, { customImageName: name }),
+                    ),
+                }
+              : undefined
+          }
+        />
         <div className="relative flex min-h-0 flex-1 flex-col p-[6px]">
-          <span className="pointer-events-none absolute -top-[22px] left-1 flex select-none items-center gap-1.5 whitespace-nowrap text-[11px] font-medium text-[var(--text-secondary)]">
-            <ImageIcon className="h-3 w-3 text-violet-500" aria-hidden="true" />
-            {nodeTitle}
-          </span>
-
           <div
             className={`node-drag-handle relative flex min-h-0 flex-1 overflow-hidden rounded-lg ${
               hasImage

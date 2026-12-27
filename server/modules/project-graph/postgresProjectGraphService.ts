@@ -16,6 +16,7 @@ import {
   type DbPool,
 } from "../../db/postgres.js";
 import { AuthServiceError } from "../auth/service.js";
+import { lockWorkspaceStorageQuota } from "../workspaces/usage.js";
 import {
   createWorkspaceAuthorizationService,
   type WorkspaceAuthorizationService,
@@ -331,6 +332,7 @@ export async function applyImportGraphTransaction(
   input: ImportGraphTransactionInput,
 ): Promise<ImportGraphTransactionResult> {
   assertProjectId(input.projectId);
+  await lockWorkspaceStorageQuota(client, input.workspaceId);
   const projectResult = await client.query<LockedProjectRow>(
     `
       SELECT id::text, version, last_sequence, archived_at
@@ -654,6 +656,7 @@ export function createPostgresProjectGraphService(
       });
 
       return withTransaction(pool, async (client) => {
+        await lockWorkspaceStorageQuota(client, actor.workspaceId);
         const projectResult = await client.query<LockedProjectRow>(
           `
             SELECT id::text, version, last_sequence, archived_at

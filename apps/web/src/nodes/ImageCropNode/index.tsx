@@ -36,7 +36,7 @@ import {
 import { themeClasses } from "@/styles/themeClasses";
 import { getWorkspaceAssetThumbnailRelativePath } from "@/utils/workspaceImageAsset";
 import { recordComponentRender } from "@/utils/performanceDiagnostics";
-import { NodeDeleteButton, NodeHeader, NodeResizerPreset } from "../nodeShell";
+import { NodeHeader, NodeResizerPreset } from "../nodeShell";
 import { getNodeShellClassName } from "../nodeShellClassName";
 import { InlineSelect, type InlineSelectOption } from "../InlineSelect";
 import { areNodeContentPropsEqual } from "../nodePropComparators";
@@ -61,7 +61,6 @@ const MIN_IMAGE_CROP_MENU_SEGMENTS = 1;
 const MAX_IMAGE_CROP_MENU_SEGMENTS = 5;
 
 const UI_TEXT = {
-  deleteNode: "删除图像裁切节点",
   title: "图像裁切",
   linked: "已连接图片",
   unlinked: "等待图片输入",
@@ -170,11 +169,10 @@ export const ImageCropNode = memo(function ImageCropNode({
       };
     }),
   );
-  const { runImageCropNode, updateNodeData, deleteNode } = useCanvasStore(
+  const { runImageCropNode, updateNodeData } = useCanvasStore(
     useShallow((state) => ({
       runImageCropNode: state.runImageCropNode,
       updateNodeData: state.updateNodeData,
-      deleteNode: state.deleteNode,
     })),
   );
   const runTracked = useHistoryStore((state) => state.runTracked);
@@ -454,13 +452,6 @@ export const ImageCropNode = memo(function ImageCropNode({
       data-testid={`node-${id}`}
       className={getNodeShellClassName({ selected })}
     >
-      <NodeDeleteButton
-        id={id}
-        selected={selected}
-        ariaLabel={UI_TEXT.deleteNode}
-        onDelete={() => runTracked(() => deleteNode(id))}
-      />
-
       <NodeResizerPreset
         selected={selected}
         minWidth={380}

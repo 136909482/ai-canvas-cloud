@@ -40,6 +40,60 @@ test("asset upload request validation normalizes safe metadata", () => {
 });
 
 test("asset upload request validation rejects unsafe or oversized inputs", () => {
+  const base = {
+    originalFileName: "image.png",
+    mimeType: "image/png",
+    byteSize: 4,
+    assetKind: "upload" as const,
+    idempotencyKey: "test",
+  };
+  assert.equal(
+    validateCreateAssetUploadRequest({ ...base, referenceRole: "mask" })
+      .purpose,
+    "mask",
+  );
+  assert.equal(validateCreateAssetUploadRequest(base).purpose, undefined);
+  assert.throws(
+    () =>
+      validateCreateAssetUploadRequest({
+        ...base,
+        libraryFolderId: "not-a-uuid",
+        purpose: "image",
+      }),
+    /UUID/,
+  );
+  assert.throws(
+    () =>
+      validateCreateAssetUploadRequest({
+        ...base,
+        libraryFolderId: "11111111-1111-4111-8111-111111111111",
+        purpose: "mask",
+        referenceRole: "mask",
+      }),
+    /standalone/,
+  );
+  assert.throws(
+    () =>
+      validateCreateAssetUploadRequest({
+        ...base,
+        purpose: "image",
+        referenceRole: "mask",
+      }),
+    /conflicts/,
+  );
+  assert.throws(
+    () => validateCreateAssetUploadRequest({ ...base, purpose: "video" }),
+    /conflicts/,
+  );
+  assert.throws(
+    () =>
+      validateCreateAssetUploadRequest({
+        ...base,
+        purpose: "image",
+        thumbnailParentAssetId: "11111111-1111-4111-8111-111111111111",
+      }),
+    /Only thumbnails/,
+  );
   assert.throws(
     () =>
       validateCreateAssetUploadRequest({

@@ -18,6 +18,7 @@ import {
   canConfigureGenerateQuality,
   enqueueGenerateSubmission,
   getGeneratePromptPatch,
+  getGenerateResolutionOptions,
 } from "./generationControls";
 import { getConnectedGeneratePromptPatch } from "./generatePrompt";
 import { getInlineImageResultIds } from "./imageNodePresentation";
@@ -626,7 +627,7 @@ test("official selections preserve the opaque model reference and respect the ru
         officialGenerationEnabled: false,
       }),
     }),
-    { kind: "error", message: "官方接口服务已关闭" },
+    { kind: "error", message: "平台模型已关闭" },
   );
 });
 
@@ -715,6 +716,83 @@ test("official templates enable GPT controls and preserve their values without a
     assert.equal(result.task.ratio, "16:9");
     assert.equal(result.task.resolution, "2K");
   }
+});
+
+test("official controls and submitted values follow the selected resolution", () => {
+  const data = createData({
+    model: "official:public-model",
+    background: "transparent",
+  });
+  const modelSelection = getNodeModelSelection(config, {
+    category: "image",
+    reference: data.model,
+    officialGenerationEnabled: true,
+  });
+  const officialModels = [
+    {
+      id: "public-model",
+      name: "混合渠道",
+      parameterTemplate: "generic" as const,
+      capabilities: { generate: true, edit: true, references: true },
+      prices: { "1K": 1, "2K": 2, "4K": null },
+      optionsByResolution: {
+        "1K": { qualityAndBackground: true, mask: true },
+        "2K": { qualityAndBackground: false, mask: false },
+      },
+    },
+  ];
+  const options = { modelSelection, officialModels };
+  assert.deepEqual(getGenerateResolutionOptions(officialModels[0], true), [
+    "1K",
+  ]);
+  assert.deepEqual(getGenerateResolutionOptions(officialModels[0], false), [
+    "1K",
+    "2K",
+  ]);
+  assert.deepEqual(getGenerateResolutionOptions(undefined, true), [
+    "1K",
+    "2K",
+    "4K",
+  ]);
+  const mask = {
+    references: [
+      { sourceId: "base", imageUrl: "https://assets.example/base.png" },
+    ],
+    maskSource: {
+      sourceId: "mask",
+      imageUrl: "https://assets.example/mask.png",
+    },
+  };
+  for (const resolution of ["1K", "2K"] as const) {
+    const supported = resolution === "1K";
+    assert.equal(
+      canConfigureGenerateQuality(modelSelection, officialModels, resolution),
+      supported,
+    );
+    assert.equal(
+      canConfigureGenerateBackground(
+        modelSelection,
+        officialModels,
+        resolution,
+      ),
+      supported,
+    );
+    const plain = submit({ ...data, resolution }, options);
+    assert.equal(plain.kind, "ready");
+    if (plain.kind === "ready") {
+      assert.equal(plain.task.quality, supported ? "high" : null);
+      assert.equal(
+        plain.task.background,
+        supported ? "transparent" : undefined,
+      );
+    }
+    const edit = submit(
+      { ...data, resolution, maskInputEnabled: true },
+      { ...options, ...mask },
+    );
+    assert.equal(edit.kind, supported ? "ready" : "error");
+  }
+  assert.equal(submit({ ...data, resolution: "4K" }, options).kind, "error");
 });
 
 test("background survives node history, saved tasks, recovery and retry without reading newer node parameters", () => {

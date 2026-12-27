@@ -1,5 +1,6 @@
 import type { Node } from "@xyflow/react";
 import { DEFAULT_IMAGE_MODEL_ID } from "@/config/modelCatalog";
+import { generatedImageName } from "@/features/canvasGeneration/generatedImageTitle";
 import {
   normalizeGenerateOutputCount,
   normalizeGenerateRatio,
@@ -35,12 +36,11 @@ import {
   sanitizeRichPrompt,
 } from "./canvasNodeData";
 import { DEFAULT_TEXT_NODE_LABEL } from "./canvasNodeCreation";
-import {
-  getAbsoluteNodePosition,
-  getEmptyGenerateNodeSize,
-} from "./canvasLayoutGeometry";
+import { getAbsoluteNodePosition } from "./canvasLayoutGeometry";
 
 export function canDuplicateNode(node: Node) {
+  if (node.type === "generatedPreviewNode")
+    return Boolean(node.data.imageUrl || node.data.imageAsset);
   return [
     "textNode",
     "textSplitterNode",
@@ -66,7 +66,10 @@ export function cloneNodeForDuplicate(
   nodes: Node[],
   takeNextNodeId: (type: Node["type"]) => string | null,
 ) {
-  const nextId = takeNextNodeId(node.type);
+  if (!canDuplicateNode(node)) return null;
+  const nextId = takeNextNodeId(
+    node.type === "generatedPreviewNode" ? "imageNode" : node.type,
+  );
 
   if (!nextId) {
     return null;
@@ -147,15 +150,27 @@ export function cloneNodeForDuplicate(
     } satisfies Node<InlineTextSplitterNodeData>;
   }
 
-  if (node.type === "imageNode") {
+  if (node.type === "imageNode" || node.type === "generatedPreviewNode") {
+    // A copied output is an independent image. Never attach it to the task
+    // or the original generator's automatic preview layout.
+    const data =
+      node.type === "generatedPreviewNode"
+        ? {
+            ...node.data,
+            name: generatedImageName(node.data) || node.data.label,
+            imageNaturalWidth: node.data.imageWidth,
+            imageNaturalHeight: node.data.imageHeight,
+          }
+        : node.data;
     return {
       ...node,
+      type: "imageNode",
       id: nextId,
       position: duplicatedPosition,
       parentId: undefined,
       extent: undefined,
       selected: true,
-      data: createImageNodeData(node.data),
+      data: createImageNodeData(data),
     } satisfies Node<ImageNodeData>;
   }
 
@@ -211,14 +226,9 @@ export function cloneNodeForDuplicate(
   }
 
   if (node.type === "generateNode") {
+    const { imageUrl, imageAsset } = createImageNodeData(node.data);
     return {
       ...node,
-      ...(node.data.imageUrl || node.data.imageAsset
-        ? {
-            ...getEmptyGenerateNodeSize(node.data.ratio),
-            measured: undefined,
-          }
-        : {}),
       id: nextId,
       position: duplicatedPosition,
       parentId: undefined,
@@ -231,9 +241,17 @@ export function cloneNodeForDuplicate(
           typeof node.data?.negativePrompt === "string"
             ? node.data.negativePrompt
             : "",
-        imageUrl: null,
-        imageAsset: null,
-        status: "idle",
+        imageUrl,
+        imageAsset,
+        customImageName:
+          typeof node.data.customImageName === "string"
+            ? node.data.customImageName
+            : undefined,
+        generatedImageTitle:
+          typeof node.data.generatedImageTitle === "string"
+            ? node.data.generatedImageTitle
+            : undefined,
+        status: imageUrl || imageAsset ? "done" : "idle",
         errorMsg: "",
         ratio: normalizeGenerateRatio(node.data?.ratio),
         model:

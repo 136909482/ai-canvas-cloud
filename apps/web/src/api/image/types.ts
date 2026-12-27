@@ -28,6 +28,7 @@ export interface GenerateImageParams {
   signal?: AbortSignal;
   requestMode?: ImageRequestMode;
   responseFormat?: ImageResponseFormat;
+  forceOpenAiImagesEndpoint?: boolean;
   operationType?: ImageOperationType;
   inputFidelity?: ImageInputFidelity | null;
   quality?: GptImageQuality | null;

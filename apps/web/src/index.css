@@ -74,9 +74,7 @@ body,
   font-family: var(--font-sans);
 }
 
-/* Keep the editor mounted while navigating the canvas; only its overlay hides. */
-[data-viewport-moving]
-  > .react-flow__node-toolbar[data-hide-when-viewport-moving] {
+[data-viewport-zooming] > .canvas-generation-toolbar {
   visibility: hidden;
   pointer-events: none;
 }
@@ -173,12 +171,8 @@ textarea::-webkit-scrollbar-thumb:hover {
   background-clip: padding-box;
 }
 
-.settings-nav-item {
-  transform: translateX(0);
-}
-
 .settings-content-enter {
-  animation: settings-content-enter 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: settings-content-enter 150ms ease-out;
 }
 
 .settings-switch {
@@ -278,12 +272,10 @@ textarea::-webkit-scrollbar-thumb:hover {
 @keyframes settings-content-enter {
   from {
     opacity: 0;
-    transform: translateY(6px);
   }
 
   to {
     opacity: 1;
-    transform: translateY(0);
   }
 }
 
@@ -1964,6 +1956,10 @@ body:has(.auth-modal-backdrop) .home-scene-node {
   will-change: transform;
 }
 
+:root:not([data-theme="light"]) .react-flow {
+  background-color: #141414;
+}
+
 /* Fix React Flow default background */
 .react-flow__renderer {
   background: transparent;
@@ -1971,6 +1967,97 @@ body:has(.auth-modal-backdrop) .home-scene-node {
 
 .react-flow__edges {
   z-index: 0 !important;
+}
+
+.react-flow__edge {
+  --xy-edge-stroke: rgb(60, 60, 60);
+  --xy-edge-stroke-selected: rgb(200, 200, 200);
+}
+
+.react-flow__edge:hover {
+  --xy-edge-stroke: var(--xy-edge-stroke-selected);
+}
+
+/* One source-to-target sweep at the start of each five-second cycle. SVG
+   pathLength keeps speed and timing consistent across different edge lengths. */
+.canvas-generation-edge-flow {
+  pointer-events: none;
+  --generation-flow-aura: #a78bfa;
+  --generation-flow-tail: #9b79f3;
+  --generation-flow-body: #cfbaff;
+  --generation-flow-head: #f5f3ff;
+}
+
+:root[data-theme="light"] .canvas-generation-edge-flow {
+  --generation-flow-aura: #7c3aed;
+  --generation-flow-tail: #7c3aed;
+  --generation-flow-body: #a78bfa;
+  --generation-flow-head: #faf5ff;
+}
+
+.canvas-generation-edge-flow path {
+  fill: none;
+  stroke-linecap: round;
+  /* Every layer shares a leading edge; shorter layers brighten the head.
+     The long gap prevents a second dash appearing on the same path. */
+  stroke-dasharray: var(--flow-span) 200;
+  stroke-dashoffset: var(--flow-span);
+  opacity: 0;
+  animation: canvas-generation-edge-sweep 5s linear infinite;
+}
+
+.canvas-generation-edge-flow__arrival {
+  fill: none;
+  stroke: var(--generation-flow-aura);
+  stroke-width: 1;
+  transform-box: fill-box;
+  transform-origin: center;
+  opacity: 0;
+  animation: canvas-generation-edge-arrival 5s ease-out infinite;
+}
+
+@keyframes canvas-generation-edge-sweep {
+  0% {
+    stroke-dashoffset: var(--flow-span);
+    opacity: 0;
+  }
+  3% {
+    opacity: 1;
+  }
+  26% {
+    opacity: 1;
+  }
+  30%,
+  100% {
+    stroke-dashoffset: var(--flow-end);
+    opacity: 0;
+  }
+}
+
+@keyframes canvas-generation-edge-arrival {
+  0%,
+  21% {
+    transform: scale(0.5);
+    opacity: 0;
+  }
+  23% {
+    opacity: 0.5;
+  }
+  33%,
+  100% {
+    transform: scale(2.8);
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .canvas-generation-edge-flow {
+    display: none;
+  }
+}
+
+:root[data-canvas-performance="performance"] .canvas-generation-edge-flow {
+  display: none;
 }
 
 .react-flow__nodes {
@@ -2248,6 +2335,18 @@ body:has(.auth-modal-backdrop) .home-scene-node {
   cursor: grabbing !important;
 }
 
+.canvas-hand-tool .react-flow__pane:not(.dragging) {
+  cursor: grab !important;
+}
+
+/* Keep drags on the pane even when they start over a node, handle or edge. */
+.canvas-hand-tool .react-flow__pane::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+}
+
 .react-flow__node.dragging {
   contain: layout style;
   transform-style: preserve-3d;
@@ -2262,41 +2361,6 @@ body:has(.auth-modal-backdrop) .home-scene-node {
 .scrollbar-hidden::-webkit-scrollbar {
   width: 0;
   height: 0;
-}
-
-.task-queue-scrollbar {
-  scrollbar-width: thin;
-  scrollbar-color: rgba(63, 63, 70, 0.88) rgba(12, 12, 14, 0.52);
-}
-
-.task-queue-scrollbar::-webkit-scrollbar {
-  width: 10px;
-  height: 0;
-}
-
-.task-queue-scrollbar::-webkit-scrollbar-track {
-  background: rgba(12, 12, 14, 0.52);
-  border-radius: 9999px;
-}
-
-.task-queue-scrollbar::-webkit-scrollbar-thumb {
-  border: 2px solid rgba(12, 12, 14, 0.52);
-  border-radius: 9999px;
-  background: linear-gradient(
-    180deg,
-    rgba(82, 82, 91, 0.95),
-    rgba(39, 39, 42, 0.96)
-  );
-  background-clip: padding-box;
-}
-
-.task-queue-scrollbar::-webkit-scrollbar-thumb:hover {
-  background: linear-gradient(
-    180deg,
-    rgba(113, 113, 122, 0.96),
-    rgba(63, 63, 70, 0.98)
-  );
-  background-clip: padding-box;
 }
 
 .project-manager-scrollbar {

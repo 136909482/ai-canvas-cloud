@@ -3,6 +3,7 @@ import test from "node:test";
 import { executeChatPrompt } from "./chatAdapter.ts";
 import { generateWithQwen } from "./image/aliyun.ts";
 import {
+  generateOpenAiChatImage,
   generateWithOpenAI,
   submitOpenAiAsyncImageGeneration,
 } from "./image/openai.ts";
@@ -907,5 +908,49 @@ test("provider HTTP failures preserve status and response details", async () => 
           }),
       ),
     /429 quota exhausted/,
+  );
+});
+
+test("explicit Chat Completions sends image references with Auto and 2K", async () => {
+  const references = [
+    "data:image/png;base64,YQ==",
+    "data:image/jpeg;base64,Yg==",
+  ];
+  const { result, requests } = await withMockFetch(
+    () =>
+      Response.json({
+        choices: [
+          {
+            message: {
+              images: [{ image_url: { url: "data:image/png;base64,Yw==" } }],
+            },
+          },
+        ],
+      }),
+    () =>
+      generateOpenAiChatImage({
+        apiUrl:
+          "https://relay.example/gateway/v1beta/models/old:generateContent",
+        apiKey: "fixture",
+        model: "gemini-nano-banana-3",
+        prompt: "参考第二张重绘第一张",
+        ratio: "Auto",
+        resolution: "2K",
+        referenceImageUrls: references,
+      }),
+  );
+  assert.equal(result, "data:image/png;base64,Yw==");
+  assert.equal(requests.length, 1);
+  assert.equal(
+    String(requests[0]?.input),
+    "https://relay.example/gateway/v1/chat/completions",
+  );
+  const body = JSON.parse(String(requests[0]?.init?.body));
+  assert.deepEqual(body.image_config, { image_size: "2K" });
+  assert.deepEqual(
+    body.messages[0].content
+      .slice(1)
+      .map((part: { image_url: { url: string } }) => part.image_url.url),
+    references,
   );
 });

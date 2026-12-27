@@ -91,7 +91,10 @@ export function getInlineImageResultIds(nodes: Node[], edges: Edge[]) {
         if (
           node.type !== "generatedPreviewNode" ||
           usedSources.has(node.id) ||
-          node.parentId
+          node.parentId ||
+          (!node.data.taskId &&
+            (node.data.model === "manual-edit" ||
+              node.data.model === "manual-mask"))
         )
           return false;
         const source = sources.get(String(node.data.sourceGenerateNodeId));

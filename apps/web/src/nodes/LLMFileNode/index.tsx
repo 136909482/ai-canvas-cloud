@@ -59,7 +59,7 @@ import {
 import { useShallow } from "zustand/react/shallow";
 import { themeClasses } from "@/styles/themeClasses";
 import { NodeModelSelector } from "../NodeModelSelector";
-import { NodeDeleteButton, NodeHeader, NodeResizerPreset } from "../nodeShell";
+import { NodeHeader, NodeResizerPreset } from "../nodeShell";
 import { getNodeShellClassName } from "../nodeShellClassName";
 import { areNodeContentPropsEqual } from "../nodePropComparators";
 
@@ -106,7 +106,6 @@ function buildInputImageAsset(
 }
 
 const UI_TEXT = {
-  deleteNode: "删除大模型节点",
   title: "大模型",
   linkedTextToken: "#文本节点内容",
   instructionPlaceholder: "输入自定义提示词...",
@@ -343,14 +342,12 @@ export const LLMFileNode = memo(function LLMFileNode({
       });
   }, [inputImageSourceOrderKey]);
   const inputImageKeys = useCanvasStore(useShallow(selectInputImageKeys));
-  const { updateNodeData, deleteNode, deleteEdgesBySourceTarget } =
-    useCanvasStore(
-      useShallow((s) => ({
-        updateNodeData: s.updateNodeData,
-        deleteNode: s.deleteNode,
-        deleteEdgesBySourceTarget: s.deleteEdgesBySourceTarget,
-      })),
-    );
+  const { updateNodeData, deleteEdgesBySourceTarget } = useCanvasStore(
+    useShallow((s) => ({
+      updateNodeData: s.updateNodeData,
+      deleteEdgesBySourceTarget: s.deleteEdgesBySourceTarget,
+    })),
+  );
   const beginTransaction = useHistoryStore((s) => s.beginTransaction);
   const commitTransaction = useHistoryStore((s) => s.commitTransaction);
   const runTracked = useHistoryStore((s) => s.runTracked);
@@ -530,13 +527,6 @@ export const LLMFileNode = memo(function LLMFileNode({
         maxWidth={760}
         maxHeight={860}
         hideVisuals
-      />
-
-      <NodeDeleteButton
-        id={id}
-        selected={selected}
-        ariaLabel={UI_TEXT.deleteNode}
-        onDelete={() => runTracked(() => deleteNode(id))}
       />
 
       <Handle

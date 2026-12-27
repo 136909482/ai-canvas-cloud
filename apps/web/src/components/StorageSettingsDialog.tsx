@@ -4,31 +4,24 @@ import {
   AlertTriangle,
   Archive,
   Cloud,
-  FileIcon,
   FolderOpen,
-  Loader2,
   RefreshCw,
-  X,
 } from "lucide-react";
 import { requestCloudJson } from "@/api/cloudApiClient";
 import {
   formatStorageBytes,
+  rankStorageProjects,
   getStorageUsagePercentage,
   WORKSPACE_STORAGE_USAGE_INVALIDATED_EVENT,
 } from "@/features/storage/storageOverview";
-import { useDialogFocus } from "@/hooks/useDialogFocus";
+import { SettingsSubdialog } from "./toolbar/SettingsSubdialog";
+import {
+  SettingsEmpty,
+  SettingsGroup,
+  SettingsSearch,
+} from "./toolbar/SettingsLayout";
 import { useStorageDialogStore } from "@/store/useStorageDialogStore";
 import { themeClasses } from "@/styles/themeClasses";
-
-function getProgressTone(percentage: number) {
-  if (percentage >= 100) {
-    return "bg-red-500";
-  }
-  if (percentage >= 85) {
-    return "bg-amber-400";
-  }
-  return "bg-emerald-500";
-}
 
 function StorageOverviewSkeleton() {
   return (
@@ -40,6 +33,7 @@ function StorageOverviewSkeleton() {
 }
 
 export function StorageSettingsPanel({ active = true }: { active?: boolean }) {
+  const [query, setQuery] = useState("");
   const [usage, setUsage] = useState<WorkspaceUsageResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
@@ -112,7 +106,7 @@ export function StorageSettingsPanel({ active = true }: { active?: boolean }) {
         <button
           type="button"
           onClick={() => setRefreshKey((value) => value + 1)}
-          className={`${themeClasses.secondaryButton} mt-4 h-8 gap-1.5 rounded-lg px-3 text-xs font-medium`}
+          className="sc-button mt-4"
         >
           <RefreshCw className="h-3.5 w-3.5" />
           重新加载
@@ -125,244 +119,193 @@ export function StorageSettingsPanel({ active = true }: { active?: boolean }) {
     return null;
   }
 
+  const { storage, projects, unassigned } = usage;
   const percentage = getStorageUsagePercentage(
-    usage.storage.totalBytes,
-    usage.storage.quotaBytes,
+    storage.totalBytes,
+    storage.quotaBytes,
   );
-  const isNearlyFull = percentage >= 90;
-
+  const stored = getStorageUsagePercentage(
+    storage.usedBytes,
+    storage.quotaBytes,
+  );
+  const full =
+    storage.quotaBytes > 0 && storage.totalBytes >= storage.quotaBytes;
+  const tone = full
+    ? "var(--sc-error)"
+    : percentage >= 90
+      ? "var(--sc-warn)"
+      : "var(--sc-highlight)";
+  const ranked = rankStorageProjects(projects, query);
+  const breakdown = [
+    { label: "已存储", amount: storage.usedBytes, color: tone },
+    { label: "处理中", amount: storage.reservedBytes, color: "var(--sc-ok)" },
+    { label: "可用", amount: storage.availableBytes, color: "var(--sc-track)" },
+  ];
   return (
-    <div className="flex flex-col gap-4" aria-busy={isLoading}>
-      <section className="overflow-hidden rounded-[14px] border border-[var(--border-subtle)] bg-[var(--control-bg)]">
-        <div className="px-4 py-4 sm:px-5">
-          <div className="flex items-center justify-between gap-4">
-            <div className="flex min-w-0 items-center gap-2.5">
-              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[9px] bg-violet-400/10 text-violet-500 dark:text-violet-300">
-                <Cloud className="h-4 w-4" />
-              </span>
-              <span className="min-w-0">
-                <h3
-                  className={`truncate text-sm font-medium ${themeClasses.textPrimary}`}
-                >
-                  存储概况
-                </h3>
-                <p className={`truncate text-[11px] ${themeClasses.textMuted}`}>
-                  账号内文件与项目的总占用
-                </p>
-              </span>
-            </div>
-            {isLoading ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--text-muted)]" />
-            ) : null}
-          </div>
-
-          <div className="mt-5 flex items-end justify-between gap-4">
-            <div className="min-w-0">
-              <div
-                className={`text-[22px] font-semibold leading-none ${themeClasses.textPrimary}`}
-              >
-                {formatStorageBytes(usage.storage.totalBytes)}
-                <span
-                  className={`ml-1.5 text-sm font-normal ${themeClasses.textMuted}`}
-                >
-                  / {formatStorageBytes(usage.storage.quotaBytes)}
-                </span>
-              </div>
-              <div
-                className={`mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px] ${themeClasses.textMuted}`}
-              >
-                <span>
-                  已存储 {formatStorageBytes(usage.storage.usedBytes)}
-                </span>
-                {usage.storage.reservedBytes > 0 ? (
-                  <span>
-                    处理中 {formatStorageBytes(usage.storage.reservedBytes)}
-                  </span>
-                ) : null}
-                <span>
-                  剩余 {formatStorageBytes(usage.storage.availableBytes)}
-                </span>
-              </div>
-            </div>
-            <span
-              className={`inline-flex shrink-0 items-center rounded-full border px-2.5 py-1 text-xs font-medium tabular-nums ${
-                percentage >= 100
-                  ? "border-red-400/25 bg-red-400/10 text-red-500 dark:text-red-300"
-                  : isNearlyFull
-                    ? "border-amber-400/25 bg-amber-400/10 text-amber-600 dark:text-amber-300"
-                    : "border-emerald-400/25 bg-emerald-400/10 text-emerald-600 dark:text-emerald-300"
-              }`}
-            >
-              {percentage}%
-            </span>
-          </div>
-
-          <div
-            className="mt-3 h-2 overflow-hidden rounded-full bg-[var(--control-bg-hover)]"
-            aria-hidden="true"
+    <div aria-busy={isLoading}>
+      <SettingsGroup
+        title="存储概况"
+        action={
+          <button
+            type="button"
+            className="sc-icon"
+            disabled={isLoading}
+            aria-label="刷新存储用量"
+            title="刷新存储用量"
+            onClick={() => setRefreshKey((value) => value + 1)}
           >
-            <div
-              className={`h-full rounded-full transition-[width] duration-500 ${getProgressTone(percentage)}`}
-              style={{ width: `${percentage}%` }}
-            />
+            <RefreshCw size={15} className={isLoading ? "animate-spin" : ""} />
+          </button>
+        }
+      >
+        <div className="sc-usage">
+          <div
+            className="sc-ring"
+            aria-label={`已占用配额 ${percentage}%`}
+            role="img"
+            style={{
+              background: `conic-gradient(${tone} ${stored}%,var(--sc-ok) ${stored}% ${percentage}%,var(--sc-track) ${percentage}%)`,
+            }}
+          >
+            <strong>{percentage}%</strong>
+          </div>
+          <div className="min-w-0">
+            <p className="sc-label">
+              已占用{" "}
+              <strong className="ml-1 text-xl font-semibold tabular-nums">
+                {formatStorageBytes(storage.totalBytes)}
+              </strong>
+              <span className="ml-1 text-xs text-[var(--text-muted)]">
+                / {formatStorageBytes(storage.quotaBytes)}
+              </span>
+            </p>
+            <dl className="sc-breakdown">
+              {breakdown.map(({ label, amount, color }) => (
+                <div key={label}>
+                  <dt>
+                    <i style={{ background: color }} />
+                    {label}
+                  </dt>
+                  <dd>{formatStorageBytes(amount)}</dd>
+                </div>
+              ))}
+            </dl>
           </div>
         </div>
-
-        {isNearlyFull ? (
-          <div className="flex items-start gap-2 border-t border-amber-400/20 bg-amber-400/8 px-4 py-3 text-xs leading-5 text-amber-700 dark:text-amber-200 sm:px-5">
-            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-            <span>
-              存储空间即将用满。删除不再需要的项目或文件后，空间会在资产回收完成后释放。
-            </span>
-          </div>
-        ) : null}
-      </section>
-
-      <section className="overflow-hidden rounded-[14px] border border-[var(--border-subtle)] bg-[var(--control-bg)]">
-        <header className="flex items-center justify-between gap-4 border-b border-[var(--border-subtle)] px-4 py-3.5 sm:px-5">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[9px] bg-violet-400/10 text-violet-500 dark:text-violet-300">
-              <FolderOpen className="h-4 w-4" />
-            </span>
-            <span className="min-w-0">
-              <h3
-                className={`truncate text-sm font-medium ${themeClasses.textPrimary}`}
-              >
-                项目存储明细
-              </h3>
-              <p className={`truncate text-[11px] ${themeClasses.textMuted}`}>
-                各项目占用的文件与节点空间
-              </p>
-            </span>
-          </div>
-          <span className={`shrink-0 text-xs ${themeClasses.textMuted}`}>
-            {usage.projects.length} 个项目
-          </span>
-        </header>
-
-        {usage.projects.length > 0 ? (
-          <div>
-            {usage.projects.map((project) => {
-              const projectShare =
-                usage.storage.quotaBytes > 0
-                  ? Math.round(
-                      (project.storageBytes / usage.storage.quotaBytes) * 100,
-                    )
-                  : 0;
-
+        {percentage >= 90 && (
+          <p className="mt-2 flex gap-2 text-xs leading-5 text-[var(--sc-warn)]">
+            <AlertTriangle className="mt-0.5 shrink-0" size={15} />
+            {full ? "存储空间已满。" : "存储空间即将用满。"}
+            删除项目或文件后，空间将在资产回收完成后释放。
+          </p>
+        )}
+        {error && (
+          <p role="alert" className="sc-error">
+            刷新失败，当前显示上次的用量。{error}
+          </p>
+        )}
+      </SettingsGroup>
+      <SettingsGroup
+        title={`项目占用排行 · ${projects.length}`}
+        action={
+          projects.length > 0 && (
+            <SettingsSearch
+              label="搜索项目"
+              value={query}
+              onChange={setQuery}
+            />
+          )
+        }
+      >
+        {projects.length === 0 ? (
+          <SettingsEmpty>
+            <FolderOpen size={20} className="mx-auto mb-3" />
+            还没有项目
+          </SettingsEmpty>
+        ) : !ranked.length ? (
+          <SettingsEmpty>没有匹配的项目</SettingsEmpty>
+        ) : (
+          <ol aria-label="按存储用量从高到低">
+            {ranked.map(({ project, rank }) => {
+              const share = getStorageUsagePercentage(
+                project.storageBytes,
+                storage.quotaBytes,
+              );
               return (
-                <div
+                <li
                   key={project.projectId}
-                  className="grid min-h-16 grid-cols-[minmax(0,1fr)_auto] items-center gap-4 border-b border-[var(--border-subtle)] px-4 py-3 last:border-b-0 hover:bg-[var(--control-bg-hover)] sm:px-5"
+                  value={rank}
+                  className="sc-storage-item"
                 >
+                  <span className="text-xs tabular-nums text-[var(--text-muted)]">
+                    {String(rank).padStart(2, "0")}
+                  </span>
                   <div className="min-w-0">
-                    <div className="flex min-w-0 items-center gap-2">
+                    <div className="flex items-center gap-2">
                       <span
-                        className={`truncate text-sm font-medium ${themeClasses.textPrimary}`}
+                        className="truncate font-medium"
+                        title={project.name}
                       >
                         {project.name}
                       </span>
-                      {project.archivedAt ? (
-                        <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--control-bg-hover)] px-2 py-0.5 text-[10px] text-[var(--text-muted)]">
-                          <Archive className="h-2.5 w-2.5" />
+                      {project.archivedAt && (
+                        <span className="sc-tag" data-tone="neutral">
+                          <Archive size={12} />
                           已归档
                         </span>
-                      ) : null}
+                      )}
                     </div>
-                    <div
-                      className={`mt-1 flex flex-wrap items-center gap-x-2 text-[11px] ${themeClasses.textMuted}`}
-                    >
-                      <span className="inline-flex items-center gap-1">
-                        <FileIcon className="h-3 w-3" />
-                        {project.fileCount} 个文件
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span>{project.nodeCount} 个节点</span>
+                    <div className="sc-hint">
+                      {project.fileCount} 个文件 · {project.nodeCount} 个节点
                     </div>
                   </div>
-
-                  <div className="min-w-20 text-right">
-                    <div
-                      className={`text-sm font-medium tabular-nums ${themeClasses.textSecondary}`}
-                    >
+                  <div className="sc-quota-track" aria-hidden>
+                    <div style={{ width: `${share}%` }} />
+                  </div>
+                  <div className="text-right tabular-nums">
+                    <div className="font-medium">
                       {formatStorageBytes(project.storageBytes)}
                     </div>
-                    <div
-                      className={`mt-1 text-[11px] tabular-nums ${themeClasses.textMuted}`}
-                    >
-                      占配额 {projectShare}%
-                    </div>
-                    <div
-                      className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-[var(--control-bg-hover)]"
-                      aria-hidden="true"
-                    >
-                      <div
-                        className="h-full rounded-full bg-violet-400/70"
-                        style={{ width: `${Math.max(projectShare, 2)}%` }}
-                      />
+                    <div className="sc-hint">
+                      占配额{" "}
+                      {project.storageBytes > 0 &&
+                      !share &&
+                      storage.quotaBytes > 0
+                        ? "<0.1"
+                        : share}
+                      %
                     </div>
                   </div>
-                </div>
+                </li>
               );
             })}
-          </div>
-        ) : (
-          <div className="flex min-h-40 flex-col items-center justify-center px-6 text-center">
-            <FolderOpen className="h-6 w-6 text-[var(--text-muted)]" />
-            <h4
-              className={`mt-3 text-sm font-medium ${themeClasses.textPrimary}`}
-            >
-              还没有项目
-            </h4>
-            <p className={`mt-1 text-xs ${themeClasses.textMuted}`}>
-              创建项目后，文件和节点用量会显示在这里。
-            </p>
-          </div>
+          </ol>
         )}
-      </section>
+        {unassigned && unassigned.fileCount > 0 && (
+          <p className="sc-hint">
+            另有 {unassigned.fileCount} 个未关联项目的文件，占用{" "}
+            {formatStorageBytes(
+              unassigned.usedBytes + unassigned.reservedBytes,
+            )}
+            。
+          </p>
+        )}
+      </SettingsGroup>
     </div>
   );
 }
 
 export function StorageSettingsDialog() {
-  const isOpen = useStorageDialogStore((state) => state.isOpen);
-  const close = useStorageDialogStore((state) => state.close);
-  const dialogRef = useDialogFocus<HTMLDivElement>(isOpen, close);
-
-  if (!isOpen) {
-    return null;
-  }
-
+  const { isOpen, close } = useStorageDialogStore();
+  if (!isOpen) return null;
   return (
-    <div className="fixed inset-0 z-[130] flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm">
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="storage-settings-title"
-        tabIndex={-1}
-        className={`max-h-[min(760px,calc(100vh-2rem))] w-full max-w-3xl overflow-hidden rounded-xl ${themeClasses.strongPanel}`}
-      >
-        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-5 py-4">
-          <h2
-            id="storage-settings-title"
-            className={`text-lg font-semibold ${themeClasses.textPrimary}`}
-          >
-            存储管理
-          </h2>
-          <button
-            type="button"
-            onClick={close}
-            aria-label="关闭存储管理"
-            className={`${themeClasses.iconButton} h-8 w-8 rounded-lg`}
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-        <div className="max-h-[calc(100vh-7rem)] overflow-y-auto p-5">
-          <StorageSettingsPanel active={isOpen} />
-        </div>
-      </div>
-    </div>
+    <SettingsSubdialog
+      id="storage-settings-title"
+      title="存储管理"
+      onClose={close}
+      size="wide"
+    >
+      <StorageSettingsPanel />
+    </SettingsSubdialog>
   );
 }

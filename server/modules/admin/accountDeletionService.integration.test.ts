@@ -292,6 +292,16 @@ test(
         }),
       );
 
+      const libraryFolderId = randomUUID();
+      await pool.query(
+        `INSERT INTO public.asset_library_folders(id,workspace_id,name) VALUES ($1,$2,'Personal library')`,
+        [libraryFolderId, personalWorkspaceId],
+      );
+      await pool.query(
+        `INSERT INTO public.asset_library_items(workspace_id,asset_id,name,folder_id) VALUES ($1,$2,'Retained image',$3)`,
+        [personalWorkspaceId, assetId, libraryFolderId],
+      );
+
       const deletion = createPostgresAdminAccountDeletionService(pool, {
         auditSecret: "account-erasure-integration-audit-secret",
         ordinaryAuthSecret: config.ordinaryAuthSecret!,
@@ -540,6 +550,21 @@ test(
         ).rows[0]?.purged,
         true,
       );
+      for (const table of [
+        "asset_library_items",
+        "asset_library_folders",
+        "asset_derivatives",
+      ]) {
+        assert.equal(
+          (
+            await pool.query(
+              `SELECT count(*)::int AS count FROM public.${table} WHERE workspace_id=$1`,
+              [personalWorkspaceId],
+            )
+          ).rows[0].count,
+          0,
+        );
+      }
     } finally {
       await s3Client
         .send(

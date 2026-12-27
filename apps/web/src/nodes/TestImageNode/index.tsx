@@ -4,13 +4,15 @@ import { Maximize, Upload } from "lucide-react";
 import { CanvasImagePreview } from "@/components/CanvasImagePreview";
 import { ZoomableImagePreview } from "@/components/ZoomableImagePreview";
 import { importImageFile } from "@/features/imageImport/runtime";
+import { getClipboardImageFiles } from "@/components/canvas/canvasClipboard";
+import { shouldIgnoreCanvasPaste } from "@/components/canvas/canvasDomUtils";
 import type { AppNodeProps } from "@/types";
 import { useCanvasStore } from "@/store/useCanvasStore";
 import { useFeedbackStore } from "@/store/useFeedbackStore";
 import { useHistoryStore } from "@/store/useHistoryStore";
 import { useProjectStore } from "@/store/useProjectStore";
 import { useSettingsStore } from "@/store/useSettingsStore";
-import { NodeDeleteButton, NodeResizerPreset } from "../nodeShell";
+import { NodeResizerPreset } from "../nodeShell";
 import { getNodeShellClassName } from "../nodeShellClassName";
 import { areNodeContentPropsEqual } from "../nodePropComparators";
 
@@ -28,7 +30,6 @@ function getStoredImageDimension(...values: unknown[]) {
 
 const UI_TEXT = {
   invalidImage: "请上传图片文件",
-  deleteNode: "删除测试图片节点",
   imageNode: "测试图片节点",
   imageFallbackName: "图片",
   replaceImage: "替换图片",
@@ -47,7 +48,6 @@ export const TestImageNode = memo(function TestImageNode({
   const MIN_IMAGE_NODE_WIDTH = 180;
   const MIN_IMAGE_NODE_HEIGHT = 180;
   const updateNodeData = useCanvasStore((s) => s.updateNodeData);
-  const deleteNode = useCanvasStore((s) => s.deleteNode);
   const beginTransaction = useHistoryStore((s) => s.beginTransaction);
   const runTracked = useHistoryStore((s) => s.runTracked);
   const workspaceConfigured = useSettingsStore(
@@ -233,15 +233,11 @@ export const TestImageNode = memo(function TestImageNode({
     if (!selected || data.imageUrl) return;
 
     const handlePaste = (event: ClipboardEvent) => {
-      const items = event.clipboardData?.items;
-      if (!items) return;
-
-      for (const item of items) {
-        if (item.type.startsWith("image/")) {
-          const file = item.getAsFile();
-          if (file) void handleFile(file);
-          break;
-        }
+      if (shouldIgnoreCanvasPaste(event)) return;
+      const file = getClipboardImageFiles(event.clipboardData)[0];
+      if (file) {
+        event.preventDefault();
+        void handleFile(file);
       }
     };
 
@@ -277,13 +273,6 @@ export const TestImageNode = memo(function TestImageNode({
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
       >
-        <NodeDeleteButton
-          id={id}
-          selected={selected}
-          ariaLabel={UI_TEXT.deleteNode}
-          onDelete={() => runTracked(() => deleteNode(id))}
-        />
-
         <NodeResizerPreset
           selected={selected}
           minWidth={MIN_IMAGE_NODE_WIDTH}

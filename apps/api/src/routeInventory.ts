@@ -23,6 +23,48 @@ export interface PublicRouteInventoryEntry {
 export const PUBLIC_ROUTE_INVENTORY = [
   {
     method: "GET",
+    path: "/api/v1/asset-library/items",
+    operationId: "listAssetLibraryItems",
+    group: "assets",
+  },
+  {
+    method: "PATCH",
+    path: "/api/v1/asset-library/items/:id",
+    operationId: "updateAssetLibraryItem",
+    group: "assets",
+  },
+  {
+    method: "POST",
+    path: "/api/v1/asset-library/items/batch",
+    operationId: "batchAssetLibraryItems",
+    group: "assets",
+  },
+  {
+    method: "GET",
+    path: "/api/v1/asset-library/folders",
+    operationId: "listAssetLibraryFolders",
+    group: "assets",
+  },
+  {
+    method: "POST",
+    path: "/api/v1/asset-library/folders",
+    operationId: "createAssetLibraryFolder",
+    group: "assets",
+  },
+  {
+    method: "PATCH",
+    path: "/api/v1/asset-library/folders/:id",
+    operationId: "renameAssetLibraryFolder",
+    group: "assets",
+  },
+  {
+    method: "DELETE",
+    path: "/api/v1/asset-library/folders/:id",
+    operationId: "deleteAssetLibraryFolder",
+    group: "assets",
+  },
+  {
+    method: "GET",
     path: "/metrics",
     operationId: "getPrometheusMetrics",
     group: "system",
@@ -456,6 +498,12 @@ export const PUBLIC_ROUTE_INVENTORY = [
     method: "GET",
     path: "/api/v1/official-models",
     operationId: "listOfficialModels",
+    group: "official-generation",
+  },
+  {
+    method: "GET",
+    path: "/api/v1/official-models/health",
+    operationId: "getOfficialModelHealth",
     group: "official-generation",
   },
   {

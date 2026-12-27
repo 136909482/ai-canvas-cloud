@@ -9,6 +9,13 @@ import {
   Upload,
 } from "lucide-react";
 import { importImageFile } from "@/features/imageImport/runtime";
+import {
+  getImportedImageNodeSize,
+  getLegacyImportedImageNodeSize,
+  IMAGE_NODE_BORDER_SIZE,
+} from "@/features/imageImport/imageImportSizing";
+import { getClipboardImageFiles } from "@/components/canvas/canvasClipboard";
+import { shouldIgnoreCanvasPaste } from "@/components/canvas/canvasDomUtils";
 import type { AppNodeProps } from "@/types";
 import { useCanvasStore } from "@/store/useCanvasStore";
 import { useFeedbackStore } from "@/store/useFeedbackStore";
@@ -21,13 +28,11 @@ import { StableNodeToolbar } from "@/components/StableNodeToolbar";
 import { ZoomableImagePreview } from "@/components/ZoomableImagePreview";
 import { themeClasses } from "@/styles/themeClasses";
 import { recordComponentRender } from "@/utils/performanceDiagnostics";
+import { NodeEmptyState, NodeHeader, NodeResizerPreset } from "../nodeShell";
 import {
-  NodeDeleteButton,
-  NodeEmptyState,
-  NodeHeader,
-  NodeResizerPreset,
-} from "../nodeShell";
-import { getNodeShellClassName } from "../nodeShellClassName";
+  IMAGE_CARD_CONTENT_CLASS,
+  getNodeShellClassName,
+} from "../nodeShellClassName";
 import { areNodeContentPropsEqual } from "../nodePropComparators";
 import { CommunitySubmissionDialog } from "@/features/community/CommunitySubmissionDialog";
 
@@ -35,7 +40,6 @@ type ImageNodeProps = AppNodeProps<"imageNode">;
 
 const UI_TEXT = {
   invalidImage: "请上传图片文件",
-  deleteNode: "删除图片节点",
   imageNode: "图片组件",
   imageFallbackName: "图片",
   replaceImage: "替换图片",
@@ -50,7 +54,6 @@ const UI_TEXT = {
 
 const NODE_TOOLBAR_CLASS_NAME = `nodrag nopan flex items-center gap-1 p-[5px] ${themeClasses.nodeToolbarPanel}`;
 const NODE_TOOLBAR_BUTTON_CLASS_NAME = `${themeClasses.nodeToolbarButton} h-7 w-7`;
-const IMAGE_NODE_CONTENT_PADDING = 3;
 
 function getStoredImageDimension(...values: unknown[]) {
   for (const value of values) {
@@ -72,7 +75,12 @@ export const ImageNode = memo(function ImageNode({
   const MIN_IMAGE_NODE_WIDTH = 180;
   const MIN_IMAGE_NODE_HEIGHT = 180;
   const updateNodeData = useCanvasStore((s) => s.updateNodeData);
-  const deleteNode = useCanvasStore((s) => s.deleteNode);
+  const nodeWidth = useCanvasStore(
+    (s) => s.nodes.find((node) => node.id === id)?.width,
+  );
+  const nodeHeight = useCanvasStore(
+    (s) => s.nodes.find((node) => node.id === id)?.height,
+  );
   const openImageEditor = useImageEditorStore((s) => s.open);
   const beginTransaction = useHistoryStore((s) => s.beginTransaction);
   const runTracked = useHistoryStore((s) => s.runTracked);
@@ -212,25 +220,51 @@ export const ImageNode = memo(function ImageNode({
     [data.imageUrl, imageInfo, storedImageInfo],
   );
 
+  useEffect(() => {
+    if (
+      !data.imageUrl ||
+      effectiveImageInfo.width <= 0 ||
+      effectiveImageInfo.height <= 0 ||
+      nodeWidth === undefined ||
+      nodeHeight === undefined
+    )
+      return;
+
+    const legacySize = getLegacyImportedImageNodeSize(
+      effectiveImageInfo.width,
+      effectiveImageInfo.height,
+    );
+    if (nodeWidth !== legacySize.width || nodeHeight !== legacySize.height)
+      return;
+
+    const currentSize = getImportedImageNodeSize(
+      effectiveImageInfo.width,
+      effectiveImageInfo.height,
+    );
+    updateNodeData(id, currentSize);
+  }, [
+    data.imageUrl,
+    effectiveImageInfo,
+    id,
+    nodeHeight,
+    nodeWidth,
+    updateNodeData,
+  ]);
+
   const handleResizeEnd: OnResizeEnd = useCallback(
     (_event, params) => {
       if (!data.imageUrl || effectiveImageInfo.width === 0) return;
 
       const imgAspect = effectiveImageInfo.width / effectiveImageInfo.height;
-      const PADDING_X = IMAGE_NODE_CONTENT_PADDING * 2;
-      const PADDING_Y = IMAGE_NODE_CONTENT_PADDING * 2;
-      const contentW = Math.max(
-        Math.round(params.width - PADDING_X),
-        MIN_IMAGE_NODE_WIDTH - PADDING_X,
+      const width = Math.max(Math.round(params.width), MIN_IMAGE_NODE_WIDTH);
+      const height = Math.max(
+        Math.round((width - IMAGE_NODE_BORDER_SIZE) / imgAspect) +
+          IMAGE_NODE_BORDER_SIZE,
+        MIN_IMAGE_NODE_HEIGHT,
       );
-      const contentH = Math.round(contentW / imgAspect);
-      const nextHeight = Math.max(contentH + PADDING_Y, MIN_IMAGE_NODE_HEIGHT);
 
       runTracked(() => {
-        updateNodeData(id, {
-          width: contentW + PADDING_X,
-          height: nextHeight,
-        });
+        updateNodeData(id, { width, height });
       });
     },
     [data.imageUrl, effectiveImageInfo, id, runTracked, updateNodeData],
@@ -270,17 +304,11 @@ export const ImageNode = memo(function ImageNode({
     if (!selected || data.imageUrl) return;
 
     const handlePaste = (event: ClipboardEvent) => {
-      const items = event.clipboardData?.items;
-      if (!items) return;
-
-      for (const item of items) {
-        if (item.type.startsWith("image/")) {
-          const file = item.getAsFile();
-          if (file) {
-            void handleFile(file);
-          }
-          break;
-        }
+      if (shouldIgnoreCanvasPaste(event)) return;
+      const file = getClipboardImageFiles(event.clipboardData)[0];
+      if (file) {
+        event.preventDefault();
+        void handleFile(file);
       }
     };
 
@@ -379,13 +407,6 @@ export const ImageNode = memo(function ImageNode({
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
       >
-        <NodeDeleteButton
-          id={id}
-          selected={selected}
-          ariaLabel={UI_TEXT.deleteNode}
-          onDelete={() => runTracked(() => deleteNode(id))}
-        />
-
         <NodeResizerPreset
           selected={selected}
           minWidth={MIN_IMAGE_NODE_WIDTH}
@@ -430,28 +451,26 @@ export const ImageNode = memo(function ImageNode({
         </Handle>
 
         {data.imageUrl ? (
-          <div className="relative flex flex-1 flex-col p-[3px]">
-            <div
-              className="node-drag-handle flex-1 overflow-hidden rounded-[9px] bg-[var(--node-bg)] [backface-visibility:hidden] [clip-path:inset(0_round_9px)] [transform:translateZ(0)]"
-              onDoubleClick={(event) => {
-                event.stopPropagation();
-                setShowPreview(true);
-              }}
-            >
-              <CanvasImagePreview
-                src={data.imageUrl}
-                alt={nodeName}
-                imageAsset={data.imageAsset}
-                className="h-full w-full rounded-[inherit] object-contain [backface-visibility:hidden] [transform:translateZ(0)]"
-                draggable={false}
-              />
+          <div
+            className={IMAGE_CARD_CONTENT_CLASS}
+            onDoubleClick={(event) => {
+              event.stopPropagation();
+              setShowPreview(true);
+            }}
+          >
+            <CanvasImagePreview
+              src={data.imageUrl}
+              alt={nodeName}
+              imageAsset={data.imageAsset}
+              className="h-full w-full object-contain"
+              draggable={false}
+            />
 
-              {effectiveImageInfo.width > 0 && (
-                <span className="pointer-events-none absolute bottom-3 right-3 select-none whitespace-nowrap rounded-md bg-black/50 px-2 py-1 text-[10px] font-medium leading-none text-white shadow-[0_4px_12px_rgba(0,0,0,0.22)] backdrop-blur-sm">
-                  {effectiveImageInfo.width} x {effectiveImageInfo.height}
-                </span>
-              )}
-            </div>
+            {effectiveImageInfo.width > 0 && (
+              <span className="pointer-events-none absolute bottom-3 right-3 select-none whitespace-nowrap rounded-md bg-black/50 px-2 py-1 text-[10px] font-medium leading-none text-white shadow-[0_4px_12px_rgba(0,0,0,0.22)] backdrop-blur-sm">
+                {effectiveImageInfo.width} x {effectiveImageInfo.height}
+              </span>
+            )}
           </div>
         ) : (
           <NodeEmptyState

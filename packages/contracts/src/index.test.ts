@@ -423,6 +423,7 @@ test("asset upload contract keeps storage credentials out of metadata", () => {
   assert.equal(response.upload.assetId, response.asset.id);
   assert.equal("workspaceId" in response.asset, false);
   assert.equal("objectKey" in response.asset, false);
+  assert(response.directUpload);
   assert.equal("accessKeyId" in response.directUpload, false);
   assert.equal("secretAccessKey" in response.directUpload, false);
 });

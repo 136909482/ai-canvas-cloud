@@ -79,6 +79,7 @@ import {
   layoutTextSplitterOutputNodesInContext,
 } from "./canvasOutputLayout";
 import { canDuplicateNode, cloneNodeForDuplicate } from "./canvasNodeClipboard";
+import { filterNodesDeletedGraph } from "./canvasGraphDeletionFilters";
 import {
   buildGroupedSelectionState,
   buildManualNodeSelection,
@@ -193,7 +194,7 @@ interface CanvasStore {
   deleteSelectedElements: () => void;
   copySelectedNode: () => string | null;
   duplicateSelectedNode: () => string | null;
-  pasteCopiedNode: () => string | null;
+  pasteCopiedNode: (position?: Node["position"]) => string | null;
   updateNodeData: (id: string, patch: Record<string, unknown>) => void;
   updateInteriorDesignConfig: (
     id: string,
@@ -374,6 +375,20 @@ export const useCanvasStore = create<CanvasStore>((set, get) => ({
 
   onNodesChange: (changes) =>
     set((s) => {
+      if (changes.some((change) => change.type === "remove")) {
+        const removed = new Set(
+          changes
+            .filter((change) => change.type === "remove")
+            .map((change) => change.id),
+        );
+        const graph = filterNodesDeletedGraph(s.nodes, s.edges, removed);
+        const remaining = changes.filter((change) => change.type !== "remove");
+        const nodes = applyVisualNodeChanges(graph.nodes, remaining);
+        return buildSyncedGraphState(
+          applySettledPositionSideEffects(nodes, remaining),
+          graph.edges,
+        );
+      }
       const nextNodes = applyVisualNodeChanges(s.nodes, changes);
       const isDragging = changes.some(
         (change) =>
@@ -791,7 +806,6 @@ export const useCanvasStore = create<CanvasStore>((set, get) => ({
       duplicatedNodeId = duplicatedNode.id;
 
       return {
-        copiedNode: duplicatedNode,
         nodes: [
           ...s.nodes.map((node) => ({
             ...node,
@@ -809,7 +823,7 @@ export const useCanvasStore = create<CanvasStore>((set, get) => ({
     return duplicatedNodeId;
   },
 
-  pasteCopiedNode: () => {
+  pasteCopiedNode: (position) => {
     let pastedNodeId: string | null = null;
 
     set((s) => {
@@ -827,8 +841,14 @@ export const useCanvasStore = create<CanvasStore>((set, get) => ({
       }
 
       pastedNodeId = duplicatedNode.id;
+      if (position) duplicatedNode.position = position;
 
       return {
+        copiedNode: {
+          ...s.copiedNode,
+          position: duplicatedNode.position,
+          parentId: undefined,
+        },
         nodes: [
           ...s.nodes.map((node) => ({
             ...node,

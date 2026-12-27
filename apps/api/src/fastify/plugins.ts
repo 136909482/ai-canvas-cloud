@@ -21,6 +21,8 @@ const API_ROUTE_GROUPS = new Set([
   "auth",
   "migrations",
   "models",
+  "official-chat-models",
+  "official-chat-requests",
   "projects",
   "settings",
   "tasks",
@@ -28,6 +30,8 @@ const API_ROUTE_GROUPS = new Set([
   "workspaces",
   "announcements",
   "community",
+  "official-generation",
+  "credits",
 ]);
 
 const SESSION_PROTECTED_ROUTE_GROUPS = new Set([
@@ -39,6 +43,8 @@ const SESSION_PROTECTED_ROUTE_GROUPS = new Set([
   "workspaces",
   "announcements",
   "community",
+  "official-generation",
+  "credits",
 ]);
 const SESSION_PROTECTED_PATHS = PUBLIC_ROUTE_INVENTORY.filter((route) =>
   SESSION_PROTECTED_ROUTE_GROUPS.has(route.group),

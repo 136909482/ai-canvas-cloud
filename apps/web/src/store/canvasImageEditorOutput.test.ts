@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Edge, Node } from "@xyflow/react";
+import { getInlineImageResultIds } from "@/features/canvasGeneration/imageNodePresentation";
 import type { GeneratedPreviewNodeDraft } from "./canvasNodeCreation";
 import { buildImageEditorOutputState } from "./canvasImageEditorOutput";
 
@@ -78,6 +79,34 @@ test("image editor creates another preview from a generated preview source", () 
   const outputNode = result.nodes.find((node) => node.id === "nested-preview");
   assert.equal(outputNode?.data.sourceGenerateNodeId, "existing-preview");
   assert.equal(outputNode?.data.sourceImageNodeId, "original-image");
+});
+
+test("edited images and masks saved from an inline generation appear as separate nodes", () => {
+  const sourceNode = {
+    ...makeSourceNode("generated-image", "generateNode"),
+    data: { imageUrl: preview.imageUrl, outputCount: 1, status: "done" },
+  };
+  for (const model of ["manual-edit", "manual-mask"]) {
+    const result = buildImageEditorOutputState({
+      nodes: [sourceNode],
+      edges: [],
+      sourceNodeId: sourceNode.id,
+      preview: {
+        ...preview,
+        model,
+        sourceImageNodeId: null,
+        originOperation: model === "manual-mask" ? "generate" : "image-edit",
+      },
+      nextPreviewId: () => model,
+    });
+
+    assert.ok(result);
+    assert.deepEqual(result.nodes[0], sourceNode);
+    assert.equal(result.edges[0].sourceHandle, "image");
+    assert.equal(result.edges[0].targetHandle, "input");
+    assert.equal(result.nodes[1].data.sourceGenerateNodeId, sourceNode.id);
+    assert.equal(getInlineImageResultIds(result.nodes, result.edges).size, 0);
+  }
 });
 
 test("image editor rejects unsupported or missing source nodes", () => {

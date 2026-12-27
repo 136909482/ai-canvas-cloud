@@ -398,12 +398,72 @@ test("asset identity recognizes a mirrored result after image URLs have been res
   );
 });
 
+test("deletion and undo treat only hidden generator results as part of the source", (t) => {
+  const canvas = useCanvasStore.getState();
+  const history = useHistoryStore.getState();
+  t.after(() => {
+    useCanvasStore.setState(canvas);
+    useHistoryStore.setState(history);
+  });
+  const nodes: Node[] = [
+    { ...createImage("source"), selected: true },
+    preview("current", { resultDisplay: "inline" }),
+    preview("legacy", { imageUrl: "older.png" }),
+    preview("queued", { status: "queued", imageUrl: "" }),
+    preview("separate", { resultDisplay: "canvas", imageUrl: "batch.png" }),
+    preview("referenced"),
+    preview("edited", { model: "manual-edit" }),
+    { ...preview("grouped"), parentId: "group" },
+    { ...createImage("next"), selected: false },
+    preview("other", { sourceGenerateNodeId: "next" }),
+  ];
+  const edges: Edge[] = [
+    { id: "source-preview", source: "source", target: "current" },
+    { id: "source-next", source: "source", target: "next" },
+    { id: "used", source: "referenced", target: "next" },
+  ];
+  for (const remove of [
+    () => canvas.deleteNode("source"),
+    () => canvas.deleteSelectedElements(),
+    () => canvas.onNodesChange([{ type: "remove", id: "source" }]),
+  ]) {
+    useCanvasStore.setState({ nodes, edges });
+    history.clearHistory();
+    history.runTracked(remove);
+    assert.deepEqual(
+      useCanvasStore.getState().nodes.map((n) => n.id),
+      ["separate", "referenced", "edited", "grouped", "next", "other"],
+    );
+    assert.deepEqual(
+      useCanvasStore.getState().edges.map((e) => e.id),
+      ["used"],
+    );
+    history.undo();
+    const restored = useCanvasStore.getState();
+    assert.deepEqual(
+      restored.nodes.map((n) => n.id),
+      nodes.map((n) => n.id),
+    );
+    assert.equal(
+      getInlineImageResultIds(restored.nodes, restored.edges).has("current"),
+      true,
+    );
+    history.redo();
+    assert.equal(
+      useCanvasStore.getState().nodes.some((n) => n.id === "current"),
+      false,
+    );
+  }
+});
+
 test("existing task settlement mirrors the completed image into the original card", () => {
   const originalCanvas = useCanvasStore.getState();
   const originalTasks = useTaskQueueStore.getState().tasks;
   try {
     const task = {
       id: "task",
+      kind: "image",
+      prompt: "请生成一张海边日落，柔和的光线",
       sourceNodeId: "source",
       previewNodeId: "result",
       status: "done",
@@ -422,6 +482,12 @@ test("existing task settlement mirrors the completed image into the original car
     assert.equal(source.id, "source");
     assert.equal(source.type, "generateNode");
     assert.equal(source.data.imageUrl, "latest.png");
+    assert.equal(source.data.generatedImageTitle, "海边日落");
+    useCanvasStore.getState().updateNodeData("source", { prompt: "下一张图" });
+    assert.equal(
+      useCanvasStore.getState().getSnapshot().nodes[0].data.generatedImageTitle,
+      "海边日落",
+    );
     assert.equal(source.data.status, "done");
   } finally {
     useCanvasStore.setState({

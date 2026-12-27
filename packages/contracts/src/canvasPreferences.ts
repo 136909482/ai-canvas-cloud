@@ -15,6 +15,7 @@ export interface CanvasPreferences {
   themeMode: CanvasThemeMode;
   canvasPerformanceMode: CanvasPerformanceMode;
   canvasGridEnabled: boolean;
+  canvasEdgesEnabled: boolean;
   edgeStyle: CanvasEdgeStyle;
   lowQualityPreviewEnabled: boolean;
 }
@@ -34,6 +35,7 @@ export const DEFAULT_CANVAS_PREFERENCES: CanvasPreferences = {
   themeMode: "dark",
   canvasPerformanceMode: "quality",
   canvasGridEnabled: true,
+  canvasEdgesEnabled: true,
   edgeStyle: "animated",
   lowQualityPreviewEnabled: true,
 };

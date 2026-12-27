@@ -74,7 +74,12 @@ export async function requestCloudJson<TResponse>(
     throw new CloudApiError({
       status: response.status,
       code: apiError?.code ?? null,
-      message: apiError?.message ?? `HTTP ${response.status}`,
+      message:
+        apiError?.message && path.startsWith("/official-")
+          ? apiError.message
+              .replace(/^官方接口服务/, "平台模型")
+              .replace(/^官方/, "平台")
+          : (apiError?.message ?? `HTTP ${response.status}`),
       details: apiError?.details,
     });
   }

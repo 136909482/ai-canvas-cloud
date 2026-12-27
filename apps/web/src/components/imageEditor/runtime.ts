@@ -29,7 +29,6 @@ export const EDITOR_COLOR_SWATCHES = [
 ] as const;
 
 export type CanvasPoint = { x: number; y: number };
-export type StrokeSegment = { from: CanvasPoint; to: CanvasPoint };
 export type TextAnnotation = CanvasPoint & {
   id: string;
   value: string;
@@ -38,7 +37,6 @@ export type TextAnnotation = CanvasPoint & {
   rotation: number;
 };
 export type TextDraft = TextAnnotation;
-export type UndoSnapshot = HTMLCanvasElement;
 
 function getTextFont(fontSize: number) {
   return `600 ${fontSize}px ${TEXT_FONT_FAMILY}`;
@@ -142,8 +140,12 @@ export function getImageNodeSize(width: number, height: number) {
   };
 }
 
-export function getDownloadFileName(suffix = "") {
-  return buildDownloadFileName({ suffix, extension: "png" });
+export function getDownloadFileName(suffix = "", preferredImageName?: string) {
+  return buildDownloadFileName({
+    suffix,
+    extension: "png",
+    preferredImageName,
+  });
 }
 
 export function downloadDataUrl(dataUrl: string, fileName: string) {

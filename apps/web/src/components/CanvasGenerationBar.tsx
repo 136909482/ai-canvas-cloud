@@ -4,23 +4,27 @@ import { Position } from "@xyflow/react";
 import {
   ArrowUp,
   Clock3,
+  ImagePlus,
   Loader2,
   Maximize2,
   Minimize2,
-  Plus,
   RotateCcw,
   Upload,
   Zap,
 } from "lucide-react";
 import { CanvasImagePreview } from "@/components/CanvasImagePreview";
 import { StableNodeToolbar } from "@/components/StableNodeToolbar";
-import { MAX_GENERATE_REFERENCE_IMAGES } from "@/constants/generateNode";
+import {
+  GENERATE_OUTPUT_COUNTS,
+  MAX_GENERATE_REFERENCE_IMAGES,
+} from "@/constants/generateNode";
 import { useGenerateNodeController } from "@/features/canvasGeneration/useGenerateNodeController";
 import { importImageFile } from "@/features/imageImport/runtime";
 import {
   RichPromptEditor,
   type RichPromptEditorHandle,
 } from "@/features/richPrompt/RichPromptEditor";
+import { InlineSelect } from "@/nodes/InlineSelect";
 import { NodeModelSelector } from "@/nodes/NodeModelSelector";
 import { GenerationSettingsMenu } from "@/features/canvasGeneration/GenerationSettingsMenu";
 import { ConnectedTextReference } from "@/features/canvasGeneration/ConnectedTextReference";
@@ -40,6 +44,11 @@ import { themeClasses } from "@/styles/themeClasses";
 import type { AppNode } from "@/types";
 import styles from "./CanvasGenerationBar.module.css";
 
+const outputCountOptions = GENERATE_OUTPUT_COUNTS.map((count) => ({
+  value: String(count),
+  label: `${count} 张`,
+}));
+
 export function CanvasGenerationBar() {
   const node = useCanvasStore(selectSingleSelectedGenerateNode);
   return node ? (
@@ -49,14 +58,10 @@ export function CanvasGenerationBar() {
       position={Position.Bottom}
       offset={12}
       isVisible
-      hideWhenNodeOffscreen
       hideWhenNodeDragging
-      hideWhenViewportMoving
-      horizontalViewportPadding={12}
-      verticalViewportPadding={12}
       portalToCanvasOverlay
       style={{ zIndex: 25 }}
-      className="nodrag nopan nowheel"
+      className="canvas-generation-toolbar nodrag nopan nowheel"
     >
       <GeneratePanel node={node} />
     </StableNodeToolbar>
@@ -224,7 +229,7 @@ function GeneratePanel({ node }: { node: AppNode<"generateNode"> }) {
       data-node-id={node.id}
       data-expanded={promptExpanded}
       aria-label="图片生成面板"
-      className={`canvas-generation-panel ${styles.enter} flex flex-col rounded-2xl border border-[var(--floating-panel-border)] bg-[var(--floating-panel-bg)] text-[var(--text-primary)] shadow-[0_8px_28px_rgba(0,0,0,0.18)] ${promptExpanded ? "h-full w-full p-3 sm:p-4" : "h-[246px] max-h-[calc(100dvh-24px)] w-[658px] max-w-[calc(100vw-24px)] p-3"}`}
+      className={`canvas-generation-panel ${styles.panel} ${styles.enter}`}
       onPointerDown={controller.stopCanvasGesture}
       onMouseDown={controller.stopCanvasGesture}
       onClick={controller.stopCanvasGesture}
@@ -233,10 +238,10 @@ function GeneratePanel({ node }: { node: AppNode<"generateNode"> }) {
           event.stopPropagation();
       }}
     >
-      <div className="mb-2 flex shrink-0 flex-wrap items-center gap-2">
+      <div className={styles.referenceRow}>
         <div
           ref={referencePickerRef}
-          className="relative"
+          className="relative shrink-0"
           onKeyDown={(event) => {
             if (event.key === "Escape" && referencesOpen) {
               event.stopPropagation();
@@ -248,17 +253,18 @@ function GeneratePanel({ node }: { node: AppNode<"generateNode"> }) {
             ref={referenceButtonRef}
             type="button"
             aria-label="添加参考图"
+            title={
+              controller.hasReferenceLimit
+                ? `最多 ${MAX_GENERATE_REFERENCE_IMAGES} 张参考图`
+                : "添加参考图"
+            }
             aria-expanded={referencesOpen}
             aria-haspopup="dialog"
             disabled={controller.hasReferenceLimit}
             onClick={() => setReferencesOpen((open) => !open)}
-            className={`${themeClasses.iconButton} h-7 gap-1 rounded-full bg-[var(--control-bg-hover)] px-2.5 text-[11px] disabled:opacity-40`}
+            className={`${themeClasses.iconButton} ${styles.addReference}`}
           >
-            <Plus className="h-3.5 w-3.5" />
-            参考
-            {controller.referenceImageCount
-              ? ` ${controller.referenceImageCount}`
-              : ""}
+            <ImagePlus size={17} strokeWidth={1.65} aria-hidden="true" />
           </button>
           <MenuSurface
             open={referencesOpen}
@@ -328,22 +334,41 @@ function GeneratePanel({ node }: { node: AppNode<"generateNode"> }) {
             event.target.value = "";
           }}
         />
-        <button
-          type="button"
-          aria-label={
-            controller.maskInputEnabled ? "关闭蒙版输入" : "开启蒙版输入"
-          }
-          aria-pressed={controller.maskInputEnabled}
-          onClick={controller.toggleMaskInput}
-          className={`${themeClasses.iconButton} h-7 rounded-full px-2.5 text-[11px] ${controller.maskInputEnabled ? "bg-amber-400/10 text-amber-600 dark:text-amber-300" : ""}`}
+        <div
+          className={`node-menu-scrollbar ${styles.referenceCards}`}
+          aria-label="已连接的参考素材"
+          role="group"
         >
-          蒙版
-        </button>
-        {controller.hasReferenceLimit ? (
-          <span className={`text-[10px] ${themeClasses.textMuted}`}>
-            最多 {MAX_GENERATE_REFERENCE_IMAGES} 张参考图
-          </span>
-        ) : null}
+          {controller.connectedText.sourceId ? (
+            <ConnectedTextReference
+              text={controller.connectedText.text}
+              onDisconnect={controller.removeTextReference}
+            />
+          ) : null}
+          {controller.referenceImages.map((image, index) => (
+            <ImageReferenceCard
+              key={image.sourceId}
+              image={image}
+              order={index + 1}
+              onDisconnect={() => controller.removeReference(image.sourceId)}
+              disconnectTestId={`disconnect-reference-${image.sourceId}-${node.id}`}
+              onMention={() => {
+                const reference = controller.richPromptReferences.find(
+                  (candidate) => candidate.sourceId === image.sourceId,
+                );
+                if (reference)
+                  promptEditorRef.current?.insertReference(reference);
+              }}
+            />
+          ))}
+          {controller.maskImageUrl && controller.maskSourceImage ? (
+            <ImageReferenceCard
+              image={controller.maskSourceImage}
+              onDisconnect={controller.removeMask}
+              isMask
+            />
+          ) : null}
+        </div>
         <button
           ref={expandButtonRef}
           type="button"
@@ -361,7 +386,7 @@ function GeneratePanel({ node }: { node: AppNode<"generateNode"> }) {
             setReferencesOpen(false);
             setPromptExpanded(true);
           }}
-          className={`${themeClasses.iconButton} ml-auto h-7 w-7 shrink-0`}
+          className={`${themeClasses.iconButton} h-8 w-8 shrink-0`}
         >
           {promptExpanded ? (
             <Minimize2 className="h-3.5 w-3.5" />
@@ -370,67 +395,42 @@ function GeneratePanel({ node }: { node: AppNode<"generateNode"> }) {
           )}
         </button>
       </div>
-      <div className="node-menu-scrollbar flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain">
-        {controller.connectedText.sourceId ||
-        controller.referenceImages.length ||
-        controller.maskSourceImage ? (
-          <div className="mb-2 flex shrink-0 flex-wrap gap-2">
-            {controller.connectedText.sourceId ? (
-              <ConnectedTextReference
-                text={controller.connectedText.text}
-                onDisconnect={controller.removeTextReference}
-              />
-            ) : null}
-            {controller.referenceImages.map((image, index) => (
-              <ImageReferenceCard
-                key={image.sourceId}
-                image={image}
-                order={index + 1}
-                onDisconnect={() => controller.removeReference(image.sourceId)}
-                disconnectTestId={`disconnect-reference-${image.sourceId}-${node.id}`}
-                onMention={() => {
-                  const reference = controller.richPromptReferences.find(
-                    (candidate) => candidate.sourceId === image.sourceId,
-                  );
-                  if (reference)
-                    promptEditorRef.current?.insertReference(reference);
-                }}
-              />
-            ))}
-            {controller.maskImageUrl && controller.maskSourceImage ? (
-              <ImageReferenceCard
-                image={controller.maskSourceImage}
-                onDisconnect={controller.removeMask}
-                isMask
-              />
-            ) : null}
-          </div>
-        ) : null}
-        <div
-          className="flex min-h-12 min-w-0 flex-1 overflow-hidden overscroll-contain"
-          data-testid="generation-prompt-editor"
-        >
-          <RichPromptEditor
-            ref={promptEditorRef}
-            key={controller.isConnected ? "supplement" : "prompt"}
-            value={controller.editablePrompt.richPrompt}
-            fallbackText={controller.editablePrompt.prompt}
-            references={controller.richPromptReferences}
-            placeholder={
-              controller.isConnected
-                ? "添加补充描述，将追加在连接的文本后，例如：将背景改为雪夜"
-                : "可直接文字生图，或添加参考图输入指令编辑，例如：将背景改为雪夜"
-            }
-            readOnly={false}
-            minHeightClassName="min-h-0"
-            appearance="plain"
-            onFocus={controller.beginPromptTransaction}
-            onChange={controller.handlePromptChange}
-            onBlur={controller.handlePromptBlur}
-          />
-        </div>
+      <div
+        className={styles.prompt}
+        data-testid="generation-prompt-editor"
+        onKeyDown={(event) => {
+          if (
+            !promptExpanded ||
+            event.key !== "Escape" ||
+            event.nativeEvent.isComposing
+          )
+            return;
+          // ProseMirror consumes Escape before the dialog's document handler.
+          event.preventDefault();
+          event.stopPropagation();
+          closePromptEditor();
+        }}
+      >
+        <RichPromptEditor
+          ref={promptEditorRef}
+          key={controller.isConnected ? "supplement" : "prompt"}
+          value={controller.editablePrompt.richPrompt}
+          fallbackText={controller.editablePrompt.prompt}
+          references={controller.richPromptReferences}
+          placeholder={
+            controller.isConnected
+              ? "补充你想调整的细节…"
+              : "描述你想生成或修改的画面…"
+          }
+          readOnly={false}
+          minHeightClassName="min-h-0"
+          appearance="plain"
+          onFocus={controller.beginPromptTransaction}
+          onChange={controller.handlePromptChange}
+          onBlur={controller.handlePromptBlur}
+        />
       </div>
-      <div className="mt-2 grid shrink-0 grid-cols-[minmax(0,1.3fr)_auto_minmax(0,1fr)_auto] items-center gap-1">
+      <div className={styles.footer}>
         <NodeModelSelector
           category="image"
           config={controller.settingsConfig}
@@ -442,18 +442,35 @@ function GeneratePanel({ node }: { node: AppNode<"generateNode"> }) {
           layout="grouped"
           appearance="ghost"
           menuPlacement="top"
-          className="w-full"
+          className={styles.model}
           menuClassName="min-w-full max-w-[calc(100vw-3rem)]"
           resolution={controller.resolution}
         />
-        <span className={`mx-1 h-4 w-px ${themeClasses.divider}`} />
         <GenerationSettingsMenu controller={controller} className="w-full" />
-        <div className="flex shrink-0 items-center gap-2">
+        <div className={styles.outputCount}>
+          <InlineSelect
+            appearance="ghost"
+            menuClassName="w-24"
+            menuPlacement="top"
+            ariaLabel={`选择生成张数：当前 ${controller.outputCount} 张`}
+            value={String(controller.outputCount)}
+            options={outputCountOptions}
+            stopCanvasGesture={controller.stopCanvasGesture}
+            onChange={(value) => {
+              const outputCount = GENERATE_OUTPUT_COUNTS.find(
+                (count) => String(count) === value,
+              );
+              if (outputCount !== undefined)
+                controller.updateGenerationSettings({ outputCount });
+            }}
+          />
+        </div>
+        <div className={styles.submitGroup}>
           {controller.creditCost !== null ? (
             <span
               data-testid="generation-credit-cost"
-              aria-label={`预计消耗 ${controller.creditCost} 算力`}
-              title={`本次生成预计消耗 ${controller.creditCost} 算力`}
+              aria-label={`预计消耗 ${controller.creditCost} 积分`}
+              title={`本次生成预计消耗 ${controller.creditCost} 积分`}
               className={`inline-flex items-center gap-1 whitespace-nowrap text-xs tabular-nums ${themeClasses.textSecondary}`}
             >
               <Zap className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
@@ -469,7 +486,7 @@ function GeneratePanel({ node }: { node: AppNode<"generateNode"> }) {
             data-testid={`enqueue-generate-${node.id}`}
             aria-label={buttonLabel}
             title={buttonLabel}
-            className={`${themeClasses.nodePrimaryButton} h-8 w-8 shrink-0`}
+            className={`${themeClasses.iconButton} ${styles.submit}`}
           >
             {controller.isQueued ? (
               <Clock3 className="h-4 w-4" />
@@ -486,7 +503,7 @@ function GeneratePanel({ node }: { node: AppNode<"generateNode"> }) {
       {controller.isBusy || issue ? (
         <p
           role="status"
-          className={`mt-2 text-[10px] leading-4 ${issue ? themeClasses.nodeWarningText : themeClasses.textMuted}`}
+          className={`${styles.status} ${issue ? themeClasses.nodeWarningText : themeClasses.textMuted}`}
         >
           {issue ||
             `${controller.isQueued ? "已加入队列" : "图片生成中"}${controller.activeTaskCount > 1 ? ` · ${controller.activeTaskCount} 项任务` : ""}`}

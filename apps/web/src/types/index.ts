@@ -131,6 +131,9 @@ export interface CustomImageProviderImportV1 {
   };
 }
 
+export type ImageApiProtocol =
+  import("@ai-canvas-cloud/contracts").ImageApiProtocol;
+
 export interface ModelEntry {
   id: string;
   providerProfileId: string | null;
@@ -143,6 +146,10 @@ export interface ModelEntry {
   createdAt: number;
   updatedAt: number;
   lastSeenAt?: number;
+  imageApiProtocol?: ImageApiProtocol;
+  supportsVision?: boolean;
+  contextCharacters?: number;
+  maxOutputTokens?: number;
 }
 
 export interface RuntimeModelConfig extends ModelEntry {
@@ -239,6 +246,8 @@ export interface VideoGenerateNodeData extends Record<string, unknown> {
 }
 
 export interface GenerateNodeData extends Record<string, unknown> {
+  customImageName?: string;
+  generatedImageTitle?: string;
   prompt: string;
   richPrompt?: RichPromptDocument | null;
   /** Editable addition while prompt/richPrompt derive from a connected text source. */
@@ -360,6 +369,7 @@ export interface EntourageNodeData extends Record<string, unknown> {
 }
 
 export interface GeneratedPreviewNodeData extends Record<string, unknown> {
+  customImageName?: string;
   label: string;
   imageUrl: string;
   imageAsset?: WorkspaceImageAsset | null;
@@ -502,6 +512,8 @@ export type GenerateTaskRemoteStatus = "IN_PROGRESS" | "SUCCESS" | "FAILURE";
 export type GenerateTaskPhase = "requesting" | "polling" | "persisting";
 export type GenerateTaskExecutionMode = "sync" | "polling";
 export type GenerateTaskAdapterId =
+  | "gemini-generate-content"
+  | "openai-chat-image-sync"
   | "openai-compatible-sync"
   | "openai-compatible-task-polling"
   | "dashscope-image-sync"
@@ -554,6 +566,8 @@ export interface GenerateTask {
   errorMsg: string;
   remoteTaskId: string | null;
   remoteStatus: GenerateTaskRemoteStatus | null;
+  // Set only when the official API confirms an unsuccessful terminal state.
+  officialTerminalStatus?: "failed" | "canceled" | null;
   telemetryAttemptId?: string | null;
   telemetryStartedAt?: number | null;
   createdAt: number;

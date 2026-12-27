@@ -20,7 +20,7 @@ import { useCanvasStore } from "@/store/useCanvasStore";
 import { useHistoryStore } from "@/store/useHistoryStore";
 import { themeClasses } from "@/styles/themeClasses";
 import type { AppNodeProps } from "@/types";
-import { NodeDeleteButton, NodeHeader, NodeResizerPreset } from "../nodeShell";
+import { NodeHeader, NodeResizerPreset } from "../nodeShell";
 import { getNodeShellClassName } from "../nodeShellClassName";
 import { areNodeContentPropsEqual } from "../nodePropComparators";
 import { SharedTextEditor } from "../SharedTextEditor";
@@ -32,7 +32,6 @@ const NODE_TOOLBAR_CLASS_NAME = `nodrag nopan flex items-center gap-1 p-[5px] ${
 const NODE_TOOLBAR_BUTTON_CLASS_NAME = `${themeClasses.nodeToolbarButton} h-7 w-7`;
 
 const UI_TEXT = {
-  deleteNode: "删除 LLM 输出节点",
   title: "LLM 输出",
   queued: "等待执行",
   generating: "思考中",
@@ -102,11 +101,9 @@ export const LLMOutputTextNode = memo(function LLMOutputTextNode({
   data,
   selected,
 }: LLMOutputTextNodeProps) {
-  const deleteNode = useCanvasStore((s) => s.deleteNode);
   const updateNodeData = useCanvasStore((s) => s.updateNodeData);
   const beginTransaction = useHistoryStore((s) => s.beginTransaction);
   const commitTransaction = useHistoryStore((s) => s.commitTransaction);
-  const runTracked = useHistoryStore((s) => s.runTracked);
   const statusMeta = buildStatusMeta(data.status);
   const isGenerating = data.status === "generating";
   const isError = data.status === "error";
@@ -219,13 +216,6 @@ export const LLMOutputTextNode = memo(function LLMOutputTextNode({
           className: "bg-[var(--node-bg)]",
         })}
       >
-        <NodeDeleteButton
-          id={id}
-          selected={selected}
-          ariaLabel={UI_TEXT.deleteNode}
-          onDelete={() => runTracked(() => deleteNode(id))}
-        />
-
         <NodeResizerPreset
           selected={selected}
           minWidth={260}

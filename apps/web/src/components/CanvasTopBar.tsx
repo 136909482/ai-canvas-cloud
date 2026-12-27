@@ -5,22 +5,14 @@ import {
   CheckCircle2,
   ChevronDown,
   CloudOff,
-  Download,
   Loader2,
   Plus,
-  FolderKanban,
-  MoreHorizontal,
   Save,
   Timer,
-  Upload,
 } from "lucide-react";
 import { hasInterruptibleSynchronousImageTask } from "@/features/generateQueue/taskQueueView";
-import { handleMenuKeyboard } from "@/utils/menuKeyboard";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { confirmReturnHome } from "@/components/canvas/canvasHomeNavigation";
-import { platformBridge } from "@/platform";
-import { selectHasCanvasContent, useCanvasStore } from "@/store/useCanvasStore";
-import { useHistoryStore } from "@/store/useHistoryStore";
 import { useFeedbackStore } from "@/store/useFeedbackStore";
 import { useProjectDialogStore } from "@/store/useProjectDialogStore";
 import { useProjectStore } from "@/store/useProjectStore";
@@ -139,148 +131,6 @@ export function CanvasSaveButton() {
         </>
       }
     />
-  );
-}
-
-export function CanvasMoreMenu() {
-  const [isOpen, setIsOpen] = useState(false);
-  const containerRef = useRef<HTMLDivElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
-  const buttonRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    if (!isOpen) return;
-    const onPointerDown = (event: PointerEvent) => {
-      if (!containerRef.current?.contains(event.target as Node))
-        setIsOpen(false);
-    };
-    document.addEventListener("pointerdown", onPointerDown);
-    return () => document.removeEventListener("pointerdown", onPointerDown);
-  }, [isOpen]);
-  const closeMenu = () => {
-    setIsOpen(false);
-    buttonRef.current?.focus();
-  };
-  const activeProject = useProjectStore((state) => state.getActiveProject());
-  const syncActiveWorkingSnapshot = useProjectStore(
-    (state) => state.syncActiveWorkingSnapshot,
-  );
-  const getSnapshot = useCanvasStore((state) => state.getSnapshot);
-  const replaceSnapshot = useCanvasStore((state) => state.replaceSnapshot);
-  const hasCanvasContent = useCanvasStore(selectHasCanvasContent);
-  const clearHistory = useHistoryStore((state) => state.clearHistory);
-  const notify = useFeedbackStore((state) => state.notify);
-  const confirm = useFeedbackStore((state) => state.confirm);
-
-  const handleExportWorkflow = async () => {
-    const suggestedName = `${activeProject?.name || "workflow"}.json`;
-    await platformBridge.exportWorkflowJson(getSnapshot(), suggestedName);
-  };
-
-  const handleImportWorkflow = async () => {
-    if (hasCanvasContent) {
-      const confirmed = await confirm({
-        title: "导入工作流",
-        message: "导入工作流会替换当前画布，确定继续吗？",
-        confirmLabel: "继续导入",
-      });
-
-      if (!confirmed) {
-        return;
-      }
-    }
-
-    try {
-      const { snapshot } = await platformBridge.importWorkflowJson();
-      replaceSnapshot(snapshot);
-      clearHistory();
-      syncActiveWorkingSnapshot();
-    } catch (error) {
-      if (error instanceof Error && error.message === "未选择工作流文件") {
-        return;
-      }
-
-      notify({
-        tone: "error",
-        title: "导入失败",
-        message: error instanceof Error ? error.message : String(error),
-      });
-    }
-  };
-
-  const actions = [
-    {
-      label: "导入工作流",
-      testId: "import-workflow-button",
-      Icon: Upload,
-      action: handleImportWorkflow,
-    },
-    {
-      label: "导出工作流",
-      testId: "export-workflow-button",
-      Icon: Download,
-      action: handleExportWorkflow,
-    },
-    {
-      label: "项目管理",
-      testId: "project-manager-button",
-      Icon: FolderKanban,
-      action: () => useProjectDialogStore.getState().open(),
-    },
-  ];
-  return (
-    <div ref={containerRef} className="relative">
-      <button
-        ref={buttonRef}
-        type="button"
-        aria-label="更多画布操作"
-        aria-haspopup="menu"
-        aria-expanded={isOpen}
-        data-testid="canvas-more-button"
-        className={`${themeClasses.iconButton} h-8 w-8 rounded-md`}
-        onClick={() => setIsOpen((open) => !open)}
-        onKeyDown={(event) => {
-          if (event.key === "ArrowDown") {
-            event.preventDefault();
-            setIsOpen(true);
-            requestAnimationFrame(() =>
-              menuRef.current
-                ?.querySelector<HTMLButtonElement>("button:not(:disabled)")
-                ?.focus(),
-            );
-          }
-          if (event.key === "Escape") closeMenu();
-        }}
-      >
-        <MoreHorizontal className="h-4 w-4" />
-      </button>
-      <MenuSurface
-        open={isOpen}
-        ref={menuRef}
-        role="menu"
-        aria-label="更多画布操作"
-        className={`absolute right-0 top-[calc(100%+10px)] z-50 w-48 max-h-[calc(100dvh-5rem)] overflow-y-auto p-1 ${themeClasses.compactFloatingPanel}`}
-        onKeyDown={(event) =>
-          handleMenuKeyboard(event.nativeEvent, menuRef.current, closeMenu)
-        }
-      >
-        {actions.map(({ label, testId, Icon, action }) => (
-          <button
-            key={testId}
-            type="button"
-            role="menuitem"
-            data-testid={testId}
-            onClick={() => {
-              closeMenu();
-              void action();
-            }}
-            className="flex h-9 w-full items-center gap-2.5 rounded-md px-2.5 text-left text-xs text-[var(--text-secondary)] transition hover:bg-[var(--control-bg-hover)] focus-visible:outline-none focus-visible:bg-[var(--control-bg-hover)] disabled:opacity-40"
-          >
-            <Icon className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-            {label}
-          </button>
-        ))}
-      </MenuSurface>
-    </div>
   );
 }
 

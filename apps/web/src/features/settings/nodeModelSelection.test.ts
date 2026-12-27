@@ -200,7 +200,7 @@ test("official references become unavailable when the official service is disabl
     officialGenerationEnabled: false,
   });
   assert.equal(selection.canExecute, false);
-  assert.equal(getNodeModelIssueLabel(selection), "官方接口服务已关闭");
+  assert.equal(getNodeModelIssueLabel(selection), "平台模型已关闭");
 });
 
 test("a cached official image catalog stays out of chat and video model menus", () => {

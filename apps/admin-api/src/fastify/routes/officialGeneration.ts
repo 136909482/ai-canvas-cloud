@@ -4,13 +4,21 @@ import {
   AdminRequestBodySchema,
 } from "@ai-canvas-cloud/contracts/admin-http-schema";
 import { Type } from "@sinclair/typebox";
-import { AdminUpsertOfficialModelRequestSchema } from "@ai-canvas-cloud/contracts/official-generation-http-schema";
+import {
+  AdminCreateOfficialProviderRequestSchema,
+  AdminDeleteOfficialModelRequestSchema,
+  AdminUpdateOfficialProviderRequestSchema,
+  AdminUpsertOfficialModelRequestSchema,
+  AdminUpdateOfficialModelRequestSchema,
+} from "@ai-canvas-cloud/contracts/official-generation-http-schema";
 import type {
-  AdminCreateOfficialProviderRequest,
+  AdminImageTaskQuery,
+  AdminUpdateOfficialProviderRequest,
   AdminCreateRedemptionBatchRequest,
   AdminCreditAdjustmentRequest,
   AdminUpdateCreditSettingsRequest,
   AdminUpsertOfficialModelRequest,
+  AdminUpdateOfficialModelRequest,
 } from "@ai-canvas-cloud/contracts";
 import type { AdminOfficialGenerationService } from "@ai-canvas-cloud/server/modules/admin";
 import type { AdminApiConfig } from "../../config.js";
@@ -32,12 +40,60 @@ const PathIdSchema = Type.Object(
   { additionalProperties: false },
 );
 
+const ProviderIdSchema = Type.Object(
+  { id: Type.String({ format: "uuid" }) },
+  { additionalProperties: false },
+);
+
 export function registerAdminOfficialGenerationRoutes(
   app: AdminFastifyInstance,
   options: { config: AdminApiConfig; service: AdminOfficialGenerationService },
 ) {
   const context = (request: Parameters<typeof adminRequestContext>[0]) =>
     adminRequestContext(request, options.config);
+  app.get(
+    "/admin/v1/official-image-tasks",
+    {
+      schema: {
+        operationId: adminOperation("listAdminOfficialImageTasks"),
+        tags: ["official-generation"],
+        querystring: Type.Object(
+          {
+            page: Type.Optional(
+              Type.String({ pattern: "^(?:[1-9][0-9]{0,3}|10000)$" }),
+            ),
+            keyword: Type.Optional(Type.String({ maxLength: 120 })),
+            detailId: Type.Optional(Type.String({ format: "uuid" })),
+            status: Type.Optional(
+              Type.String({
+                enum: ["queued", "running", "succeeded", "failed", "canceled"],
+              }),
+            ),
+            skipTotal: Type.Optional(Type.String({ enum: ["true", "false"] })),
+            withFailures: Type.Optional(
+              Type.String({ enum: ["true", "false"] }),
+            ),
+          },
+          { additionalProperties: false },
+        ),
+        response: responses,
+      },
+    },
+    async (request) => {
+      const { page, keyword, status, withFailures, skipTotal } = request.query;
+      return options.service.listImageTasks(
+        {
+          page: Number(page ?? 1),
+          detailId: request.query.detailId,
+          keyword,
+          status: status as AdminImageTaskQuery["status"],
+          withFailures: withFailures === "true",
+          skipTotal: skipTotal === "true",
+        },
+        context(request),
+      );
+    },
+  );
   const get = [
     [
       "/admin/v1/official-providers",
@@ -77,7 +133,7 @@ export function registerAdminOfficialGenerationRoutes(
       schema: {
         operationId: adminOperation("createAdminOfficialProvider"),
         tags: ["official-generation"],
-        body: AdminRequestBodySchema,
+        body: AdminCreateOfficialProviderRequestSchema,
         response: responses,
       },
     },
@@ -85,21 +141,62 @@ export function registerAdminOfficialGenerationRoutes(
       reply
         .code(201)
         .send(
-          await options.service.createProvider(
-            bodyRecord(
-              request.body,
-            ) as unknown as AdminCreateOfficialProviderRequest,
-            context(request),
-          ),
+          await options.service.createProvider(request.body, context(request)),
         ),
   );
+  app.post(
+    "/admin/v1/official-providers/:id",
+    {
+      bodyLimit: 16 * 1024,
+      schema: {
+        operationId: adminOperation("updateAdminOfficialProvider"),
+        tags: ["official-generation"],
+        params: ProviderIdSchema,
+        body: AdminUpdateOfficialProviderRequestSchema,
+        response: responses,
+      },
+    },
+    async (request) =>
+      options.service.updateProvider(
+        request.params.id,
+        request.body as AdminUpdateOfficialProviderRequest,
+        context(request),
+      ),
+  );
+  for (const [action, operationId] of [
+    ["enable", "enableAdminOfficialProvider"],
+    ["disable", "disableAdminOfficialProvider"],
+    ["delete", "deleteAdminOfficialProvider"],
+  ] as const) {
+    app.post(
+      `/admin/v1/official-providers/:id/${action}`,
+      {
+        bodyLimit: 1024,
+        schema: {
+          operationId: adminOperation(operationId),
+          tags: ["official-generation"],
+          params: ProviderIdSchema,
+          body: Type.Object({}, { additionalProperties: false }),
+          response: responses,
+        },
+      },
+      async (request) =>
+        action === "delete"
+          ? options.service.deleteProvider(request.params.id, context(request))
+          : options.service.setProviderEnabled(
+              request.params.id,
+              action === "enable",
+              context(request),
+            ),
+    );
+  }
   app.get(
     "/admin/v1/official-providers/:id/models",
     {
       schema: {
         operationId: adminOperation("listAdminOfficialProviderModels"),
         tags: ["official-generation"],
-        params: PathIdSchema,
+        params: ProviderIdSchema,
         response: responses,
       },
     },
@@ -112,7 +209,7 @@ export function registerAdminOfficialGenerationRoutes(
       schema: {
         operationId: adminOperation("testAdminOfficialProvider"),
         tags: ["official-generation"],
-        params: PathIdSchema,
+        params: ProviderIdSchema,
         response: responses,
       },
     },
@@ -151,17 +248,76 @@ export function registerAdminOfficialGenerationRoutes(
         operationId: adminOperation("updateAdminOfficialModel"),
         tags: ["official-generation"],
         params: PathIdSchema,
-        body: AdminUpsertOfficialModelRequestSchema,
+        body: AdminUpdateOfficialModelRequestSchema,
         response: responses,
       },
     },
     async (request) =>
       options.service.updateModel(
         request.params.id,
-        bodyRecord(request.body) as unknown as AdminUpsertOfficialModelRequest,
+        bodyRecord(request.body) as unknown as AdminUpdateOfficialModelRequest,
         context(request),
       ),
   );
+
+  app.post(
+    "/admin/v1/official-models/:id/delete",
+    {
+      bodyLimit: 1024,
+      schema: {
+        operationId: adminOperation("deleteAdminOfficialModel"),
+        tags: ["official-generation"],
+        params: Type.Object(
+          { id: Type.String({ format: "uuid" }) },
+          { additionalProperties: false },
+        ),
+        body: AdminDeleteOfficialModelRequestSchema,
+        response: responses,
+      },
+    },
+    async (request) =>
+      options.service.deleteModel(
+        request.params.id,
+        request.body,
+        context(request),
+      ),
+  );
+  for (const [action, operationId] of [
+    ["archive", "archiveAdminOfficialModel"],
+    ["restore", "restoreAdminOfficialModel"],
+  ] as const) {
+    app.post(
+      `/admin/v1/official-models/:id/${action}`,
+      {
+        bodyLimit: 1024,
+        schema: {
+          operationId: adminOperation(operationId),
+          tags: ["official-generation"],
+          params: Type.Object(
+            { id: Type.String({ format: "uuid" }) },
+            { additionalProperties: false },
+          ),
+          body: Type.Object(
+            {
+              expectedUpdatedAt: Type.String({
+                format: "date-time",
+                maxLength: 40,
+              }),
+            },
+            { additionalProperties: false },
+          ),
+          response: responses,
+        },
+      },
+      async (request) =>
+        options.service.setModelArchived(
+          request.params.id,
+          action === "archive",
+          context(request),
+          request.body.expectedUpdatedAt,
+        ),
+    );
+  }
 
   app.post(
     "/admin/v1/credit-settings",

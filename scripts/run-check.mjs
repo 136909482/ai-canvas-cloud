@@ -31,6 +31,28 @@ function runNpm(arguments_) {
   run(process.execPath, [npmExecPath, ...arguments_]);
 }
 
+function runFileCheck(script, files) {
+  if (process.platform !== "win32") {
+    runNpm(["run", script, "--", ...files]);
+    return;
+  }
+  // npm scripts use cmd.exe on Windows, where long release diffs can exceed 8191 characters.
+  const batchBudget = 6000;
+  let batch = [];
+  let length = 0;
+  for (const file of files) {
+    const argumentLength = file.length + 3;
+    if (batch.length && length + argumentLength > batchBudget) {
+      runNpm(["run", script, "--", ...batch]);
+      batch = [];
+      length = 0;
+    }
+    batch.push(file);
+    length += argumentLength;
+  }
+  if (batch.length) runNpm(["run", script, "--", ...batch]);
+}
+
 function readGitPaths(arguments_) {
   return run("git", arguments_, { capture: true })
     .split(/\r?\n/)
@@ -55,7 +77,7 @@ runNpm(["run", "test:unit"]);
 
 if (lintFiles.length > 0) {
   console.log(`Linting ${lintFiles.length} changed source file(s).`);
-  runNpm(["run", "lint:files", "--", ...lintFiles]);
+  runFileCheck("lint:files", lintFiles);
 } else {
   console.log("No changed JavaScript or TypeScript files to lint.");
 }
@@ -64,7 +86,7 @@ if (changedFiles.length > 0) {
   console.log(
     `Checking formatting for ${changedFiles.length} changed file(s).`,
   );
-  runNpm(["run", "format:files", "--", ...changedFiles]);
+  runFileCheck("format:files", changedFiles);
 } else {
   console.log("No changed files to format-check.");
 }

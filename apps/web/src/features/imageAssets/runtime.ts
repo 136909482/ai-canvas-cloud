@@ -1,4 +1,5 @@
 import { platformBridge } from "@/platform";
+import type { AssetPurpose } from "@ai-canvas-cloud/contracts";
 import {
   buildWorkspaceThumbnailPath,
   getWorkspaceAssetPathParts,
@@ -14,11 +15,16 @@ type ImageDimensions = {
 };
 
 type WorkspaceImageAssetInput = {
+  assertActive?: () => void;
+  idempotencyKey?: string;
   pathSegments: string[];
   fileName: string;
   blob: Blob;
   originalWidth?: number;
   originalHeight?: number;
+  purpose?: AssetPurpose;
+  thumbnailParentAssetId?: string;
+  libraryFolderId?: string | null;
 };
 
 type WorkspaceImageThumbnailInput = WorkspaceImageAssetInput;
@@ -142,12 +148,19 @@ export async function writeWorkspaceImageAsset(
       ? { width: originalWidth, height: originalHeight }
       : await readBlobImageDimensions(input.blob);
 
+  input.assertActive?.();
   const asset = await platformBridge.writeWorkspaceAsset({
+    idempotencyKey: input.idempotencyKey,
     pathSegments: input.pathSegments,
     fileName: input.fileName,
     blob: input.blob,
     width: original.width || undefined,
     height: original.height || undefined,
+    purpose: input.purpose ?? "image",
+    ...(input.libraryFolderId
+      ? { libraryFolderId: input.libraryFolderId }
+      : {}),
+    ...(input.purpose === "mask" ? { referenceRole: "mask" as const } : {}),
   });
 
   const enrichedAsset: WorkspaceImageAsset = {
@@ -159,8 +172,10 @@ export async function writeWorkspaceImageAsset(
   };
 
   try {
+    input.assertActive?.();
     const thumbnailMeta = await writeWorkspaceImageThumbnailAsset({
       ...input,
+      thumbnailParentAssetId: asset.assetId,
       originalWidth: original.width,
       originalHeight: original.height,
     });
@@ -194,12 +209,15 @@ export async function writeWorkspaceImageThumbnailAsset(
     };
   }
 
+  input.assertActive?.();
   const thumbnailAsset = await platformBridge.writeWorkspaceAsset({
     pathSegments: buildWorkspaceThumbnailPath(input.pathSegments),
     fileName: buildThumbnailFileName(input.fileName),
     blob: thumbnail.blob,
     assetKind: "thumbnail",
     referenceRole: "thumbnail",
+    purpose: "thumbnail",
+    thumbnailParentAssetId: input.thumbnailParentAssetId,
     width: thumbnail.width,
     height: thumbnail.height,
   });
@@ -241,7 +259,10 @@ export async function restoreWorkspaceImageThumbnailAsset(
     };
   }
 
-  if (input.asset.thumbnailRelativePath) {
+  if (
+    input.asset.thumbnailRelativePath &&
+    !input.asset.relativePath.startsWith("cloud-assets/")
+  ) {
     const restoredAsset = await platformBridge.writeWorkspaceAssetAtPath({
       relativePath: input.asset.thumbnailRelativePath,
       blob: thumbnail.blob,
@@ -274,6 +295,10 @@ export async function restoreWorkspaceImageThumbnailAsset(
     projectId: input.asset.projectId,
     assetKind: "thumbnail",
     referenceRole: "thumbnail",
+    purpose: "thumbnail",
+    thumbnailParentAssetId: input.asset.relativePath.startsWith("cloud-assets/")
+      ? input.asset.relativePath.slice("cloud-assets/".length)
+      : undefined,
     width: thumbnail.width,
     height: thumbnail.height,
   });

@@ -2,6 +2,7 @@ import type { PublicSiteConfigService } from "@ai-canvas-cloud/server/modules/ad
 import type { AnnouncementTimelineService } from "@ai-canvas-cloud/server/modules/announcements";
 import type {
   AssetCleanupService,
+  AssetLibraryService,
   AssetService,
 } from "@ai-canvas-cloud/server/modules/assets";
 import type { AuthService } from "@ai-canvas-cloud/server/modules/auth";
@@ -36,6 +37,7 @@ export interface ServerOptions {
   generationTaskRecordService?: GenerationTaskRecordService;
   officialGenerationService?: OfficialGenerationService;
   assetService?: AssetService;
+  assetLibraryService?: AssetLibraryService;
   assetCleanupService?: AssetCleanupService;
   projectGraphService?: ProjectGraphService;
   projectSnapshotService?: ProjectSnapshotService;

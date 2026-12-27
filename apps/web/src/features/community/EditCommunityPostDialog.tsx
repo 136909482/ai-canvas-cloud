@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
-import { CircleAlert, Loader2, Save, X } from "lucide-react";
+import { Loader2 } from "lucide-react";
+import { SettingsSubdialog } from "@/components/toolbar/SettingsSubdialog";
 import type { CommunityPostSummary } from "@ai-canvas-cloud/contracts";
 import { CloudApiError } from "@/api/cloudApiClient";
 import { updateCommunityPost } from "./api";
@@ -23,8 +24,7 @@ function message(error: unknown) {
 const EDIT_HINT: Record<CommunityPostSummary["status"], string | null> = {
   pending_review: "修改后保持待审核，审核通过后公开。",
   rejected: "修改后将重新提交审核。",
-  published:
-    "修改后将重新进入审核，审核通过后重新公开；审核期间该投稿暂不公开展示。",
+  published: "修改后会暂时隐藏这条投稿，重新审核通过后公开。",
   withdrawn: null,
   removed: null,
 };
@@ -49,7 +49,7 @@ export function EditCommunityPostDialog({
       const response = await updateCommunityPost(post.id, {
         title,
         tags: tags
-          .split(",")
+          .split(/[,，]/)
           .map((tag) => tag.trim())
           .filter(Boolean),
       });
@@ -63,91 +63,73 @@ export function EditCommunityPostDialog({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-[100] flex items-center justify-center bg-black/55 p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="community-edit-title"
-    >
-      <form
-        onSubmit={(event) => void submit(event)}
-        className="w-full max-w-lg overflow-hidden rounded-[10px] border border-[var(--border-subtle)] bg-[var(--panel-bg-strong)] shadow-2xl"
-      >
-        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3">
-          <h2
-            id="community-edit-title"
-            className="text-sm font-semibold text-[var(--text-primary)]"
-          >
-            编辑投稿
-          </h2>
+    <SettingsSubdialog
+      id="community-edit-title"
+      title="编辑投稿"
+      closeLabel="关闭编辑窗口"
+      description={hint}
+      initialFocus="#sc-post-title"
+      onClose={onClose}
+      busy={saving}
+      footer={
+        <>
           <button
             type="button"
+            className="sc-button"
             onClick={onClose}
-            className="rounded-md p-1.5 text-[var(--text-muted)] hover:bg-[var(--control-bg-hover)] hover:text-[var(--text-primary)]"
-            aria-label="关闭编辑窗口"
-            title="关闭编辑窗口"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-        <div className="grid gap-4 p-4">
-          <label className="block text-xs text-[var(--text-secondary)]">
-            标题
-            <input
-              required
-              maxLength={120}
-              value={title}
-              onChange={(event) => setTitle(event.target.value)}
-              className="mt-1.5 h-9 w-full rounded-[7px] border border-[var(--border-subtle)] bg-[var(--control-bg)] px-2.5 text-sm text-[var(--text-primary)] outline-none focus:border-violet-400/60"
-            />
-          </label>
-          <label className="block text-xs text-[var(--text-secondary)]">
-            标签（用逗号分隔）
-            <input
-              maxLength={200}
-              value={tags}
-              onChange={(event) => setTags(event.target.value)}
-              placeholder="例如：风景, 插画"
-              className="mt-1.5 h-9 w-full rounded-[7px] border border-[var(--border-subtle)] bg-[var(--control-bg)] px-2.5 text-sm text-[var(--text-primary)] outline-none focus:border-violet-400/60"
-            />
-          </label>
-          {hint ? (
-            <p className="text-[11px] leading-5 text-[var(--text-muted)]">
-              {hint}
-            </p>
-          ) : null}
-        </div>
-        {error ? (
-          <div
-            role="alert"
-            className="mx-4 mb-3 flex items-start gap-2 text-xs text-red-400"
-          >
-            <CircleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-            <span>{error}</span>
-          </div>
-        ) : null}
-        <div className="flex justify-end gap-2 border-t border-[var(--border-subtle)] px-4 py-3">
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-[7px] px-3 py-2 text-xs text-[var(--text-secondary)] hover:bg-[var(--control-bg-hover)]"
+            disabled={saving}
           >
             取消
           </button>
           <button
             type="submit"
+            form="sc-edit-post"
+            className="sc-button sc-primary"
             disabled={saving || !title.trim()}
-            className="inline-flex items-center gap-2 rounded-[7px] bg-violet-500 px-3 py-2 text-xs font-medium text-white hover:bg-violet-400 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            {saving ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Save className="h-3.5 w-3.5" />
-            )}
+            {saving && <Loader2 size={14} className="animate-spin" />}
             {saving ? "正在保存" : "保存修改"}
           </button>
-        </div>
+        </>
+      }
+    >
+      <form
+        id="sc-edit-post"
+        className="sc-form"
+        onSubmit={(event) => void submit(event)}
+      >
+        <label className="sc-field">
+          <span className="flex justify-between">
+            标题
+            <span aria-hidden className="text-[var(--text-muted)]">
+              {title.length} / 120
+            </span>
+          </span>
+          <input
+            required
+            id="sc-post-title"
+            className="sc-input"
+            maxLength={120}
+            value={title}
+            onChange={(event) => setTitle(event.target.value)}
+          />
+        </label>
+        <label className="sc-field">
+          标签（用逗号分隔）
+          <input
+            className="sc-input"
+            maxLength={200}
+            value={tags}
+            onChange={(event) => setTags(event.target.value)}
+            placeholder="风景，插画"
+          />
+        </label>
+        {error && (
+          <p className="sc-error" role="alert">
+            {error}
+          </p>
+        )}
       </form>
-    </div>
+    </SettingsSubdialog>
   );
 }

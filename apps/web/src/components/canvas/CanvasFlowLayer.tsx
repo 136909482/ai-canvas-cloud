@@ -13,6 +13,7 @@ import {
   ReactFlow,
   Background,
   MiniMap,
+  PanOnScrollMode,
   ViewportPortal,
   useStoreApi,
   type Connection,
@@ -67,9 +68,20 @@ const edgeTypes = {
   straight: CanvasBorderEdge,
 } satisfies EdgeTypes;
 
+// Keep connection interactions available while suppressing the preview line
+// when the user turns off node connection lines.
+const HiddenConnectionLine = () => null;
+
 const VIEWPORT_INTERACTION_RESTORE_DELAY_MS = 140;
 const NODE_DRAG_RENDER_RESTORE_DELAY_MS = 220;
 const NODE_DRAG_POSITION_EPSILON = 0.01;
+
+// MiniMap uses these content dimensions for both its SVG and viewBox.
+const MINI_MAP_STYLE: CSSProperties = {
+  boxSizing: "content-box",
+  width: 190,
+  height: 110,
+};
 
 type ResizeDimensionChange = NodeChange & {
   id: string;
@@ -378,6 +390,7 @@ function mergeQueuedSettledPositionChanges(
 }
 
 interface CanvasFlowLayerProps {
+  handToolActive: boolean;
   nodes: Node[];
   edges: Edge[];
   edgeOptions: DefaultEdgeOptions;
@@ -408,18 +421,20 @@ interface CanvasFlowLayerProps {
   shouldUseLiteRendering: boolean;
   imagePreviewCount: number;
   shouldShowAlignmentGuides: boolean;
+  shouldShowEdges: boolean;
   shouldUseInternalDrag: boolean;
   shouldCullOffscreenElements: boolean;
   shouldStabilizeViewportElements: boolean;
   shouldFitView: boolean;
   shouldShowBackground: boolean;
-  shouldShowMiniMap: boolean;
+  miniMapAvailable: boolean;
   miniMapNodeColor: string;
   miniMapSelectedNodeColor: string;
   miniMapMaskColor: string;
 }
 
 export function CanvasFlowLayer({
+  handToolActive,
   nodes,
   edges,
   edgeOptions,
@@ -438,12 +453,13 @@ export function CanvasFlowLayer({
   shouldUseLiteRendering,
   imagePreviewCount,
   shouldShowAlignmentGuides,
+  shouldShowEdges,
   shouldUseInternalDrag,
   shouldCullOffscreenElements,
   shouldStabilizeViewportElements,
   shouldFitView,
   shouldShowBackground,
-  shouldShowMiniMap,
+  miniMapAvailable,
   miniMapNodeColor,
   miniMapSelectedNodeColor,
   miniMapMaskColor,
@@ -451,6 +467,8 @@ export function CanvasFlowLayer({
   recordComponentRender("CanvasFlowLayer");
   const flowStoreApi = useStoreApi();
   const [isNodeDragging, setIsNodeDragging] = useState(false);
+  const [miniMapEnabled, setMiniMapEnabled] = useState(true);
+  const miniMapVisible = miniMapAvailable && miniMapEnabled;
   const handleBodyConnectEnd = useCanvasBodyConnection({
     onConnect,
     onConnectEnd,
@@ -468,7 +486,7 @@ export function CanvasFlowLayer({
     zoomRef: lastViewportZoomRef,
     viewportInteractingRef: isViewportInteractingRef,
     nodeDraggingRef: isNodeDraggingRef,
-    enabled: !shouldUseLiteRendering,
+    enabled: !shouldUseLiteRendering && !handToolActive,
   });
   const isNodeDragRenderingActiveRef = useRef(false);
   const [interactiveNodes, setInteractiveNodes] = useState<Node[]>(nodes);
@@ -664,6 +682,33 @@ export function CanvasFlowLayer({
     updateImagePreviewQuality(lastViewportZoomRef.current);
   }, [updateImagePreviewQuality]);
 
+  useEffect(() => {
+    const overlayRoot = canvasFlowRootRef.current?.parentElement;
+    if (!overlayRoot) return;
+
+    let restoreTimeout: number | undefined;
+    const unsubscribe = flowStoreApi.subscribe((state, previous) => {
+      // Only scale changes hide the image generation panel; panning keeps it visible.
+      if (state.transform[2] === previous.transform[2]) return;
+
+      if (restoreTimeout === undefined) {
+        overlayRoot.setAttribute("data-viewport-zooming", "");
+      } else {
+        window.clearTimeout(restoreTimeout);
+      }
+      restoreTimeout = window.setTimeout(() => {
+        restoreTimeout = undefined;
+        overlayRoot.removeAttribute("data-viewport-zooming");
+      }, VIEWPORT_INTERACTION_RESTORE_DELAY_MS);
+    });
+
+    return () => {
+      unsubscribe();
+      window.clearTimeout(restoreTimeout);
+      overlayRoot.removeAttribute("data-viewport-zooming");
+    };
+  }, [flowStoreApi]);
+
   const handleReactFlowInit = useCallback(
     (instance: ReactFlowInstance) => {
       updateImagePreviewQuality(instance.getZoom());
@@ -673,10 +718,6 @@ export function CanvasFlowLayer({
 
   const handleViewportMoveStart = useCallback(
     (_event: MouseEvent | TouchEvent | null, viewport: Viewport) => {
-      const overlayRoot = canvasFlowRootRef.current?.parentElement;
-      if (!overlayRoot?.hasAttribute("data-viewport-moving")) {
-        overlayRoot?.setAttribute("data-viewport-moving", "");
-      }
       clearViewportRestoreTimers();
       clearNodeDragRenderRestoreTimers();
       isViewportInteractingRef.current = true;
@@ -695,10 +736,6 @@ export function CanvasFlowLayer({
 
   const handleViewportMove = useCallback(
     (_event: MouseEvent | TouchEvent | null, viewport: Viewport) => {
-      const overlayRoot = canvasFlowRootRef.current?.parentElement;
-      if (!overlayRoot?.hasAttribute("data-viewport-moving")) {
-        overlayRoot?.setAttribute("data-viewport-moving", "");
-      }
       updateImagePreviewQuality(viewport.zoom, {
         allowFullQualityRestore: false,
       });
@@ -727,9 +764,6 @@ export function CanvasFlowLayer({
       clearViewportRestoreTimers();
 
       if (!isViewportInteractingRef.current) {
-        canvasFlowRootRef.current?.parentElement?.removeAttribute(
-          "data-viewport-moving",
-        );
         resumeViewportThumbnailWork();
         if (
           !isNodeDraggingRef.current &&
@@ -744,9 +778,6 @@ export function CanvasFlowLayer({
         viewportInteractionRestoreFrameRef.current =
           window.requestAnimationFrame(() => {
             isViewportInteractingRef.current = false;
-            canvasFlowRootRef.current?.parentElement?.removeAttribute(
-              "data-viewport-moving",
-            );
             resumeViewportThumbnailWork();
             updateImagePreviewQuality(lastViewportZoomRef.current);
             viewportInteractionRestoreFrameRef.current = null;
@@ -1123,9 +1154,6 @@ export function CanvasFlowLayer({
 
   useEffect(
     () => () => {
-      canvasFlowRootRef.current?.parentElement?.removeAttribute(
-        "data-viewport-moving",
-      );
       clearViewportRestoreTimers();
       resumeViewportThumbnailWork();
       clearCanvasImagePreviewCache();
@@ -1190,12 +1218,13 @@ export function CanvasFlowLayer({
   const displayEdges = useMemo(
     () =>
       edges.map((edge) =>
+        !shouldShowEdges ||
         inlineImageResultIds.has(edge.source) ||
         inlineImageResultIds.has(edge.target)
           ? { ...edge, hidden: true }
           : edge,
       ),
-    [edges, inlineImageResultIds],
+    [edges, inlineImageResultIds, shouldShowEdges],
   );
 
   return (
@@ -1211,7 +1240,9 @@ export function CanvasFlowLayer({
         edges={displayEdges}
         defaultEdgeOptions={edgeOptions}
         edgeTypes={edgeTypes}
-        connectionLineComponent={CanvasBorderConnectionLine}
+        connectionLineComponent={
+          shouldShowEdges ? CanvasBorderConnectionLine : HiddenConnectionLine
+        }
         nodeTypes={nodeTypes}
         onNodesChange={handleNodesChange}
         onEdgesChange={onEdgesChange}
@@ -1231,12 +1262,17 @@ export function CanvasFlowLayer({
         defaultViewport={{ x: 0, y: 0, zoom: 0.8 }}
         fitView={shouldFitView}
         fitViewOptions={{ padding: 0.2, maxZoom: 0.8 }}
-        selectionOnDrag
-        panOnDrag={[1, 2]}
+        selectionOnDrag={!handToolActive}
+        panOnDrag={handToolActive ? [0, 1, 2] : [1, 2]}
+        panOnScroll
+        panOnScrollMode={PanOnScrollMode.Vertical}
+        zoomOnScroll={false}
+        // React Flow handles Ctrl + wheel through its pinch zoom path.
+        zoomOnPinch
         connectionRadius={CANVAS_CONNECTION_RADIUS}
         elevateNodesOnSelect={false}
         onlyRenderVisibleElements={shouldCullReactFlowElements}
-        className={`bg-[var(--canvas-bg)] ${shouldStabilizeViewportElements ? "canvas-image-heavy-stable" : ""}`}
+        className={`bg-[var(--canvas-bg)] ${handToolActive ? "canvas-hand-tool" : ""} ${shouldStabilizeViewportElements ? "canvas-image-heavy-stable" : ""}`}
         onPaneContextMenu={onPaneContextMenu}
         onDragOver={onDragOver}
         onDrop={onDrop}
@@ -1244,10 +1280,16 @@ export function CanvasFlowLayer({
         {shouldShowBackground ? (
           <Background color="var(--flow-grid)" gap={28} size={1.6} />
         ) : null}
-        <ViewportControls onBeforeHistoryAction={flushNodeDragSettledChanges} />
-        {shouldShowMiniMap ? (
+        <ViewportControls
+          onBeforeHistoryAction={flushNodeDragSettledChanges}
+          miniMapAvailable={miniMapAvailable}
+          miniMapVisible={miniMapVisible}
+          onToggleMiniMap={() => setMiniMapEnabled((enabled) => !enabled)}
+        />
+        {miniMapVisible ? (
           <MiniMap
-            className="!right-5 !bottom-5 !h-28 !w-48 !overflow-hidden !rounded-lg !border !border-[var(--border-subtle)] !bg-[var(--panel-bg)] !shadow-[var(--shadow-panel)] !backdrop-blur-xl [&_.react-flow__minimap-mask]:!rx-2 [&_.react-flow__minimap-mask]:!ry-2 [&_.react-flow__minimap-node]:!stroke-[var(--border-subtle)] [&_svg]:!h-full [&_svg]:!w-full"
+            style={MINI_MAP_STYLE}
+            className="!right-5 !bottom-5 !overflow-hidden !rounded-lg !border !border-[var(--border-subtle)] !bg-[var(--panel-bg)] !shadow-[var(--shadow-panel)] !backdrop-blur-xl [&_.react-flow__minimap-mask]:!rx-2 [&_.react-flow__minimap-mask]:!ry-2 [&_.react-flow__minimap-node]:!stroke-[var(--border-subtle)]"
             nodeColor={(node) =>
               node.selected ? miniMapSelectedNodeColor : miniMapNodeColor
             }

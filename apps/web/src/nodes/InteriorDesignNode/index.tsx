@@ -70,7 +70,7 @@ import { useHistoryStore } from "@/store/useHistoryStore";
 import type { AppNodeProps } from "@/types";
 import { themeClasses } from "@/styles/themeClasses";
 import { InlineSelect } from "../InlineSelect";
-import { NodeDeleteButton, NodeHeader, NodeResizerPreset } from "../nodeShell";
+import { NodeHeader, NodeResizerPreset } from "../nodeShell";
 import { getNodeShellClassName } from "../nodeShellClassName";
 
 type Props = AppNodeProps<"interiorDesignNode">;
@@ -270,17 +270,13 @@ export const InteriorDesignNode = memo(function InteriorDesignNode({
   data,
   selected,
 }: Props) {
-  const {
-    updateInteriorDesignConfig,
-    materializeInteriorDesignPrompt,
-    deleteNode,
-  } = useCanvasStore(
-    useShallow((state) => ({
-      updateInteriorDesignConfig: state.updateInteriorDesignConfig,
-      materializeInteriorDesignPrompt: state.materializeInteriorDesignPrompt,
-      deleteNode: state.deleteNode,
-    })),
-  );
+  const { updateInteriorDesignConfig, materializeInteriorDesignPrompt } =
+    useCanvasStore(
+      useShallow((state) => ({
+        updateInteriorDesignConfig: state.updateInteriorDesignConfig,
+        materializeInteriorDesignPrompt: state.materializeInteriorDesignPrompt,
+      })),
+    );
   const runTracked = useHistoryStore((state) => state.runTracked);
   const config = data.config;
   const [step, setStep] = useState(0);
@@ -437,12 +433,6 @@ export const InteriorDesignNode = memo(function InteriorDesignNode({
           minHeight={520}
           maxHeight={720}
           hideVisuals
-        />
-        <NodeDeleteButton
-          id={id}
-          selected={selected}
-          ariaLabel="删除室内设计节点"
-          onDelete={() => deleteNode(id)}
         />
         <NodeHeader
           icon={<Home className="h-3.5 w-3.5 text-[var(--text-muted)]" />}

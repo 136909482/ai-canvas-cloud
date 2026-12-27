@@ -13,6 +13,12 @@ import type {
 } from "@ai-canvas-cloud/contracts";
 import type { DbPool, DbClient } from "../../db/postgres.js";
 import { AuthServiceError } from "../auth/service.js";
+import {
+  associateCompletedThumbnail,
+  enrollCompletedLibraryImages,
+  lockLibraryAssets,
+  validateThumbnailParent,
+} from "./libraryEnrollment.js";
 import type { ProjectActor } from "../projects/service.js";
 import {
   createWorkspaceAuthorizationService,
@@ -87,7 +93,7 @@ export interface AssetObjectStorage {
     mimeType: string;
     byteSize: number;
     expiresInSeconds: number;
-  }) => Promise<AssetUploadResponse["directUpload"]>;
+  }) => Promise<NonNullable<AssetUploadResponse["directUpload"]>>;
   createPresignedDownload: (input: {
     objectKey: string;
     expiresInSeconds: number;
@@ -100,6 +106,7 @@ export interface AssetObjectStorage {
 }
 
 export interface MaterializeMigrationAssetInput {
+  libraryPurpose?: string;
   workspaceId: string;
   projectId: string;
   createdByUserId: string;
@@ -109,6 +116,7 @@ export interface MaterializeMigrationAssetInput {
 }
 
 export interface ReusableMigrationAssetInput {
+  libraryPurpose?: string;
   workspaceId: string;
   sha256: string;
   byteSize: number;
@@ -127,13 +135,20 @@ export async function findReusableCompletedMigrationAsset(
         AND sha256 = $2
         AND byte_size = $3
         AND mime_type = $4
+        AND library_purpose IN ($5, 'legacy')
         AND status = 'completed'
         AND deleted_at IS NULL
-      ORDER BY created_at, id
+      ORDER BY (library_purpose = $5) DESC, created_at, id
       LIMIT 1
       FOR SHARE
     `,
-    [input.workspaceId, input.sha256, input.byteSize, input.mimeType],
+    [
+      input.workspaceId,
+      input.sha256,
+      input.byteSize,
+      input.mimeType,
+      input.libraryPurpose ?? "legacy",
+    ],
   );
   return result.rows[0]?.id ?? null;
 }
@@ -146,9 +161,9 @@ export async function materializeMigrationAsset(
     `
       INSERT INTO assets (
         id, workspace_id, origin_project_id, created_by_user_id, object_key,
-        original_file_name, mime_type, byte_size, sha256, width, height, asset_kind, status
+        original_file_name, mime_type, byte_size, sha256, width, height, asset_kind, status, library_purpose
       ) VALUES (
-        COALESCE($1::uuid, gen_random_uuid()), $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'completed'
+        COALESCE($1::uuid, gen_random_uuid()), $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'completed', $13
       )
       RETURNING id::text
     `,
@@ -165,6 +180,7 @@ export async function materializeMigrationAsset(
       input.asset.width,
       input.asset.height,
       input.asset.assetKind,
+      input.libraryPurpose ?? "legacy",
     ],
   );
   if (!result.rows[0]) {
@@ -190,6 +206,10 @@ interface AssetRow {
 }
 
 interface AssetUploadRow extends AssetRow {
+  asset_deleted_at: Date | string | null;
+  library_purpose: string;
+  thumbnail_parent_asset_id: string | null;
+  library_folder_id: string | null;
   upload_id: string;
   original_file_name: string;
   expected_mime_type: string;
@@ -329,6 +349,46 @@ export function validateCreateAssetUploadRequest(
     return validationError("referenceRole is not allowed");
   }
 
+  if (
+    input.purpose !== undefined &&
+    !["image", "mask", "thumbnail", "preview", "video"].includes(input.purpose)
+  ) {
+    return validationError("purpose is not allowed");
+  }
+  const inferredPurpose =
+    referenceRole === "mask"
+      ? "mask"
+      : assetKind === "thumbnail" ||
+          assetKind === "preview" ||
+          assetKind === "video"
+        ? assetKind
+        : undefined;
+  if (
+    input.purpose !== undefined &&
+    inferredPurpose &&
+    input.purpose !== inferredPurpose
+  ) {
+    return validationError("purpose conflicts with assetKind or referenceRole");
+  }
+  const purpose = input.purpose ?? inferredPurpose;
+  if (purpose && (purpose === "video") !== mimeType.startsWith("video/")) {
+    return validationError("purpose conflicts with mimeType");
+  }
+  const thumbnailParentAssetId =
+    input.thumbnailParentAssetId == null
+      ? null
+      : validateAssetId(input.thumbnailParentAssetId);
+  if (thumbnailParentAssetId && purpose !== "thumbnail")
+    return validationError("Only thumbnails accept a parent asset");
+  const libraryFolderId =
+    input.libraryFolderId == null
+      ? null
+      : validateAssetId(input.libraryFolderId);
+  if (libraryFolderId && (purpose !== "image" || input.projectId))
+    return validationError(
+      "Only standalone image uploads accept a library folder",
+    );
+
   return {
     projectId: normalizeOptionalProjectId(input.projectId),
     originalFileName,
@@ -339,6 +399,9 @@ export function validateCreateAssetUploadRequest(
     height: normalizeOptionalPositiveInteger(input.height, "height"),
     assetKind,
     ...(referenceRole === undefined ? {} : { referenceRole }),
+    ...(purpose === undefined ? {} : { purpose }),
+    ...(thumbnailParentAssetId ? { thumbnailParentAssetId } : {}),
+    ...(libraryFolderId ? { libraryFolderId } : {}),
     idempotencyKey: requireTrimmedString(
       input.idempotencyKey,
       "idempotencyKey",
@@ -424,7 +487,11 @@ function assertExistingUploadMatchesRequest(
     row.expected_mime_type !== request.mimeType ||
     Number(row.expected_byte_size) !== request.byteSize ||
     row.expected_sha256 !== (request.sha256 ?? null) ||
-    row.asset_kind !== request.assetKind;
+    row.asset_kind !== request.assetKind ||
+    row.library_purpose !== (request.purpose ?? "legacy") ||
+    row.thumbnail_parent_asset_id !==
+      (request.thumbnailParentAssetId ?? null) ||
+    (row.library_folder_id ?? null) !== (request.libraryFolderId ?? null);
 
   if (mismatched) {
     throw new AuthServiceError({
@@ -435,8 +502,16 @@ function assertExistingUploadMatchesRequest(
     });
   }
 
+  if (row.asset_deleted_at || row.asset_status === "deleted") {
+    return resourceNotFound("Asset is no longer available");
+  }
+  if (row.upload_status === "completed" && row.asset_status === "completed") {
+    return;
+  }
+
   if (
     row.upload_status !== "pending" ||
+    row.asset_status !== "pending" ||
     new Date(row.expires_at).getTime() <= Date.now()
   ) {
     throw new AuthServiceError({
@@ -448,6 +523,9 @@ function assertExistingUploadMatchesRequest(
 }
 
 function assertUploadCanBeCompleted(row: AssetUploadRow) {
+  if (row.asset_deleted_at || row.asset_status === "deleted") {
+    return resourceNotFound("Asset is no longer available");
+  }
   if (row.upload_status === "completed" && row.asset_status === "completed") {
     return "completed" as const;
   }
@@ -593,6 +671,9 @@ async function findUploadByIdempotencyKey(
         au.expected_byte_size,
         au.expected_sha256,
         au.asset_kind,
+        a.library_purpose,
+        au.thumbnail_parent_asset_id,
+        au.library_folder_id,
         au.status AS upload_status,
         au.expires_at,
         au.created_at AS upload_created_at,
@@ -602,6 +683,7 @@ async function findUploadByIdempotencyKey(
         a.width,
         a.height,
         a.status AS asset_status,
+        a.deleted_at AS asset_deleted_at,
         a.created_at AS asset_created_at,
         a.updated_at AS asset_updated_at,
         a.object_key
@@ -633,6 +715,9 @@ async function findUploadById(
         au.expected_byte_size,
         au.expected_sha256,
         au.asset_kind,
+        a.library_purpose,
+        au.thumbnail_parent_asset_id,
+        au.library_folder_id,
         au.status AS upload_status,
         au.expires_at,
         au.created_at AS upload_created_at,
@@ -642,6 +727,7 @@ async function findUploadById(
         a.width,
         a.height,
         a.status AS asset_status,
+        a.deleted_at AS asset_deleted_at,
         a.created_at AS asset_created_at,
         a.updated_at AS asset_updated_at,
         a.object_key
@@ -734,6 +820,9 @@ async function markUploadCompleted(
         COALESCE(uu.expected_byte_size, lu.expected_byte_size) AS expected_byte_size,
         COALESCE(uu.expected_sha256, lu.expected_sha256) AS expected_sha256,
         COALESCE(uu.asset_kind, lu.asset_kind) AS asset_kind,
+        a.library_purpose,
+        lu.thumbnail_parent_asset_id,
+        lu.library_folder_id,
         COALESCE(uu.status, lu.status) AS upload_status,
         COALESCE(uu.expires_at, lu.expires_at) AS expires_at,
         COALESCE(uu.created_at, lu.created_at) AS upload_created_at,
@@ -743,6 +832,7 @@ async function markUploadCompleted(
         COALESCE(ua.width, a.width) AS width,
         COALESCE(ua.height, a.height) AS height,
         COALESCE(ua.status, a.status) AS asset_status,
+        a.deleted_at AS asset_deleted_at,
         COALESCE(ua.created_at, a.created_at) AS asset_created_at,
         COALESCE(ua.updated_at, a.updated_at) AS asset_updated_at,
         COALESCE(ua.object_key, a.object_key) AS object_key
@@ -842,18 +932,30 @@ export function createPostgresAssetService(
         await client.query("BEGIN");
         await lockWorkspaceStorageQuota(client, actor.workspaceId);
 
-        const existing = await findUploadByIdempotencyKey(
+        let existing = await findUploadByIdempotencyKey(
           client,
           actor.workspaceId,
           request.idempotencyKey,
         );
         if (existing) {
+          await lockLibraryAssets(client, actor.workspaceId, [
+            existing.asset_id,
+          ]);
+          existing = await findUploadByIdempotencyKey(
+            client,
+            actor.workspaceId,
+            request.idempotencyKey,
+          );
+          if (!existing) return resourceNotFound("Asset upload not found");
           assertExistingUploadMatchesRequest(existing, request);
           await client.query("COMMIT");
           return {
             upload: toUploadSummary(existing),
             asset: toAssetSummary(existing),
-            directUpload: await createDirectUpload(existing),
+            directUpload:
+              existing.upload_status === "completed"
+                ? null
+                : await createDirectUpload(existing),
           };
         }
 
@@ -862,6 +964,24 @@ export function createPostgresAssetService(
           request.projectId,
           actor.workspaceId,
         );
+        if (request.libraryFolderId) {
+          const target = await client.query(
+            `SELECT f.id FROM asset_library_folders f JOIN workspaces w ON w.id=f.workspace_id AND w.type='personal' WHERE f.workspace_id=$1 AND f.id=$2 AND f.deleted_at IS NULL`,
+            [actor.workspaceId, request.libraryFolderId],
+          );
+          if (!target.rowCount)
+            return resourceNotFound("Library folder not found");
+        }
+        if (request.thumbnailParentAssetId) {
+          await lockLibraryAssets(client, actor.workspaceId, [
+            request.thumbnailParentAssetId,
+          ]);
+          await validateThumbnailParent(
+            client,
+            actor.workspaceId,
+            request.thumbnailParentAssetId,
+          );
+        }
         assertWorkspaceStorageCapacity(
           await readWorkspaceStorageUsage(client, actor.workspaceId),
           request.byteSize,
@@ -893,9 +1013,10 @@ export function createPostgresAssetService(
                 width,
                 height,
                 asset_kind,
-                status
+                status,
+                library_purpose
               ) VALUES (
-                $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'pending'
+                $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'pending', $16
               )
               RETURNING *
             ),
@@ -914,9 +1035,11 @@ export function createPostgresAssetService(
                 asset_kind,
                 idempotency_key,
                 status,
-                expires_at
+                expires_at,
+                thumbnail_parent_asset_id,
+                library_folder_id
               ) VALUES (
-                $13, $2, $3, $1, $4, $5, $6, $7, $8, $9, $12, $14, 'pending', $15
+                $13, $2, $3, $1, $4, $5, $6, $7, $8, $9, $12, $14, 'pending', $15, $17, $18
               )
               RETURNING *
             )
@@ -929,6 +1052,9 @@ export function createPostgresAssetService(
               iu.expected_byte_size,
               iu.expected_sha256,
               iu.asset_kind,
+              ia.library_purpose,
+              iu.thumbnail_parent_asset_id,
+              iu.library_folder_id,
               iu.status AS upload_status,
               iu.expires_at,
               iu.created_at AS upload_created_at,
@@ -938,6 +1064,7 @@ export function createPostgresAssetService(
               ia.width,
               ia.height,
               ia.status AS asset_status,
+              ia.deleted_at AS asset_deleted_at,
               ia.created_at AS asset_created_at,
               ia.updated_at AS asset_updated_at,
               ia.object_key
@@ -960,6 +1087,9 @@ export function createPostgresAssetService(
             uploadId,
             request.idempotencyKey,
             expiresAt,
+            request.purpose ?? "legacy",
+            request.thumbnailParentAssetId ?? null,
+            request.libraryFolderId ?? null,
           ],
         );
         const row = result.rows[0];
@@ -1009,6 +1139,20 @@ export function createPostgresAssetService(
 
       try {
         await client.query("BEGIN");
+        await lockWorkspaceStorageQuota(client, actor.workspaceId);
+        await lockLibraryAssets(client, actor.workspaceId, [
+          before.asset_id,
+          ...(before.thumbnail_parent_asset_id
+            ? [before.thumbnail_parent_asset_id]
+            : []),
+        ]);
+        const current = await findUploadById(
+          client,
+          actor.workspaceId,
+          normalizedUploadId,
+        );
+        if (!current) return resourceNotFound("Asset upload not found");
+        const currentState = assertUploadCanBeCompleted(current);
         const row = await markUploadCompleted(
           client,
           actor.workspaceId,
@@ -1018,6 +1162,21 @@ export function createPostgresAssetService(
         if (!row) {
           return resourceNotFound("Asset upload not found");
         }
+
+        if (currentState === "pending" && row.thumbnail_parent_asset_id) {
+          await associateCompletedThumbnail(
+            client,
+            actor.workspaceId,
+            row.asset_id,
+            row.thumbnail_parent_asset_id,
+          );
+        }
+        await enrollCompletedLibraryImages(
+          client,
+          actor.workspaceId,
+          [row.asset_id],
+          { folderId: row.library_folder_id },
+        );
 
         await client.query("COMMIT");
 

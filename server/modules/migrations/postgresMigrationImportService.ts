@@ -24,6 +24,16 @@ import type { DbClient, DbPool } from "../../db/postgres.js";
 import { withTransaction } from "../../db/postgres.js";
 import { AuthServiceError } from "../auth/service.js";
 import {
+  associateCompletedThumbnail,
+  enrollCompletedLibraryImages,
+  lockLibraryAssets,
+} from "../assets/libraryEnrollment.js";
+import {
+  importedAssetPurpose,
+  importedAssetRoles,
+  importedThumbnailPairs,
+} from "../assets/libraryImport.js";
+import {
   findReusableCompletedMigrationAsset,
   materializeMigrationAsset,
   type MaterializeMigrationAssetInput,
@@ -999,6 +1009,38 @@ export function createPostgresMigrationImportService(
 
         const assetIds = new Map<string, string>();
         const assetPaths = new Map<string, string>();
+        const plannedIds = new Map(
+          current.asset_manifest_json.assets.map((asset) => [
+            asset.logicalAssetId,
+            randomUUID(),
+          ]),
+        );
+        const plannedPaths = new Map(
+          current.asset_manifest_json.assets.map((asset) => [
+            asset.filePath,
+            plannedIds.get(asset.logicalAssetId)!,
+          ]),
+        );
+        const purposeNodes = rewriteMigrationGraph(
+          current.graph_json,
+          plannedIds,
+          plannedPaths,
+        ).nodes;
+        if (current.checkpoint_json) {
+          const packageCheckpoint =
+            current.checkpoint_json as unknown as MigrationPackageCheckpoint;
+          purposeNodes.push(
+            ...rewriteMigrationGraph(
+              {
+                ...current.graph_json,
+                nodes: packageCheckpoint.record.canvas.nodes,
+              },
+              plannedIds,
+              plannedPaths,
+            ).nodes,
+          );
+        }
+        const roles = importedAssetRoles(purposeNodes);
         for (const upload of uploadResult.rows) {
           const asset = current.asset_manifest_json.assets.find(
             (candidate) => candidate.logicalAssetId === upload.logical_asset_id,
@@ -1015,6 +1057,10 @@ export function createPostgresMigrationImportService(
                 "Migration asset upload metadata no longer matches the import manifest",
             });
           }
+          const libraryPurpose = importedAssetPurpose(
+            asset,
+            roles.get(plannedIds.get(asset.logicalAssetId)!) ?? new Set(),
+          );
           const reusableAssetId = await findReusableCompletedMigrationAsset(
             client,
             {
@@ -1022,6 +1068,7 @@ export function createPostgresMigrationImportService(
               sha256: asset.sha256,
               byteSize: asset.byteSize,
               mimeType: asset.mimeType,
+              libraryPurpose,
             },
           );
           const materialized =
@@ -1032,7 +1079,14 @@ export function createPostgresMigrationImportService(
               createdByUserId: actor.userId,
               objectKey: upload.object_key,
               asset,
+              libraryPurpose,
             } satisfies MaterializeMigrationAssetInput));
+          if (reusableAssetId && libraryPurpose !== "legacy") {
+            await client.query(
+              `UPDATE assets SET library_purpose=$3 WHERE workspace_id=$1 AND id=$2 AND library_purpose='legacy'`,
+              [actor.workspaceId, materialized, libraryPurpose],
+            );
+          }
           assetIds.set(asset.logicalAssetId, materialized);
           assetPaths.set(asset.filePath, materialized);
           await client.query(
@@ -1059,6 +1113,32 @@ export function createPostgresMigrationImportService(
           assetPaths,
           identityMaps,
         );
+        const libraryNodes = [...rewritten.nodes];
+        if (current.checkpoint_json) {
+          const packageCheckpoint =
+            current.checkpoint_json as unknown as MigrationPackageCheckpoint;
+          libraryNodes.push(
+            ...rewriteMigrationGraph(
+              {
+                ...current.graph_json,
+                nodes: packageCheckpoint.record.canvas.nodes,
+              },
+              assetIds,
+              assetPaths,
+            ).nodes,
+          );
+        }
+        await lockLibraryAssets(client, actor.workspaceId, [
+          ...assetIds.values(),
+        ]);
+        for (const pair of importedThumbnailPairs(libraryNodes)) {
+          await associateCompletedThumbnail(
+            client,
+            actor.workspaceId,
+            pair.childId,
+            pair.parentId,
+          );
+        }
         const operations: ProjectGraphOperation[] = [
           ...rewritten.nodes.map(
             (node) => ({ type: "upsertNode", node }) as ProjectGraphOperation,
@@ -1078,6 +1158,9 @@ export function createPostgresMigrationImportService(
           replaceExisting: strategy === "replace",
           idempotencyKey: `migration:${importId}`,
         });
+        await enrollCompletedLibraryImages(client, actor.workspaceId, [
+          ...assetIds.values(),
+        ]);
 
         let checkpoint: MigrationImportCommitResponse["checkpoint"] = null;
         if (current.checkpoint_json) {

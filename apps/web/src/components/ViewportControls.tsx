@@ -3,8 +3,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Panel, useReactFlow, useViewport } from "@xyflow/react";
 import {
   AlignHorizontalJustifyCenter,
+  GitBranch,
   Grid3X3,
   Keyboard,
+  Map as MapIcon,
   Moon,
   Redo2,
   Sun,
@@ -68,10 +70,16 @@ function formatZoomLabel(zoom: number) {
 
 interface ViewportControlsProps {
   onBeforeHistoryAction?: () => void;
+  miniMapAvailable: boolean;
+  miniMapVisible: boolean;
+  onToggleMiniMap: () => void;
 }
 
 export function ViewportControls({
   onBeforeHistoryAction,
+  miniMapAvailable,
+  miniMapVisible,
+  onToggleMiniMap,
 }: ViewportControlsProps) {
   const [showZoomMenu, setShowZoomMenu] = useState(false);
   const [showShortcutMenu, setShowShortcutMenu] = useState(false);
@@ -90,6 +98,9 @@ export function ViewportControls({
   );
   const alignmentGuidesEnabled = useSettingsStore(
     (state) => state.config.storage.alignmentGuidesEnabled,
+  );
+  const canvasEdgesEnabled = useSettingsStore(
+    (state) => state.config.storage.canvasEdgesEnabled,
   );
   const updateStorageSettings = useSettingsStore(
     (state) => state.updateStorageSettings,
@@ -362,6 +373,41 @@ export function ViewportControls({
           tooltipPlacement="top"
           className={`${ICON_BUTTON_CLASS} ${alignmentGuidesEnabled ? ACTIVE_ICON_BUTTON_CLASS : ""}`}
           icon={<AlignHorizontalJustifyCenter className="h-3 w-3" />}
+        />
+        <TooltipIconButton
+          label={canvasEdgesEnabled ? "隐藏节点连接线" : "显示节点连接线"}
+          onClick={() => {
+            setShowZoomMenu(false);
+            setShowShortcutMenu(false);
+            void updateStorageSettings({
+              canvasEdgesEnabled: !canvasEdgesEnabled,
+            }).catch(() => undefined);
+          }}
+          pressed={canvasEdgesEnabled}
+          testId="toggle-canvas-edges-button"
+          tooltipPlacement="top"
+          className={`${ICON_BUTTON_CLASS} ${canvasEdgesEnabled ? ACTIVE_ICON_BUTTON_CLASS : ""}`}
+          icon={<GitBranch className="h-3 w-3" />}
+        />
+        <TooltipIconButton
+          label={
+            !miniMapAvailable
+              ? "当前画布已自动隐藏小地图"
+              : miniMapVisible
+                ? "隐藏小地图"
+                : "显示小地图"
+          }
+          onClick={() => {
+            setShowZoomMenu(false);
+            setShowShortcutMenu(false);
+            onToggleMiniMap();
+          }}
+          disabled={!miniMapAvailable}
+          pressed={miniMapVisible}
+          testId="toggle-minimap-button"
+          tooltipPlacement="top"
+          className={`${ICON_BUTTON_CLASS} disabled:opacity-40 ${miniMapVisible ? ACTIVE_ICON_BUTTON_CLASS : ""}`}
+          icon={<MapIcon className="h-3 w-3" />}
         />
       </div>
     </Panel>

@@ -447,47 +447,36 @@ export function moveVisualGroupMembers(
   nextNodes: Node[],
   changes: NodeChange[],
 ) {
-  const resizingNodeIds = new Set(
-    changes
-      .filter(
-        (change): change is NodeChange & { type: "dimensions"; id: string } =>
-          "id" in change && change.type === "dimensions",
-      )
-      .map((change) => change.id),
-  );
-  const movedGroupChanges = changes.filter(
-    (
-      change,
-    ): change is NodeChange & {
-      type: "position";
-      id: string;
-      dragging?: boolean;
-    } => "id" in change && change.type === "position",
-  );
+  const resizingNodeIds = new Set<string>();
+  const positions = new Map<
+    string,
+    Extract<NodeChange, { type: "position" }>
+  >();
+  for (const change of changes) {
+    if (change.type === "dimensions") {
+      resizingNodeIds.add(change.id);
+      activeGroupDragMemberIdsByGroupId.delete(change.id);
+    } else if (change.type === "position") {
+      // Queued pointer frames already resolve to one final position per node.
+      positions.set(change.id, change);
+    }
+  }
 
-  if (movedGroupChanges.length === 0) {
+  if (positions.size === 0) {
     return nextNodes;
   }
 
-  const changedNodeIds = new Set(movedGroupChanges.map((change) => change.id));
   let movedNodes = nextNodes;
+  for (const previousGroupNode of previousNodes) {
+    if (previousGroupNode.type !== "groupNode") continue;
 
-  for (const change of movedGroupChanges) {
-    const previousGroupNode = previousNodes.find(
+    const change = positions.get(previousGroupNode.id);
+    if (!change || resizingNodeIds.has(change.id)) continue;
+
+    const nextGroupNode = nextNodes.find(
       (node) => node.id === change.id && node.type === "groupNode",
     );
-    const nextGroupNode = movedNodes.find(
-      (node) => node.id === change.id && node.type === "groupNode",
-    );
-
-    if (!previousGroupNode || !nextGroupNode) {
-      continue;
-    }
-
-    if (resizingNodeIds.has(change.id)) {
-      activeGroupDragMemberIdsByGroupId.delete(change.id);
-      continue;
-    }
+    if (!nextGroupNode) continue;
 
     const deltaX = nextGroupNode.position.x - previousGroupNode.position.x;
     const deltaY = nextGroupNode.position.y - previousGroupNode.position.y;
@@ -506,7 +495,7 @@ export function moveVisualGroupMembers(
     }
 
     movedNodes = movedNodes.map((node) => {
-      if (!memberIds.has(node.id) || changedNodeIds.has(node.id)) {
+      if (!memberIds.has(node.id) || positions.has(node.id)) {
         return node;
       }
 
@@ -528,10 +517,12 @@ export function moveVisualGroupMembers(
 }
 
 export function applyVisualNodeChanges(nodes: Node[], changes: NodeChange[]) {
-  return changes.reduce((currentNodes, change) => {
-    const nextNodes = applyNodeChanges([change], currentNodes);
-    return moveVisualGroupMembers(currentNodes, nextNodes, [change]);
-  }, nodes);
+  if (changes.length === 0) return nodes;
+
+  // Resizing from the left or top changes both origin and size in one batch.
+  // Splitting them would incorrectly translate the group's contents.
+  const nextNodes = applyNodeChanges(changes, nodes);
+  return moveVisualGroupMembers(nodes, nextNodes, changes);
 }
 
 export function getDescendantNodeIds(nodes: Node[], rootIds: Set<string>) {

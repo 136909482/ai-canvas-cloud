@@ -1,26 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { Check, ChevronDown, LoaderCircle, RefreshCw } from "lucide-react";
 import {
-  AlertTriangle,
-  Check,
-  ChevronDown,
-  CircleHelp,
-  Image as ImageIcon,
-  LayoutGrid,
-  LoaderCircle,
-  MessageSquareText,
-  Plus,
-  RefreshCw,
-  Search,
-  Video,
-  X,
-} from "lucide-react";
-import {
-  cx,
+  MODEL_TABS,
   type DraftProviderProfile,
 } from "@/components/toolbar/settingsModel";
+import { SettingsSubdialog } from "@/components/toolbar/SettingsSubdialog";
+import {
+  SettingsEmpty,
+  SettingsSearch,
+} from "@/components/toolbar/SettingsLayout";
 import { ModelOptionIcon } from "@/components/icons/ModelOptionIcon";
-import { useDialogFocus } from "@/hooks/useDialogFocus";
+
 import type { ModelCategory, ModelEntry } from "@/types";
 import { validateProviderProfileDraft } from "./providerConfig";
 import {
@@ -55,51 +45,7 @@ export interface ProviderModelImportDialogProps {
   }) => Promise<void>;
 }
 
-const CATEGORY_META = {
-  chat: {
-    label: "Chat",
-    Icon: MessageSquareText,
-    className: "border-violet-400/25 bg-violet-400/10 text-violet-300",
-  },
-  image: {
-    label: "图片",
-    Icon: ImageIcon,
-    className: "border-violet-400/25 bg-violet-400/10 text-violet-300",
-  },
-  video: {
-    label: "视频",
-    Icon: Video,
-    className: "border-violet-400/25 bg-violet-400/10 text-violet-300",
-  },
-};
-
-const CATEGORY_ORDER: ModelCategory[] = ["chat", "image", "video"];
 type CategoryFilter = "all" | ModelCategory;
-
-const CATEGORY_FILTERS: Array<{
-  value: CategoryFilter;
-  label: string;
-  Icon: typeof LayoutGrid;
-}> = [
-  { value: "all", label: "全部", Icon: LayoutGrid },
-  ...CATEGORY_ORDER.map((category) => ({
-    value: category,
-    label: CATEGORY_META[category].label,
-    Icon: CATEGORY_META[category].Icon,
-  })),
-];
-
-function getExistingModelIds(
-  draft: DraftProviderProfile | null,
-  entries: readonly ModelEntry[],
-) {
-  if (!draft) return new Set<string>();
-  return new Set(
-    entries
-      .filter((entry) => entry.providerProfileId === draft.id)
-      .map((entry) => entry.modelId),
-  );
-}
 
 export function ProviderModelImportDialog({
   open,
@@ -120,16 +66,12 @@ export function ProviderModelImportDialog({
     ReadonlySet<ModelCategory>
   >(() => new Set());
   const [phase, setPhase] = useState<"idle" | "loading" | "ready">("idle");
-  const [savingModelId, setSavingModelId] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [selection, setSelection] = useState<ReadonlySet<string>>(new Set());
+  const [notice, setNotice] = useState("");
   const discoveryController = useRef(new ProviderModelsDiscoveryController());
   const abortController = useRef<AbortController | null>(null);
   const wasOpen = useRef(false);
-
-  const dialogRef = useDialogFocus<HTMLDivElement>(
-    open,
-    onClose,
-    "[data-autofocus]",
-  );
 
   const requestDiscovery = useCallback(async () => {
     if (!draft) return;
@@ -143,6 +85,8 @@ export function ProviderModelImportDialog({
     abortController.current?.abort();
     const controller = new AbortController();
     abortController.current = controller;
+    setSelection(new Set());
+    setNotice("");
     setPhase("loading");
     setError(null);
 
@@ -166,12 +110,20 @@ export function ProviderModelImportDialog({
       return;
     }
 
-    const existingIds = getExistingModelIds(draft, existingEntries);
+    const existingCategories = new Map(
+      existingEntries
+        .filter((entry) => entry.providerProfileId === draft.id)
+        .map((entry) => [entry.modelId, entry.category]),
+    );
     setItems(
       response.models.map((model) => ({
         ...model,
-        category: model.suggestedCategory,
-        alreadyImported: existingIds.has(model.modelId),
+        category:
+          draft.protocol === "custom-http-image-v1"
+            ? "image"
+            : (existingCategories.get(model.modelId) ??
+              model.suggestedCategory),
+        alreadyImported: existingCategories.has(model.modelId),
       })),
     );
     setResult({
@@ -201,7 +153,9 @@ export function ProviderModelImportDialog({
     setQuery("");
     setCategoryFilter("all");
     setCollapsedCategories(new Set());
-    setSavingModelId(null);
+    setSelection(new Set());
+    setNotice("");
+    setSaving(false);
     setPhase("idle");
   }, [open]);
 
@@ -234,15 +188,6 @@ export function ProviderModelImportDialog({
     [queryMatchedItems],
   );
 
-  const groupedVisibleItems = useMemo(
-    () =>
-      CATEGORY_ORDER.map((category) => ({
-        category,
-        items: visibleItems.filter((item) => item.category === category),
-      })).filter((group) => group.items.length > 0),
-    [visibleItems],
-  );
-
   const toggleCategory = (category: ModelCategory) => {
     setCollapsedCategories((current) => {
       const next = new Set(current);
@@ -252,353 +197,304 @@ export function ProviderModelImportDialog({
     });
   };
 
-  const addModel = async (item: ImportItem) => {
-    if (!result || phase !== "ready" || item.alreadyImported || savingModelId)
-      return;
-    setSavingModelId(item.modelId);
+  if (!open || !draft) return null;
+  const imageOnly = draft.protocol === "custom-http-image-v1";
+  const tabs = MODEL_TABS.filter((tab) => !imageOnly || tab.id === "image");
+  const ready = phase === "ready" && !!result;
+  const selected = items.filter(
+    (item) => !item.alreadyImported && selection.has(item.modelId),
+  );
+  const groups = tabs
+    .map((tab) => ({
+      ...tab,
+      rows: visibleItems.filter((item) => item.category === tab.id),
+    }))
+    .filter((group) => group.rows.length);
+  const selectable = groups
+    .filter((group) => !collapsedCategories.has(group.id))
+    .flatMap((group) => group.rows.filter((item) => !item.alreadyImported));
+  const allSelected =
+    !!selectable.length &&
+    selectable.every((item) => selection.has(item.modelId));
+
+  function choose(rows: ImportItem[], checked: boolean) {
+    setNotice("");
+    setSelection((current) => {
+      const next = new Set(current);
+      for (const row of rows) {
+        if (checked) next.add(row.modelId);
+        else next.delete(row.modelId);
+      }
+      return next;
+    });
+  }
+  async function addSelected() {
+    if (!result || saving || !selected.length) return;
+    setSaving(true);
     setError(null);
     try {
       await onAddModel({
         baseUrl: result.baseUrl,
-        discoveredModelIds: result.models.map((model) => model.modelId),
-        selectedModels: [
-          {
-            modelId: item.modelId,
-            category: item.category,
-          },
-        ],
+        discoveredModelIds: result.models.map((item) => item.modelId),
+        selectedModels: selected.map(({ modelId, category }) => ({
+          modelId,
+          category,
+        })),
       });
       setItems((current) =>
-        current.map((candidate) =>
-          candidate.modelId === item.modelId
-            ? { ...candidate, alreadyImported: true }
-            : candidate,
+        current.map((item) =>
+          selection.has(item.modelId)
+            ? { ...item, alreadyImported: true }
+            : item,
         ),
       );
+      setNotice(`已添加 ${selected.length} 个模型`);
+      setSelection(new Set());
     } catch {
       setError({
-        message: `无法添加 ${item.modelId}，请检查浏览器存储权限后重试。`,
+        message: "添加失败，请检查服务商名称和浏览器存储权限后重试。",
       });
     } finally {
-      setSavingModelId(null);
+      setSaving(false);
     }
-  };
+  }
 
-  if (!open || !draft) return null;
-
-  return createPortal(
-    <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/60 p-2 backdrop-blur-sm sm:p-5">
-      <button
-        type="button"
-        className="absolute inset-0 cursor-default"
-        aria-label="关闭模型列表"
-        onClick={onClose}
-      />
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="provider-model-import-title"
-        tabIndex={-1}
-        className="relative flex shrink-0 flex-col overflow-hidden rounded-[8px] border border-[var(--border-subtle)] bg-[var(--panel-bg-strong)] shadow-2xl"
-        style={{
-          width: "min(820px, calc(100vw - 1rem))",
-          height: "min(460px, calc(100dvh - 1rem))",
-        }}
-      >
-        <header className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-4 py-3 sm:px-5">
-          <div className="min-w-0">
-            <h2
-              id="provider-model-import-title"
-              className="truncate text-sm font-semibold text-[var(--text-primary)]"
-            >
-              获取模型列表
-            </h2>
-            <p className="mt-0.5 truncate text-[11px] text-[var(--text-muted)]">
-              从当前服务商的 OpenAI Compatible /v1/models 读取目录
-            </p>
-          </div>
-          <button
-            type="button"
-            title="关闭"
-            onClick={onClose}
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[6px] text-[var(--text-muted)] transition hover:bg-[var(--control-bg-hover)] hover:text-[var(--text-primary)]"
-            aria-label="关闭"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </header>
-
-        <div className="project-manager-scrollbar min-h-0 flex-1 overflow-y-auto px-4 py-4 [scrollbar-gutter:stable] sm:px-5">
-          {phase === "loading" ? (
-            <div className="flex min-h-48 flex-col items-center justify-center gap-3 text-xs text-[var(--text-secondary)]">
-              <LoaderCircle className="h-5 w-5 animate-spin text-violet-400" />
-              正在获取模型目录
-            </div>
-          ) : null}
-
-          {error ? (
-            <div className="space-y-3">
-              <div className="flex gap-2 rounded-[7px] border border-amber-400/30 bg-amber-400/10 px-3 py-2.5 text-xs text-amber-100">
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                <span>{error.message}</span>
+  return (
+    <SettingsSubdialog
+      id="provider-model-import-title"
+      title="获取模型列表"
+      description={draft.name}
+      size="wide"
+      closeLabel="关闭模型列表"
+      onClose={onClose}
+      busy={saving}
+      toolbar={
+        ready && (
+          <div className="space-y-3">
+            <div className="flex gap-2 items-center">
+              <div className="flex-1 min-w-0">
+                <SettingsSearch
+                  label="搜索模型 ID"
+                  value={query}
+                  onChange={(value) => {
+                    setQuery(value);
+                    setCollapsedCategories(new Set());
+                  }}
+                />
               </div>
-              {error.responsePreview ? (
-                <pre className="max-h-32 overflow-auto whitespace-pre-wrap break-words rounded-[7px] border border-[var(--border-subtle)] bg-[var(--control-bg)] p-3 text-[11px] leading-5 text-[var(--text-secondary)]">
-                  {error.responsePreview}
-                </pre>
-              ) : null}
               <button
                 type="button"
-                data-autofocus
+                className="sc-icon"
                 onClick={() => void requestDiscovery()}
-                className="inline-flex h-8 items-center gap-1.5 rounded-[7px] bg-[var(--text-primary)] px-3 text-xs font-semibold text-[var(--canvas-bg)]"
+                aria-label="重新获取模型列表"
+                title="重新获取模型列表"
+                disabled={saving}
               >
-                <RefreshCw className="h-3.5 w-3.5" />
-                重试
+                <RefreshCw size={15} />
               </button>
             </div>
-          ) : null}
-
-          {phase === "ready" && result ? (
-            <div className="space-y-3">
-              {result.truncated ||
-              result.discardedCount > 0 ||
-              result.ignoredQuery ||
-              result.ignoredFragment ? (
-                <div className="flex gap-2 rounded-[7px] border border-sky-400/25 bg-sky-400/10 px-3 py-2 text-[11px] leading-5 text-sky-100">
-                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                  <span>
-                    {result.truncated ? "目录超过 2000 项，已截断。" : ""}
-                    {result.discardedCount > 0
-                      ? `已忽略 ${result.discardedCount} 个无效或重复项。`
-                      : ""}
-                    {result.ignoredQuery || result.ignoredFragment
-                      ? "地址中的查询参数或片段已忽略。"
-                      : ""}
-                  </span>
-                </div>
-              ) : null}
-
-              <div className="flex items-center gap-2">
-                <label className="relative min-w-0 flex-1">
-                  <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
-                  <input
-                    data-autofocus
-                    value={query}
-                    onChange={(event) => setQuery(event.target.value)}
-                    placeholder="搜索模型 ID"
-                    className="h-9 w-full rounded-[7px] border border-[var(--border-subtle)] bg-[var(--control-bg)] pl-8 pr-3 text-xs text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-violet-400/60"
-                  />
-                </label>
+            <div
+              className="sc-choice w-fit"
+              role="group"
+              aria-label="按模型类型筛选"
+            >
+              {[{ id: "all" as const, label: "全部" }, ...tabs].map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  aria-pressed={categoryFilter === tab.id}
+                  onClick={() => {
+                    setCategoryFilter(tab.id);
+                    setCollapsedCategories(new Set());
+                  }}
+                >
+                  {tab.label} {categoryCounts[tab.id]}
+                </button>
+              ))}
+            </div>
+            {error && (
+              <p className="sc-error" role="alert">
+                {error.message}
+              </p>
+            )}
+          </div>
+        )
+      }
+      footer={
+        ready && (
+          <>
+            <label className="mr-auto flex items-center gap-2 text-xs">
+              <input
+                type="checkbox"
+                className="sc-checkbox"
+                checked={allSelected}
+                disabled={!selectable.length || saving}
+                onChange={(e) => choose(selectable, e.target.checked)}
+              />
+              全选可见项
+            </label>
+            {notice ? (
+              <span role="status" className="text-xs text-[var(--sc-ok)]">
+                {notice}
+              </span>
+            ) : (
+              <button
+                type="button"
+                className="sc-button"
+                onClick={onClose}
+                disabled={saving}
+              >
+                取消
+              </button>
+            )}
+            <button
+              type="button"
+              className="sc-button sc-primary"
+              disabled={saving || (!notice && !selected.length)}
+              onClick={notice ? onClose : () => void addSelected()}
+            >
+              {notice
+                ? "完成"
+                : saving
+                  ? "正在添加"
+                  : `添加所选 (${selected.length})`}
+            </button>
+          </>
+        )
+      }
+    >
+      {phase === "loading" && (
+        <SettingsEmpty>
+          <LoaderCircle className="mr-2 inline animate-spin" size={16} />
+          正在获取模型目录
+        </SettingsEmpty>
+      )}
+      {!ready && error && (
+        <div className="space-y-3">
+          <p role="alert" className="sc-error">
+            {error.message}
+          </p>
+          {error.responsePreview && (
+            <pre className="max-h-32 overflow-auto whitespace-pre-wrap rounded-lg bg-[var(--control-bg)] p-3 text-xs text-[var(--text-muted)]">
+              {error.responsePreview}
+            </pre>
+          )}
+          <button
+            type="button"
+            className="sc-button"
+            onClick={() => void requestDiscovery()}
+          >
+            <RefreshCw size={14} />
+            重试
+          </button>
+        </div>
+      )}
+      {ready && result && (
+        <div className="sc-import">
+          {(result.truncated ||
+            result.discardedCount > 0 ||
+            result.ignoredQuery ||
+            result.ignoredFragment) && (
+            <p className="sc-hint">
+              {result.truncated ? "目录超过 2000 项，已截断。" : ""}
+              {result.discardedCount > 0
+                ? `已忽略 ${result.discardedCount} 个无效或重复项。`
+                : ""}
+              {result.ignoredQuery || result.ignoredFragment
+                ? "地址中的查询参数或片段已忽略。"
+                : ""}
+            </p>
+          )}
+          {groups.length === 0 && <SettingsEmpty>没有匹配的模型</SettingsEmpty>}
+          {groups.map(({ id, label, rows }) => {
+            const expanded = !collapsedCategories.has(id);
+            return (
+              <section key={id}>
                 <button
                   type="button"
-                  onClick={() => void requestDiscovery()}
-                  aria-label="重新获取模型列表"
-                  title="重新获取模型列表"
-                  className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[7px] border border-[var(--border-subtle)] text-[var(--text-secondary)] transition-colors hover:bg-[var(--control-bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400/60"
+                  className="flex w-full items-center gap-2 border-b border-[var(--border-subtle)] py-2 text-xs text-[var(--text-muted)]"
+                  aria-expanded={expanded}
+                  onClick={() => toggleCategory(id)}
                 >
-                  <RefreshCw className="h-3.5 w-3.5" />
+                  <ChevronDown
+                    size={14}
+                    className={expanded ? "" : "-rotate-90"}
+                  />
+                  {label} · {rows.length}
                 </button>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2 px-1">
-                <span className="inline-flex w-[3.75rem] shrink-0 items-center text-[11px] font-semibold text-[var(--text-secondary)]">
-                  模型
-                  <span className="ml-1 inline-block w-[4ch] tabular-nums">
-                    {visibleItems.length}
-                  </span>
-                </span>
-                <div
-                  role="tablist"
-                  aria-label="按模型类型筛选"
-                  className="flex min-w-0 flex-wrap items-center gap-1"
-                >
-                  {CATEGORY_FILTERS.map((filter) => {
-                    const active = categoryFilter === filter.value;
-                    const FilterIcon = filter.Icon;
-                    return (
-                      <button
-                        key={filter.value}
-                        type="button"
-                        role="tab"
-                        aria-selected={active}
-                        onClick={() => setCategoryFilter(filter.value)}
-                        className={cx(
-                          "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[6px] border px-2.5 text-[10px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400/60",
-                          active
-                            ? "border-[var(--text-secondary)] bg-[var(--text-primary)] text-[var(--canvas-bg)]"
-                            : "border-[var(--border-subtle)] bg-[var(--control-bg)] text-[var(--text-secondary)] hover:bg-[var(--control-bg-hover)] hover:text-[var(--text-primary)]",
-                        )}
-                      >
-                        <FilterIcon className="h-3 w-3" />
-                        <span>{filter.label}</span>
-                        <span
-                          className={cx(
-                            "tabular-nums",
-                            active
-                              ? "text-[var(--canvas-bg)]/65"
-                              : "text-[var(--text-muted)]",
-                          )}
-                        >
-                          {categoryCounts[filter.value]}
+                {expanded &&
+                  rows.map((item) => (
+                    <div className="sc-import-row" key={item.modelId}>
+                      <label className="flex min-w-0 flex-1 items-center gap-3 py-3">
+                        <input
+                          className="sc-checkbox"
+                          type="checkbox"
+                          aria-label={`选择 ${item.modelId}`}
+                          checked={
+                            item.alreadyImported || selection.has(item.modelId)
+                          }
+                          disabled={item.alreadyImported || saving}
+                          onChange={(event) =>
+                            choose([item], event.target.checked)
+                          }
+                        />
+                        <ModelOptionIcon model={item} />
+                        <span className="min-w-0">
+                          <span className="block truncate" title={item.modelId}>
+                            {item.modelId}
+                          </span>
+                          {!imageOnly &&
+                            !item.alreadyImported &&
+                            item.requiresCategoryConfirmation && (
+                              <span className="text-[11px] text-[var(--sc-warn)]">
+                                请确认分类
+                              </span>
+                            )}
                         </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {visibleItems.length > 0 ? (
-                <div className="space-y-3">
-                  {groupedVisibleItems.map((group) => {
-                    const categoryMeta = CATEGORY_META[group.category];
-                    const CategoryIcon = categoryMeta.Icon;
-                    const groupTitleId = `provider-model-category-${group.category}`;
-                    const groupListId = `${groupTitleId}-list`;
-                    const expanded = !collapsedCategories.has(group.category);
-                    return (
-                      <section
-                        key={group.category}
-                        aria-labelledby={groupTitleId}
-                        className="overflow-hidden rounded-[7px] border border-[var(--border-subtle)]"
-                      >
-                        <button
-                          type="button"
-                          aria-expanded={expanded}
-                          aria-controls={groupListId}
-                          onClick={() => toggleCategory(group.category)}
-                          className={cx(
-                            "flex h-8 w-full items-center gap-2 bg-black/15 px-3 text-left transition-colors hover:bg-[var(--control-bg-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-violet-400/60",
-                            expanded &&
-                              "border-b border-[var(--border-subtle)]",
-                          )}
-                        >
-                          <span
-                            className={cx(
-                              "inline-flex h-5 w-5 items-center justify-center rounded-full border",
-                              categoryMeta.className,
-                            )}
-                          >
-                            <CategoryIcon className="h-3 w-3" />
-                          </span>
-                          <h3
-                            id={groupTitleId}
-                            className="text-[11px] font-semibold text-[var(--text-secondary)]"
-                          >
-                            {categoryMeta.label}
-                          </h3>
-                          <span className="text-[10px] text-[var(--text-muted)]">
-                            {group.items.length}
-                          </span>
-                          <ChevronDown
-                            className={cx(
-                              "ml-auto h-3.5 w-3.5 shrink-0 text-violet-300 transition-transform duration-200",
-                              !expanded && "-rotate-90",
-                            )}
-                          />
-                        </button>
-                        {expanded ? (
-                          <div id={groupListId} role="list">
-                            {group.items.map((item) => {
-                              const itemCategoryMeta =
-                                CATEGORY_META[item.category];
-                              const ItemCategoryIcon = itemCategoryMeta.Icon;
-                              return (
-                                <div
-                                  key={item.modelId}
-                                  role="listitem"
-                                  className="flex min-w-0 items-center gap-3 border-b border-[var(--border-subtle)] bg-[var(--control-bg)] px-3 py-2.5 last:border-b-0"
-                                >
-                                  <span className="flex h-7 w-7 shrink-0 items-center justify-center">
-                                    <ModelOptionIcon model={item} />
-                                  </span>
-                                  <span className="min-w-0 flex-1">
-                                    <span className="flex min-w-0 items-center gap-1.5">
-                                      <span className="truncate text-xs font-medium text-[var(--text-primary)]">
-                                        {item.modelId}
-                                      </span>
-                                      {item.alreadyImported ? (
-                                        <span className="shrink-0 rounded-[4px] bg-emerald-400/15 px-1 py-0.5 text-[9px] text-emerald-200">
-                                          已添加
-                                        </span>
-                                      ) : null}
-                                    </span>
-                                  </span>
-                                  <span
-                                    title={`自动识别为${itemCategoryMeta.label}`}
-                                    className={cx(
-                                      "inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full border",
-                                      itemCategoryMeta.className,
-                                    )}
-                                  >
-                                    <ItemCategoryIcon className="h-3 w-3" />
-                                  </span>
-                                  {item.requiresCategoryConfirmation ? (
-                                    <span
-                                      title="未识别名称按 Chat 导入，之后可在模型设置中修改"
-                                      className="inline-flex h-6 w-6 shrink-0 items-center justify-center text-amber-200"
-                                    >
-                                      <CircleHelp className="h-3.5 w-3.5" />
-                                    </span>
-                                  ) : null}
-                                  <button
-                                    type="button"
-                                    disabled={
-                                      item.alreadyImported ||
-                                      savingModelId !== null
-                                    }
-                                    onClick={() => void addModel(item)}
-                                    aria-label={
-                                      item.alreadyImported
-                                        ? `${item.modelId} 已添加`
-                                        : savingModelId === item.modelId
-                                          ? `正在添加 ${item.modelId}`
-                                          : `添加 ${item.modelId}`
-                                    }
-                                    title={
-                                      item.alreadyImported
-                                        ? "已添加"
-                                        : savingModelId === item.modelId
-                                          ? "正在添加"
-                                          : "添加模型"
-                                    }
-                                    className={cx(
-                                      "inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400/60",
-                                      item.alreadyImported
-                                        ? "cursor-default text-emerald-300"
-                                        : savingModelId === item.modelId
-                                          ? "bg-violet-400/15 text-violet-200 hover:bg-violet-400/25"
-                                          : "text-[var(--text-secondary)] hover:bg-[var(--control-bg-hover)] hover:text-[var(--text-primary)]",
-                                    )}
-                                  >
-                                    {savingModelId === item.modelId ? (
-                                      <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
-                                    ) : item.alreadyImported ? (
-                                      <Check className="h-3.5 w-3.5" />
-                                    ) : (
-                                      <Plus className="h-3.5 w-3.5" />
-                                    )}
-                                  </button>
-                                </div>
+                      </label>
+                      {item.alreadyImported ? (
+                        <span className="sc-tag">
+                          <Check size={12} />
+                          已添加
+                        </span>
+                      ) : (
+                        !imageOnly && (
+                          <select
+                            className="sc-select"
+                            aria-label={`${item.modelId} 分类`}
+                            value={item.category}
+                            disabled={saving}
+                            onChange={(e) => {
+                              const category = e.target.value as ModelCategory;
+                              setItems((current) =>
+                                current.map((candidate) =>
+                                  candidate.modelId === item.modelId
+                                    ? {
+                                        ...candidate,
+                                        category,
+                                        requiresCategoryConfirmation: false,
+                                      }
+                                    : candidate,
+                                ),
                               );
-                            })}
-                          </div>
-                        ) : null}
-                      </section>
-                    );
-                  })}
-                </div>
-              ) : (
-                <div className="flex min-h-36 items-center justify-center text-xs text-[var(--text-muted)]">
-                  没有匹配的模型
-                </div>
-              )}
-            </div>
-          ) : null}
+                              setCollapsedCategories(new Set());
+                            }}
+                          >
+                            {tabs.map((tab) => (
+                              <option key={tab.id} value={tab.id}>
+                                {tab.label}
+                              </option>
+                            ))}
+                          </select>
+                        )
+                      )}
+                    </div>
+                  ))}
+              </section>
+            );
+          })}
         </div>
-      </div>
-    </div>,
-    document.body,
+      )}
+    </SettingsSubdialog>
   );
 }

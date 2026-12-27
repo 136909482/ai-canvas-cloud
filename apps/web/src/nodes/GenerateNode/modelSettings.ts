@@ -2,7 +2,6 @@ import type { GptImageBackground, GptImageQuality } from "@/types";
 import {
   DEFAULT_GENERATE_RATIO,
   SUPPORTED_GENERATE_RATIOS,
-  normalizeGenerateOutputCount,
   normalizeGptImageBackground,
 } from "@/constants/generateNode";
 
@@ -52,7 +51,6 @@ export function getGenerateSettingsSummary({
   resolution,
   quality,
   hasAutoRatioSource = false,
-  outputCount = 1,
   background = "auto",
   showBackgroundSettings = false,
 }: {
@@ -61,7 +59,6 @@ export function getGenerateSettingsSummary({
   resolution: string;
   quality: GptImageQuality;
   hasAutoRatioSource?: boolean;
-  outputCount?: number;
   background?: GptImageBackground;
   showBackgroundSettings?: boolean;
 }) {
@@ -72,6 +69,5 @@ export function getGenerateSettingsSummary({
   const normalizedBackground = normalizeGptImageBackground(background);
   if (showBackgroundSettings && normalizedBackground !== "auto")
     summary.push(GPT_IMAGE_BACKGROUND_LABELS[normalizedBackground]);
-  summary.push(`${normalizeGenerateOutputCount(outputCount)} 张`);
   return summary.join(" / ");
 }

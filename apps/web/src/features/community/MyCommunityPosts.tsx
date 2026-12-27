@@ -1,18 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
 import {
-  Ban,
-  CheckCircle2,
-  CircleAlert,
-  Eye,
-  Hourglass,
-  Images,
-  Loader2,
-  Pencil,
-  RotateCcw,
-  Undo2,
-  XCircle,
-  type LucideIcon,
-} from "lucide-react";
+  SettingsConfirm,
+  SettingsSubdialog,
+} from "@/components/toolbar/SettingsSubdialog";
+import { SettingsEmpty } from "@/components/toolbar/SettingsLayout";
+import { LibraryImage } from "@/features/assetLibrary/LibraryImage";
+import { useCallback, useEffect, useState } from "react";
+import { Eye, Images, Loader2, Pencil, RotateCcw, Undo2 } from "lucide-react";
 import type { CommunityPostSummary } from "@ai-canvas-cloud/contracts";
 import { CloudApiError } from "@/api/cloudApiClient";
 import { fetchMyCommunityPosts, withdrawCommunityPost } from "./api";
@@ -20,43 +13,13 @@ import { EditCommunityPostDialog } from "./EditCommunityPostDialog";
 
 const STATUS_META: Record<
   CommunityPostSummary["status"],
-  { label: string; Icon: LucideIcon; iconClass: string; badgeClass: string }
+  { label: string; tone: string }
 > = {
-  pending_review: {
-    label: "待审核",
-    Icon: Hourglass,
-    iconClass: "bg-amber-400/10 text-amber-600 dark:text-amber-300",
-    badgeClass:
-      "border-amber-400/25 bg-amber-400/10 text-amber-600 dark:text-amber-300",
-  },
-  published: {
-    label: "已发布",
-    Icon: CheckCircle2,
-    iconClass: "bg-emerald-400/10 text-emerald-600 dark:text-emerald-300",
-    badgeClass:
-      "border-emerald-400/25 bg-emerald-400/10 text-emerald-600 dark:text-emerald-300",
-  },
-  rejected: {
-    label: "已拒绝",
-    Icon: XCircle,
-    iconClass: "bg-red-400/10 text-red-500 dark:text-red-300",
-    badgeClass:
-      "border-red-400/25 bg-red-400/10 text-red-500 dark:text-red-300",
-  },
-  withdrawn: {
-    label: "已撤回",
-    Icon: Undo2,
-    iconClass: "bg-[var(--control-bg-hover)] text-[var(--text-muted)]",
-    badgeClass:
-      "border-[var(--border-subtle)] bg-[var(--control-bg-hover)] text-[var(--text-muted)]",
-  },
-  removed: {
-    label: "已下架",
-    Icon: Ban,
-    iconClass: "bg-[var(--control-bg-hover)] text-[var(--text-muted)]",
-    badgeClass:
-      "border-[var(--border-subtle)] bg-[var(--control-bg-hover)] text-[var(--text-muted)]",
-  },
+  pending_review: { label: "待审核", tone: "warn" },
+  published: { label: "已发布", tone: "success" },
+  rejected: { label: "已拒绝", tone: "error" },
+  withdrawn: { label: "已撤回", tone: "neutral" },
+  removed: { label: "已下架", tone: "neutral" },
 };
 
 function formatTime(value: string) {
@@ -64,6 +27,14 @@ function formatTime(value: string) {
 }
 
 export function MyCommunityPosts() {
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [filter, setFilter] = useState<CommunityPostSummary["status"] | "all">(
+    "all",
+  );
+  const [preview, setPreview] = useState<CommunityPostSummary | null>(null);
+  const [withdrawing, setWithdrawing] = useState<CommunityPostSummary | null>(
+    null,
+  );
   const [items, setItems] = useState<CommunityPostSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -72,11 +43,21 @@ export function MyCommunityPosts() {
     null,
   );
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (cursor?: string) => {
     setLoading(true);
     setError(null);
     try {
-      setItems((await fetchMyCommunityPosts()).items);
+      const page = await fetchMyCommunityPosts(cursor);
+      setNextCursor(page.nextCursor);
+      setItems((current) =>
+        cursor
+          ? [
+              ...new Map(
+                [...current, ...page.items].map((post) => [post.id, post]),
+              ).values(),
+            ]
+          : page.items,
+      );
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "投稿记录读取失败");
     } finally {
@@ -88,6 +69,7 @@ export function MyCommunityPosts() {
 
   const withdraw = async (id: string) => {
     setWorkingId(id);
+    setError(null);
     try {
       const response = await withdrawCommunityPost(id);
       setItems((current) =>
@@ -104,138 +86,190 @@ export function MyCommunityPosts() {
     }
   };
 
+  const visible = items.filter(
+    (item) => filter === "all" || item.status === filter,
+  );
   return (
     <section aria-labelledby="my-community-posts-heading">
-      <div className="mb-2 flex items-center justify-between px-1">
-        <div className="flex items-center gap-2">
-          <h3
-            id="my-community-posts-heading"
-            className="text-xs font-medium text-[var(--text-secondary)]"
+      <header className="mb-2 flex items-center justify-between gap-2">
+        <h3 id="my-community-posts-heading" className="sc-section-title">
+          我的社区投稿 · {visible.length}
+        </h3>
+        <div className="flex gap-2">
+          <select
+            className="sc-select"
+            aria-label="投稿状态"
+            value={filter}
+            onChange={(e) => setFilter(e.target.value as typeof filter)}
           >
-            我的社区投稿
-          </h3>
-          {!loading && items.length > 0 ? (
-            <span className="rounded-full border border-[var(--border-subtle)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-muted)]">
-              共 {items.length} 条
-            </span>
-          ) : null}
+            <option value="all">全部状态</option>
+            {Object.entries(STATUS_META).map(([id, { label }]) => (
+              <option key={id} value={id}>
+                {label}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            className="sc-icon"
+            aria-label="刷新投稿记录"
+            title="刷新投稿记录"
+            disabled={loading || !!workingId}
+            onClick={() => void load()}
+          >
+            <RotateCcw size={15} className={loading ? "animate-spin" : ""} />
+          </button>
         </div>
-        <button
-          type="button"
-          onClick={() => void load()}
-          disabled={loading}
-          className="rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--control-bg-hover)] hover:text-[var(--text-primary)]"
-          aria-label="刷新投稿记录"
-          title="刷新投稿记录"
-        >
-          <RotateCcw
-            className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`}
-          />
-        </button>
-      </div>
-      <div className="overflow-hidden rounded-[14px] border border-[var(--border-subtle)] bg-[var(--control-bg)]">
-        {loading ? (
-          <div className="flex items-center justify-center gap-2 px-4 py-10 text-xs text-[var(--text-muted)]">
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            正在读取投稿记录
-          </div>
-        ) : error ? (
-          <div className="flex items-center justify-center gap-2 px-4 py-10 text-xs text-red-400">
-            <CircleAlert className="h-3.5 w-3.5" />
-            {error}
-          </div>
-        ) : items.length === 0 ? (
-          <div className="flex flex-col items-center justify-center gap-2 px-4 py-10 text-center">
-            <span className="flex h-10 w-10 items-center justify-center rounded-[12px] bg-[var(--control-bg-hover)] text-[var(--text-muted)]">
-              <Images className="h-5 w-5" />
-            </span>
-            <p className="mt-1 text-xs font-medium text-[var(--text-secondary)]">
-              还没有投稿记录
-            </p>
-            <p className="text-[11px] leading-5 text-[var(--text-muted)]">
-              在画布中选中图片节点，点击工具栏的投稿入口即可发起投稿。
-            </p>
-          </div>
-        ) : (
-          <div className="divide-y divide-[var(--border-subtle)]">
-            {items.map((item) => {
-              const meta = STATUS_META[item.status];
-              return (
-                <div
-                  key={item.id}
-                  className="group flex items-center gap-3 px-4 py-3 transition-colors hover:bg-[var(--control-bg-hover)]"
-                >
-                  <span
-                    className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] ${meta.iconClass}`}
-                  >
-                    <meta.Icon className="h-4 w-4" />
+      </header>
+      {error && (
+        <p className="sc-error" role="alert">
+          {error}
+        </p>
+      )}
+      {!visible.length && !error && (
+        <SettingsEmpty>
+          <Images size={22} className="mx-auto mb-3" />
+          {loading
+            ? "正在读取投稿记录"
+            : items.length
+              ? "已加载的记录中没有匹配的投稿"
+              : "还没有投稿记录"}
+        </SettingsEmpty>
+      )}
+      <div className="divide-y divide-[var(--border-subtle)]">
+        {visible.map((item) => {
+          const meta = STATUS_META[item.status];
+          const active =
+            item.status === "pending_review" || item.status === "published";
+          return (
+            <article key={item.id} className="sc-post">
+              <button
+                type="button"
+                className="size-16 overflow-hidden rounded-lg"
+                aria-label={`预览 ${item.title}`}
+                onClick={() => setPreview(item)}
+              >
+                <LibraryImage
+                  compact
+                  item={{ assetId: item.assetId, name: item.title }}
+                />
+              </button>
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className="truncate font-medium" title={item.title}>
+                    {item.title}
                   </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <p className="truncate text-xs font-medium text-[var(--text-primary)]">
-                        {item.title}
-                      </p>
-                      <span
-                        className={`inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10px] font-medium ${meta.badgeClass}`}
-                      >
-                        {meta.label}
-                      </span>
-                    </div>
-                    <p className="mt-1 text-[11px] text-[var(--text-muted)]">
-                      {formatTime(item.createdAt)}
-                      {item.tags.length > 0
-                        ? ` · ${item.tags.join(" / ")}`
-                        : ""}
-                    </p>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-1.5 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
-                    {item.status === "published" ? (
-                      <a
-                        href={`/community?postId=${encodeURIComponent(item.id)}`}
-                        title="前往社区查看"
-                        aria-label="前往社区查看"
-                        className="inline-flex h-7 w-7 items-center justify-center rounded-[7px] border border-[var(--border-subtle)] text-[var(--text-secondary)] transition-colors hover:bg-[var(--panel-bg-strong)] hover:text-[var(--text-primary)]"
-                      >
-                        <Eye className="h-3.5 w-3.5" />
-                      </a>
-                    ) : null}
-                    {item.status === "pending_review" ||
-                    item.status === "published" ||
-                    item.status === "rejected" ? (
-                      <button
-                        type="button"
-                        onClick={() => setEditingPost(item)}
-                        title="编辑投稿"
-                        aria-label="编辑投稿"
-                        className="inline-flex h-7 w-7 items-center justify-center rounded-[7px] border border-[var(--border-subtle)] text-[var(--text-secondary)] transition-colors hover:bg-[var(--panel-bg-strong)] hover:text-[var(--text-primary)]"
-                      >
-                        <Pencil className="h-3.5 w-3.5" />
-                      </button>
-                    ) : null}
-                    {item.status === "pending_review" ||
-                    item.status === "published" ? (
-                      <button
-                        type="button"
-                        onClick={() => void withdraw(item.id)}
-                        disabled={workingId === item.id}
-                        title="撤回投稿"
-                        aria-label="撤回投稿"
-                        className="inline-flex h-7 w-7 items-center justify-center rounded-[7px] border border-[var(--border-subtle)] text-[var(--text-secondary)] transition-colors hover:bg-[var(--panel-bg-strong)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
-                      >
-                        {workingId === item.id ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <Undo2 className="h-3.5 w-3.5" />
-                        )}
-                      </button>
-                    ) : null}
-                  </div>
+                  <span className="sc-tag" data-tone={meta.tone}>
+                    {meta.label}
+                  </span>
                 </div>
-              );
-            })}
-          </div>
-        )}
+                <div className="sc-hint">
+                  <time dateTime={item.createdAt}>
+                    {formatTime(item.createdAt)}
+                  </time>
+                </div>
+                {item.tags.length > 0 && (
+                  <p className="sc-hint truncate">
+                    {item.tags.map((tag) => "#" + tag).join("  ")}
+                  </p>
+                )}
+                {item.moderationReason && (
+                  <p className="sc-error">{item.moderationReason}</p>
+                )}
+              </div>
+              <div className="flex gap-1">
+                {item.status === "published" && (
+                  <a
+                    href={`/community?postId=${encodeURIComponent(item.id)}`}
+                    className="sc-icon"
+                    aria-label="前往社区查看"
+                    title="前往社区查看"
+                  >
+                    <Eye size={15} />
+                  </a>
+                )}
+                {(active || item.status === "rejected") && (
+                  <button
+                    type="button"
+                    className="sc-icon"
+                    aria-label="编辑投稿"
+                    title="编辑投稿"
+                    disabled={loading || !!workingId}
+                    onClick={() => setEditingPost(item)}
+                  >
+                    <Pencil size={15} />
+                  </button>
+                )}
+                {active && (
+                  <button
+                    type="button"
+                    className="sc-icon"
+                    aria-label="撤回投稿"
+                    title="撤回投稿"
+                    disabled={loading || !!workingId}
+                    onClick={() => setWithdrawing(item)}
+                  >
+                    {workingId === item.id ? (
+                      <Loader2 size={15} className="animate-spin" />
+                    ) : (
+                      <Undo2 size={15} />
+                    )}
+                  </button>
+                )}
+              </div>
+            </article>
+          );
+        })}
       </div>
+      {nextCursor && (
+        <div className="flex justify-center py-3">
+          <button
+            type="button"
+            className="sc-button"
+            disabled={loading || !!workingId}
+            onClick={() => void load(nextCursor)}
+          >
+            {loading ? "加载中…" : "加载更多"}
+          </button>
+        </div>
+      )}
+      {preview && (
+        <SettingsSubdialog
+          id="sc-post-preview"
+          title="作品预览"
+          description={preview.title}
+          size="wide"
+          onClose={() => setPreview(null)}
+        >
+          <div className="h-[min(50dvh,480px)] overflow-hidden rounded-lg">
+            <LibraryImage
+              original
+              item={{ assetId: preview.assetId, name: preview.title }}
+            />
+          </div>
+          <p className="sc-hint mt-3">
+            {STATUS_META[preview.status].label} ·{" "}
+            {formatTime(preview.createdAt)}
+          </p>
+          {!!preview.tags.length && (
+            <p className="sc-hint">{preview.tags.join(" / ")}</p>
+          )}
+        </SettingsSubdialog>
+      )}
+      {withdrawing && (
+        <SettingsConfirm
+          title="撤回投稿"
+          danger
+          action="撤回"
+          onClose={() => setWithdrawing(null)}
+          onConfirm={() => {
+            void withdraw(withdrawing.id);
+            setWithdrawing(null);
+          }}
+        >
+          确认撤回《{withdrawing.title}》？撤回后，社区将不再展示这张图片。
+        </SettingsConfirm>
+      )}
       {editingPost ? (
         <EditCommunityPostDialog
           post={editingPost}

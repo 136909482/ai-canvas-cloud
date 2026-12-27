@@ -18,7 +18,7 @@ export type InlineSelectOption = {
   icon?: ReactNode;
   trailing?: ReactNode;
   title?: string;
-  triggerLabel?: string;
+  triggerLabel?: ReactNode;
   triggerIcon?: ReactNode;
   triggerTrailing?: ReactNode;
   group?: {
@@ -37,6 +37,7 @@ type InlineSelectProps = {
   onChange: (value: string) => void;
   stopCanvasGesture: (event: SyntheticEvent) => void;
   menuClassName?: string;
+  wrapLabels?: boolean;
   menuPlacement?: "top" | "bottom";
   density?: "compact" | "regular";
   appearance?: "default" | "ghost";
@@ -50,6 +51,7 @@ export function InlineSelect({
   onChange,
   stopCanvasGesture,
   menuClassName = "",
+  wrapLabels = false,
   menuPlacement = "bottom",
   density = "regular",
   appearance = "default",
@@ -64,6 +66,11 @@ export function InlineSelect({
     options.find((option) => option.value === value) ?? options[0];
   const selectedLabel =
     selectedOption?.triggerLabel ?? selectedOption?.label ?? value;
+  const selectedTrailing =
+    selectedOption?.triggerTrailing ?? selectedOption?.trailing;
+  const labelClass = wrapLabels
+    ? "min-w-0 whitespace-normal [overflow-wrap:anywhere]"
+    : "min-w-0 truncate";
   const triggerAppearanceClassName =
     appearance === "ghost"
       ? open
@@ -125,7 +132,7 @@ export function InlineSelect({
         className={`nowheel nodrag nopan flex w-full items-center justify-between rounded-md border text-left font-medium ui-control ${
           density === "compact"
             ? "h-7 gap-1.5 px-2 text-[10px] leading-4"
-            : "h-9 gap-2 px-3 text-xs leading-5"
+            : `${wrapLabels ? "min-h-9" : "h-9"} gap-2 px-3 text-xs leading-5`
         } ${triggerAppearanceClassName} ${disabled ? "cursor-not-allowed" : "cursor-pointer"}`}
         title={selectedOption?.title ?? value}
         disabled={disabled}
@@ -146,12 +153,20 @@ export function InlineSelect({
       >
         <span className="flex min-w-0 flex-1 items-center gap-1.5">
           {selectedOption?.triggerIcon ?? selectedOption?.icon}
-          <span className="min-w-0 flex-1 truncate leading-5">
+          <span
+            className={
+              wrapLabels
+                ? "min-w-0 flex-1 py-0.5 text-xs leading-4 whitespace-normal [overflow-wrap:anywhere]"
+                : "min-w-0 flex-1 truncate leading-5"
+            }
+          >
             {selectedLabel}
           </span>
-          <span className="ml-auto flex shrink-0 items-center">
-            {selectedOption?.triggerTrailing ?? selectedOption?.trailing}
-          </span>
+          {selectedTrailing != null && (
+            <span className="ml-auto flex shrink-0 items-center">
+              {selectedTrailing}
+            </span>
+          )}
         </span>
         <ChevronDown
           className={`${density === "compact" ? "h-3.5 w-3.5" : "h-4 w-4"} shrink-0 text-[var(--text-muted)] transition-transform ${open ? "rotate-180 text-[var(--text-secondary)]" : ""}`}
@@ -160,11 +175,13 @@ export function InlineSelect({
 
       <MenuSurface
         open={open}
-        anchorRef={appearance === "ghost" ? triggerRef : undefined}
+        anchorRef={
+          appearance === "ghost" || wrapLabels ? triggerRef : undefined
+        }
         placement={menuPlacement}
         id={menuId}
         ref={menuRef}
-        className={`nowheel nodrag nopan absolute left-0 right-0 z-40 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--panel-bg-strong)] p-1.5 shadow-[var(--shadow-panel)] backdrop-blur-xl ${menuPlacement === "top" ? "bottom-full mb-2" : "top-full mt-2"} ${menuClassName}`}
+        className={`nowheel nodrag nopan absolute left-0 ${wrapLabels ? "w-max" : "right-0"} z-40 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--panel-bg-strong)] p-1.5 shadow-[var(--shadow-panel)] backdrop-blur-xl ${menuPlacement === "top" ? "bottom-full mb-2" : "top-full mt-2"} ${menuClassName}`}
         role="listbox"
         aria-label={ariaLabel}
         onKeyDown={(event) =>
@@ -178,7 +195,7 @@ export function InlineSelect({
         {() => (
           <div
             data-menu-scroll
-            className="scrollbar-hidden nowheel max-h-52 overflow-y-auto overscroll-contain"
+            className={`scrollbar-hidden nowheel max-h-52 overflow-y-auto overscroll-contain ${wrapLabels ? "max-w-[22rem]" : ""}`}
             onWheelCapture={stopCanvasGesture}
           >
             {options.map((option, index) => {
@@ -195,7 +212,7 @@ export function InlineSelect({
                   {showSection ? (
                     <div className="flex items-center gap-2 px-2.5 py-1.5 text-[11px] font-semibold text-[var(--text-primary)]">
                       {option.section?.icon}
-                      <span className="min-w-0 truncate">
+                      <span className={labelClass}>
                         {option.section?.label}
                       </span>
                     </div>
@@ -206,9 +223,7 @@ export function InlineSelect({
                       className={`flex items-center gap-2 px-2.5 py-1.5 text-[11px] font-semibold text-[var(--text-primary)] ${index > 0 ? "mt-1 border-t border-[var(--border-subtle)] pt-2" : ""}`}
                     >
                       {option.group?.icon}
-                      <span className="min-w-0 truncate">
-                        {option.group?.label}
-                      </span>
+                      <span className={labelClass}>{option.group?.label}</span>
                     </div>
                   ) : null}
                   <button
@@ -234,7 +249,10 @@ export function InlineSelect({
                       className={`flex min-w-0 items-center gap-1.5 ${option.group ? "pl-5" : ""}`}
                     >
                       {option.icon}
-                      <span className="min-w-0 truncate" title={option.title}>
+                      <span
+                        className={labelClass}
+                        title={wrapLabels ? undefined : option.title}
+                      >
                         {option.label}
                       </span>
                     </span>

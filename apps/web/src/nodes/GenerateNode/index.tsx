@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { Handle, Position, useUpdateNodeInternals } from "@xyflow/react";
 import {
+  Brush,
   Download,
   Image as ImageIcon,
   Loader2,
@@ -23,18 +24,26 @@ import { ImageGenerationOverlay } from "@/features/canvasGeneration/ImageGenerat
 import { loadImageDimensions } from "@/features/generateQueue/previewUtils";
 import { CommunitySubmissionDialog } from "@/features/community/CommunitySubmissionDialog";
 import { importImageFile } from "@/features/imageImport/runtime";
+import { getClipboardImageFiles } from "@/components/canvas/canvasClipboard";
+import { shouldIgnoreCanvasPaste } from "@/components/canvas/canvasDomUtils";
 import { MIN_FIXED_GENERATE_NODE_SIZE } from "@/store/canvasLayoutGeometry";
 import { useCanvasStore } from "@/store/useCanvasStore";
+import { generatedImageName } from "@/features/canvasGeneration/generatedImageTitle";
 import { useFeedbackStore } from "@/store/useFeedbackStore";
 import { useHistoryStore } from "@/store/useHistoryStore";
+import { useImageEditorStore } from "@/store/useImageEditorStore";
 import { useProjectStore } from "@/store/useProjectStore";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import { themeClasses } from "@/styles/themeClasses";
 import type { AppNodeProps } from "@/types";
 import { recordComponentRender } from "@/utils/performanceDiagnostics";
 import { downloadCanvasImage } from "@/utils/downloadCanvasImage";
-import { NodeDeleteButton, NodeHeader, NodeResizerPreset } from "../nodeShell";
-import { getNodeShellClassName } from "../nodeShellClassName";
+import { NodeHeader, NodeResizerPreset } from "../nodeShell";
+import { getEditableImageToolbarOffset } from "../nodeHeaderStyles";
+import {
+  IMAGE_CARD_CONTENT_CLASS,
+  getNodeShellClassName,
+} from "../nodeShellClassName";
 import { areNodeContentPropsEqual } from "../nodePropComparators";
 import styles from "./ImageNodeEmptyState.module.css";
 
@@ -60,8 +69,8 @@ export const GenerateNode = memo(function GenerateNode({
   const isResizing = useCanvasStore((state) =>
     Boolean(state.nodes.find((node) => node.id === id)?.resizing),
   );
-  const deleteNode = useCanvasStore((state) => state.deleteNode);
   const runTracked = useHistoryStore((state) => state.runTracked);
+  const openImageEditor = useImageEditorStore((state) => state.open);
   const notify = useFeedbackStore((state) => state.notify);
   const updateNodeInternals = useUpdateNodeInternals();
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -75,11 +84,25 @@ export const GenerateNode = memo(function GenerateNode({
     width: 0,
     height: 0,
   });
+  const preferredImageName = data.imageUrl ? generatedImageName(data) : "";
+  const imageTitle =
+    preferredImageName || data.imageAsset?.fileName?.trim() || "图片节点";
   const hasImageDimensions =
     Boolean(data.imageUrl) &&
     imageDimensions.imageUrl === data.imageUrl &&
     imageDimensions.width > 0 &&
     imageDimensions.height > 0;
+  const handleOpenImageEditor = () => {
+    if (!data.imageUrl || isBusy) return;
+    openImageEditor({
+      nodeId: id,
+      nodeType: "generateNode",
+      imageUrl: data.imageUrl,
+      imageAsset: data.imageAsset ?? null,
+      title: imageTitle,
+      preferredDownloadName: preferredImageName,
+    });
+  };
   const handleSaveImage = async () => {
     if (!data.imageUrl || isSavingImage) return;
     setIsSavingImage(true);
@@ -87,6 +110,7 @@ export const GenerateNode = memo(function GenerateNode({
       await downloadCanvasImage({
         imageUrl: data.imageUrl,
         imageAsset: data.imageAsset,
+        preferredName: preferredImageName,
       });
     } catch (error) {
       notify({
@@ -213,14 +237,8 @@ export const GenerateNode = memo(function GenerateNode({
   useEffect(() => {
     if (!selected || data.imageUrl || isBusy) return;
     const paste = (event: ClipboardEvent) => {
-      if (
-        event.target instanceof HTMLElement &&
-        event.target.closest('input, textarea, [contenteditable="true"]')
-      )
-        return;
-      const file = Array.from(event.clipboardData?.items ?? [])
-        .find((item) => item.type.startsWith("image/"))
-        ?.getAsFile();
+      if (shouldIgnoreCanvasPaste(event)) return;
+      const file = getClipboardImageFiles(event.clipboardData)[0];
       if (file) {
         event.preventDefault();
         void handleFile(file);
@@ -234,7 +252,7 @@ export const GenerateNode = memo(function GenerateNode({
       {selected ? (
         <StableNodeToolbar
           position={Position.Top}
-          offset={10}
+          offset={data.imageUrl ? getEditableImageToolbarOffset : 10}
           hideWhenNodeOffscreen
           hideWhenNodeDragging
           data-testid={`image-actions-toolbar-${id}`}
@@ -280,6 +298,16 @@ export const GenerateNode = memo(function GenerateNode({
                 >
                   <Maximize className="h-3.5 w-3.5" />
                 </button>
+                <button
+                  type="button"
+                  onClick={handleOpenImageEditor}
+                  disabled={isBusy}
+                  className={`${themeClasses.nodeToolbarButton} h-7 w-7`}
+                  aria-label="编辑图片"
+                  title="编辑图片"
+                >
+                  <Brush className="h-3.5 w-3.5" />
+                </button>
               </>
             ) : (
               <button
@@ -322,17 +350,24 @@ export const GenerateNode = memo(function GenerateNode({
           keepAspectRatio={lockedMinSize !== undefined}
           hideVisuals
         />
-        <NodeDeleteButton
-          id={id}
-          selected={selected}
-          ariaLabel="删除图片节点"
-          onDelete={() => runTracked(() => deleteNode(id))}
-        />
         <NodeHeader
           variant="floating"
           constrainToNode
           icon={<ImageIcon />}
-          title={data.imageAsset?.fileName?.trim() || "图片节点"}
+          title={imageTitle}
+          imageRename={
+            data.imageUrl && !isBusy
+              ? {
+                  selected,
+                  onRename: (name) =>
+                    runTracked(() =>
+                      useCanvasStore
+                        .getState()
+                        .updateNodeData(id, { customImageName: name }),
+                    ),
+                }
+              : undefined
+          }
           titleClassName="text-xs font-medium leading-5"
         />
         <input
@@ -388,7 +423,7 @@ export const GenerateNode = memo(function GenerateNode({
           </span>
         </Handle>
         <div
-          className="node-drag-handle relative flex min-h-0 flex-1 cursor-grab overflow-hidden rounded-[7px] bg-[var(--node-bg)] active:cursor-grabbing"
+          className={IMAGE_CARD_CONTENT_CLASS}
           onDoubleClick={() => {
             if (data.imageUrl) setPreviewOpen(true);
           }}
@@ -397,7 +432,7 @@ export const GenerateNode = memo(function GenerateNode({
             <CanvasImagePreview
               src={data.imageUrl}
               imageAsset={data.imageAsset}
-              alt="生成图片"
+              alt={imageTitle}
               className="h-full w-full object-contain"
             />
           ) : !isBusy ? (
@@ -454,7 +489,7 @@ export const GenerateNode = memo(function GenerateNode({
         <ZoomableImagePreview
           imageUrl={data.imageUrl}
           imageAsset={data.imageAsset}
-          alt="生成图片"
+          alt={imageTitle}
           closeLabel="关闭预览"
           onClose={() => setPreviewOpen(false)}
         />

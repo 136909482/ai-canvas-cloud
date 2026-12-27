@@ -135,8 +135,8 @@ export function createManagedS3ObjectStorage(
     async listObjectsPage(input) {
       return (await resolve()).listObjectsPage(input);
     },
-    async deleteObject(objectKey) {
-      return (await resolve()).deleteObject(objectKey);
+    async deleteObject(objectKey: string, signal?: AbortSignal) {
+      return (await resolve()).deleteObject(objectKey, signal);
     },
   };
 }

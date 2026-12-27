@@ -1,23 +1,31 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- SQL result rows are projected immediately into public DTOs. */
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
-import { isIP } from "node:net";
-import { lookup } from "node:dns/promises";
+import { preparePublicHttps } from "../official-generation/publicHttps.js";
 import type {
   AdminCreateOfficialProviderRequest,
+  AdminDeleteOfficialModelRequest,
+  AdminUpdateOfficialProviderRequest,
   AdminCreateRedemptionBatchRequest,
   AdminCreatedRedemptionBatch,
   AdminCreditAdjustmentRequest,
   AdminCreditSettings,
+  AdminImageTaskQuery,
+  AdminImageTaskPage,
   AdminOfficialModel,
   AdminOfficialProviderSummary,
   AdminOfficialProviderModelOption,
   AdminRedemptionBatch,
   AdminUpdateCreditSettingsRequest,
   AdminUpsertOfficialModelRequest,
+  AdminUpdateOfficialModelRequest,
   CreditBalance,
   CreditLedgerPage,
+  ImageApiProtocolSetting,
 } from "@ai-canvas-cloud/contracts";
-import { resolveOfficialImageParameterTemplate } from "@ai-canvas-cloud/contracts";
+import {
+  resolveImageApiProtocol,
+  resolveOfficialImageParameterTemplate,
+} from "@ai-canvas-cloud/contracts";
 import type { DbClient, DbPool } from "../../db/postgres.js";
 import { withTransaction } from "../../db/postgres.js";
 import {
@@ -26,6 +34,13 @@ import {
   type SecretEnvelope,
   type SecretKeyring,
 } from "../official-generation/crypto.js";
+import {
+  findCurrentProvider,
+  listCurrentProviders,
+  lockCurrentProvider,
+  requireActiveProvider,
+} from "./officialProviderLifecycle.js";
+import { readOfficialImageLog } from "./officialImageLog.js";
 import { insertAdminAuditEvent } from "./adminAudit.js";
 import { AdminAccessError } from "./security.js";
 import type { AdminRequestContext } from "./types.js";
@@ -39,6 +54,20 @@ export interface AdminOfficialGenerationService {
     input: AdminCreateOfficialProviderRequest,
     context: AdminRequestContext,
   ): Promise<AdminOfficialProviderSummary>;
+  updateProvider(
+    providerId: string,
+    input: AdminUpdateOfficialProviderRequest,
+    context: AdminRequestContext,
+  ): Promise<AdminOfficialProviderSummary>;
+  setProviderEnabled(
+    providerId: string,
+    enabled: boolean,
+    context: AdminRequestContext,
+  ): Promise<AdminOfficialProviderSummary>;
+  deleteProvider(
+    providerId: string,
+    context: AdminRequestContext,
+  ): Promise<{ ok: true }>;
   testProvider(
     providerId: string,
     context: AdminRequestContext,
@@ -47,6 +76,10 @@ export interface AdminOfficialGenerationService {
     providerId: string,
     context: AdminRequestContext,
   ): Promise<{ items: AdminOfficialProviderModelOption[] }>;
+  listImageTasks(
+    query: AdminImageTaskQuery,
+    context: AdminRequestContext,
+  ): Promise<AdminImageTaskPage>;
   listModels(
     context: AdminRequestContext,
   ): Promise<{ items: AdminOfficialModel[] }>;
@@ -56,8 +89,19 @@ export interface AdminOfficialGenerationService {
   ): Promise<AdminOfficialModel>;
   updateModel(
     modelId: string,
-    input: AdminUpsertOfficialModelRequest,
+    input: AdminUpdateOfficialModelRequest,
     context: AdminRequestContext,
+  ): Promise<AdminOfficialModel>;
+  deleteModel(
+    modelId: string,
+    input: AdminDeleteOfficialModelRequest,
+    context: AdminRequestContext,
+  ): Promise<{ ok: true }>;
+  setModelArchived(
+    modelId: string,
+    archived: boolean,
+    context: AdminRequestContext,
+    expectedUpdatedAt: string,
   ): Promise<AdminOfficialModel>;
   getCreditSettings(context: AdminRequestContext): Promise<AdminCreditSettings>;
   updateCreditSettings(
@@ -86,32 +130,7 @@ export interface AdminOfficialGenerationService {
   ): Promise<{ balance: CreditBalance }>;
 }
 
-function privateAddress(address: string) {
-  if (isIP(address) === 4) {
-    const [a, b] = address.split(".").map(Number);
-    return (
-      a === 10 ||
-      a === 127 ||
-      a === 0 ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b! >= 16 && b! <= 31) ||
-      (a === 192 && b === 168)
-    );
-  }
-  const normalized = address.toLowerCase();
-  return (
-    normalized === "::1" ||
-    normalized === "::" ||
-    normalized.startsWith("fc") ||
-    normalized.startsWith("fd") ||
-    normalized.startsWith("fe8") ||
-    normalized.startsWith("fe9") ||
-    normalized.startsWith("fea") ||
-    normalized.startsWith("feb")
-  );
-}
-
-async function safeBaseUrl(value: string) {
+async function safeBaseUrl(value: string, purpose?: "probe" | "models") {
   let url: URL;
   try {
     url = new URL(value.trim());
@@ -135,18 +154,22 @@ async function safeBaseUrl(value: string) {
       "Provider URL must be a credential-free HTTPS URL",
     );
   }
-  const addresses = await lookup(url.hostname, { all: true }).catch(() => []);
-  if (
-    addresses.length === 0 ||
-    addresses.some((item) => privateAddress(item.address))
-  ) {
+  if (purpose) {
+    const path = url.pathname.replace(/\/$/, "");
+    url.pathname =
+      purpose === "probe" || path.endsWith("/v1")
+        ? `${path}/models`
+        : `${path}/v1/models`;
+  }
+  try {
+    return await preparePublicHttps(url);
+  } catch {
     throw new AdminAccessError(
       400,
       "VALIDATION_FAILED",
       "Provider host is not allowed",
     );
   }
-  return url.toString().replace(/\/$/, "");
 }
 
 function iso(value: Date | string) {
@@ -163,27 +186,25 @@ function balance(row: {
     updatedAt: iso(row.updated_at),
   };
 }
-function provider(row: any): AdminOfficialProviderSummary {
-  return {
-    id: row.id,
-    displayName: row.display_name,
-    protocol: row.protocol,
-    baseUrl: row.base_url,
-    credentialsConfigured: true,
-    createdAt: iso(row.created_at),
-  };
-}
 function model(row: any): AdminOfficialModel {
   return {
     id: row.id,
     name: row.public_name,
     providerRevisionId: row.provider_revision_id,
     providerName: row.provider_name,
+    primaryEnabled: row.primary_enabled,
+    fallbackChannels: row.fallback_channels,
     upstreamModelId: row.upstream_model_id,
+    imageApiProtocolSetting: row.image_api_protocol,
+    imageApiProtocol: resolveImageApiProtocol(
+      row.upstream_model_id,
+      row.image_api_protocol,
+    ),
     parameterTemplateSetting: row.parameter_template ?? "auto",
     parameterTemplate: resolveOfficialImageParameterTemplate(
       row.parameter_template,
       row.upstream_model_id,
+      row.image_api_protocol,
     ),
     capabilities: {
       generate: row.supports_generate,
@@ -192,6 +213,7 @@ function model(row: any): AdminOfficialModel {
     },
     prices: { "1K": row.price_1k, "2K": row.price_2k, "4K": row.price_4k },
     status: row.status,
+    archivedAt: row.archived_at == null ? null : iso(row.archived_at),
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
   };
@@ -220,12 +242,104 @@ function normalizedCode(value: string) {
 
 const MODEL_SELECT = `
   SELECT m.id::text, m.provider_revision_id::text, p.display_name AS provider_name,
-         m.public_name, m.upstream_model_id, m.parameter_template, m.supports_generate, m.supports_edit,
+         m.primary_enabled,
+         COALESCE((SELECT jsonb_agg(jsonb_build_object(
+           'providerRevisionId',f.provider_revision_id,'upstreamModelId',f.upstream_model_id,
+           'imageApiProtocol',f.image_api_protocol,'parameterTemplate',f.parameter_template,'enabled',f.enabled
+         ) ORDER BY f.priority) FROM public.official_model_fallbacks f WHERE f.model_id=m.id),'[]'::jsonb) AS fallback_channels,
+         m.public_name, m.upstream_model_id, m.parameter_template, m.image_api_protocol, m.supports_generate, m.supports_edit,
          m.supports_references, m.price_1k, m.price_2k, m.price_4k,
-         m.status, m.created_at, m.updated_at
+         m.status, m.archived_at, m.created_at, m.updated_at
   FROM public.official_models m
   JOIN public.official_provider_revisions p ON p.id = m.provider_revision_id
+  WHERE m.deleted_at IS NULL
 `;
+
+async function lockChannels(
+  client: DbClient,
+  input: AdminUpsertOfficialModelRequest,
+  modelId?: string,
+) {
+  if (!Object.values(input.prices).some((price) => price !== null))
+    throw new AdminAccessError(
+      400,
+      "VALIDATION_FAILED",
+      "请至少开放一种分辨率。",
+    );
+  const channels = [
+    { ...input, enabled: input.primaryEnabled ?? true },
+    ...(input.fallbackChannels ?? []),
+  ];
+  const unique = new Set(
+    channels.map((c) =>
+      JSON.stringify([
+        c.providerRevisionId.toLowerCase(),
+        c.upstreamModelId.trim().toLowerCase(),
+      ]),
+    ),
+  );
+  if (
+    !input.publicName.trim() ||
+    channels.length > 12 ||
+    channels.some((c) => !c.upstreamModelId.trim()) ||
+    unique.size !== channels.length
+  )
+    throw new AdminAccessError(
+      400,
+      "VALIDATION_FAILED",
+      "请填写名称和上游模型 ID，同一服务商的相同模型不能重复添加。",
+    );
+  // Concurrent edits lock providers in a consistent order. A disabled provider
+  // may remain bound while its other channels are maintained.
+  const ids = [
+    ...new Set(channels.map((c) => c.providerRevisionId.toLowerCase())),
+  ];
+  const providers = await client.query<{
+    id: string;
+    status: string;
+    bound: boolean;
+  }>(
+    `
+    SELECT p.id,p.status,EXISTS(SELECT 1 FROM public.official_models m WHERE m.id=$2 AND
+      (m.provider_revision_id=p.id OR EXISTS (SELECT 1 FROM public.official_model_fallbacks f WHERE f.model_id=m.id AND f.provider_revision_id=p.id))) AS bound
+    FROM public.official_provider_revisions p WHERE p.id=ANY($1::uuid[]) AND p.status<>'retired' ORDER BY p.id FOR SHARE OF p`,
+    [ids, modelId ?? null],
+  );
+  for (const id of ids) {
+    const p = providers.rows.find((row) => row.id === id);
+    if (!p || (p.status !== "active" && !p.bound))
+      await requireActiveProvider(client, id);
+  }
+}
+
+async function saveFallbacks(
+  client: DbClient,
+  id: string,
+  input: AdminUpsertOfficialModelRequest,
+) {
+  if (input.fallbackChannels === undefined) return;
+  await client.query(
+    "DELETE FROM public.official_model_fallbacks WHERE model_id=$1",
+    [id],
+  );
+  const channels = input.fallbackChannels;
+  if (!channels.length) return;
+  await client.query(
+    `INSERT INTO public.official_model_fallbacks
+      (model_id,priority,provider_revision_id,upstream_model_id,image_api_protocol,parameter_template,enabled)
+      SELECT $1,(idx+1)::int,provider,model,protocol,template,enabled
+      FROM unnest($2::uuid[],$3::text[],$4::text[],$5::text[],$6::boolean[])
+        WITH ORDINALITY AS c(provider,model,protocol,template,enabled,idx)`,
+    [
+      id,
+      channels.map((c) => c.providerRevisionId),
+      channels.map((c) => c.upstreamModelId.trim()),
+      channels.map((c) => c.imageApiProtocol ?? "auto"),
+      channels.map((c) => c.parameterTemplate ?? "auto"),
+      channels.map((c) => c.enabled),
+    ],
+  );
+}
 
 export function createPostgresAdminOfficialGenerationService(
   pool: DbPool,
@@ -236,6 +350,146 @@ export function createPostgresAdminOfficialGenerationService(
     auditSecret: string;
   },
 ): AdminOfficialGenerationService {
+  async function saveProvider(
+    previousId: string | null,
+    input: AdminUpdateOfficialProviderRequest,
+    context: AdminRequestContext,
+  ) {
+    const session = await options.adminService.requirePermission(
+      context,
+      "official_generation.write",
+    );
+    const displayName = input.displayName.trim();
+    const apiKey = input.apiKey?.trim();
+    if (!displayName || (input.apiKey !== undefined && !apiKey))
+      throw new AdminAccessError(
+        400,
+        "VALIDATION_FAILED",
+        "名称和密钥不能只包含空格",
+      );
+    const baseUrl = (await safeBaseUrl(input.baseUrl)).href.replace(/\/$/, "");
+    const id = randomUUID();
+    return withTransaction(pool, async (client) => {
+      const previous = previousId
+        ? await lockCurrentProvider(client, previousId)
+        : null;
+      if (!apiKey && (!previous || previous.base_url !== baseUrl))
+        throw new AdminAccessError(
+          400,
+          "VALIDATION_FAILED",
+          "新建服务商或更改服务地址时，请填写 API Key",
+        );
+      const credentials = apiKey
+        ? sealSecret({ apiKey }, options.keyring)
+        : previous!.credential_envelope;
+      await client.query(
+        `INSERT INTO public.official_provider_revisions
+          (id, display_name, protocol, base_url, credential_envelope, created_by_admin_id, status)
+         VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7)`,
+        [
+          id,
+          displayName,
+          input.protocol,
+          baseUrl,
+          JSON.stringify(credentials),
+          session.admin.id,
+          previous?.status ?? "active",
+        ],
+      );
+      if (previousId) {
+        // Move model bindings only. Submitted tasks keep their immutable revision.
+        await client.query(
+          `UPDATE public.official_models m SET provider_revision_id=CASE WHEN provider_revision_id=$1 THEN $2 ELSE provider_revision_id END, updated_at=GREATEST(clock_timestamp(),updated_at+interval '1 millisecond')
+           WHERE deleted_at IS NULL AND (provider_revision_id=$1 OR EXISTS(SELECT 1 FROM public.official_model_fallbacks f WHERE f.model_id=m.id AND f.provider_revision_id=$1))`,
+          [previousId, id],
+        );
+        await client.query(
+          "UPDATE public.official_model_fallbacks f SET provider_revision_id=$2 FROM public.official_models m WHERE f.model_id=m.id AND f.provider_revision_id=$1 AND m.deleted_at IS NULL",
+          [previousId, id],
+        );
+        await client.query(
+          "UPDATE public.official_chat_models SET provider_revision_id=$2, updated_at=now() WHERE provider_revision_id=$1 AND deleted_at IS NULL",
+          [previousId, id],
+        );
+        await client.query(
+          "UPDATE public.official_provider_revisions SET status='retired' WHERE id=$1",
+          [previousId],
+        );
+      }
+      await insertAdminAuditEvent(
+        client,
+        {
+          actor: session.admin,
+          action: previousId
+            ? "admin.official_provider.updated"
+            : "admin.official_provider.created",
+          targetType: "official_provider_revision",
+          targetId: id,
+          result: "success",
+          requestId: context.requestId,
+          ipAddress: context.ipAddress,
+          userAgent: context.userAgent,
+          after: {
+            previousId,
+            protocol: input.protocol,
+            baseUrl: new URL(baseUrl).origin,
+            credentialsChanged: !!apiKey,
+          },
+        },
+        options.auditSecret,
+      );
+      return findCurrentProvider(client, id);
+    });
+  }
+
+  async function changeProviderStatus(
+    id: string,
+    status: "active" | "disabled" | "retired",
+    context: AdminRequestContext,
+  ) {
+    const session = await options.adminService.requirePermission(
+      context,
+      "official_generation.write",
+    );
+    return withTransaction(pool, async (client) => {
+      const current = await lockCurrentProvider(client, id);
+      const item = await findCurrentProvider(client, id);
+      if (current.status === status) return item;
+      if (status === "retired" && (item.imageModelCount || item.chatModelCount))
+        throw new AdminAccessError(
+          409,
+          "OFFICIAL_PROVIDER_IN_USE",
+          `仍关联 ${item.imageModelCount} 个图片模型和 ${item.chatModelCount} 个对话模型。请先在图片模型中移除该渠道、换绑服务商或删除关联模型。`,
+        );
+      await client.query(
+        "UPDATE public.official_provider_revisions SET status=$2 WHERE id=$1",
+        [id, status],
+      );
+      const action = {
+        active: "enabled",
+        disabled: "disabled",
+        retired: "deleted",
+      }[status];
+      await insertAdminAuditEvent(
+        client,
+        {
+          actor: session.admin,
+          action: `admin.official_provider.${action}`,
+          targetType: "official_provider_revision",
+          targetId: id,
+          result: "success",
+          requestId: context.requestId,
+          ipAddress: context.ipAddress,
+          userAgent: context.userAgent,
+          before: { status: current.status },
+          after: { status },
+        },
+        options.auditSecret,
+      );
+      return status === "retired" ? null : { ...item, status };
+    });
+  }
+
   async function settings() {
     const result = await pool.query<any>(`
       SELECT signup_bonus, signup_bonus_enabled_at, updated_at
@@ -250,10 +504,29 @@ export function createPostgresAdminOfficialGenerationService(
       updatedAt: iso(row.updated_at),
     };
   }
-  async function findModel(id: string) {
-    const result = await pool.query<any>(`${MODEL_SELECT} WHERE m.id = $1`, [
-      id,
-    ]);
+  async function lockModelLifecycle(client: DbClient, id: string) {
+    const result = await client.query<{
+      archived_at: Date | null;
+      updated_at: Date;
+      provider_revision_id: string;
+      image_api_protocol: ImageApiProtocolSetting;
+      status: AdminOfficialModel["status"];
+    }>(
+      `SELECT status, archived_at, updated_at, image_api_protocol,provider_revision_id FROM public.official_models WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
+      [id],
+    );
+    const row = result.rows[0];
+    if (!row)
+      throw new AdminAccessError(
+        404,
+        "RESOURCE_NOT_FOUND",
+        "Official model was not found",
+      );
+    return row;
+  }
+
+  async function findModel(id: string, db: DbClient | DbPool = pool) {
+    const result = await db.query<any>(`${MODEL_SELECT} AND m.id = $1`, [id]);
     if (!result.rows[0])
       throw new AdminAccessError(
         404,
@@ -323,58 +596,25 @@ export function createPostgresAdminOfficialGenerationService(
         context,
         "official_generation.write",
       );
-      const result = await pool.query<any>(
-        `SELECT id::text, display_name, protocol, base_url, created_at FROM public.official_provider_revisions ORDER BY created_at DESC`,
-      );
-      return { items: result.rows.map(provider) };
+      return { items: await listCurrentProviders(pool) };
     },
-    async createProvider(input, context) {
-      const session = await options.adminService.requirePermission(
+    createProvider(input, context) {
+      return saveProvider(null, input, context);
+    },
+    updateProvider(providerId, input, context) {
+      return saveProvider(providerId, input, context);
+    },
+    async setProviderEnabled(providerId, enabled, context) {
+      const result = await changeProviderStatus(
+        providerId,
+        enabled ? "active" : "disabled",
         context,
-        "official_generation.write",
       );
-      const id = randomUUID();
-      const baseUrl = await safeBaseUrl(input.baseUrl);
-      const result = await withTransaction(pool, async (client) => {
-        const inserted = await client.query<any>(
-          `
-          INSERT INTO public.official_provider_revisions
-            (id, display_name, protocol, base_url, credential_envelope, created_by_admin_id)
-          VALUES ($1, $2, $3, $4, $5::jsonb, $6)
-          RETURNING id::text, display_name, protocol, base_url, created_at
-        `,
-          [
-            id,
-            input.displayName.trim(),
-            input.protocol,
-            baseUrl,
-            JSON.stringify(
-              sealSecret({ apiKey: input.apiKey }, options.keyring),
-            ),
-            session.admin.id,
-          ],
-        );
-        await insertAdminAuditEvent(
-          client,
-          {
-            actor: session.admin,
-            action: "admin.official_provider.created",
-            targetType: "official_provider_revision",
-            targetId: id,
-            result: "success",
-            requestId: context.requestId,
-            ipAddress: context.ipAddress,
-            userAgent: context.userAgent,
-            after: {
-              protocol: input.protocol,
-              baseUrl: new URL(baseUrl).origin,
-            },
-          },
-          options.auditSecret,
-        );
-        return inserted.rows[0];
-      });
-      return provider(result);
+      return result!;
+    },
+    async deleteProvider(providerId, context) {
+      await changeProviderStatus(providerId, "retired", context);
+      return { ok: true };
     },
     async testProvider(providerId, context) {
       await options.adminService.requirePermission(
@@ -385,7 +625,7 @@ export function createPostgresAdminOfficialGenerationService(
         base_url: string;
         credential_envelope: SecretEnvelope;
       }>(
-        `SELECT base_url,credential_envelope FROM public.official_provider_revisions WHERE id = $1`,
+        `SELECT base_url,credential_envelope FROM public.official_provider_revisions WHERE id = $1 AND status <> 'retired'`,
         [providerId],
       );
       if (!result.rows[0])
@@ -394,18 +634,17 @@ export function createPostgresAdminOfficialGenerationService(
           "RESOURCE_NOT_FOUND",
           "Official provider was not found",
         );
-      const baseUrl = await safeBaseUrl(result.rows[0].base_url);
+      const endpoint = await safeBaseUrl(result.rows[0].base_url, "probe");
       const { apiKey } = openSecret<{ apiKey: string }>(
         result.rows[0].credential_envelope,
         options.keyring,
       );
-      const probeUrl = new URL(baseUrl);
-      probeUrl.pathname = `${probeUrl.pathname.replace(/\/$/, "")}/models`;
-      const response = await fetch(probeUrl, {
-        headers: { Authorization: `Bearer ${apiKey}` },
-        redirect: "error",
-        signal: AbortSignal.timeout(15_000),
-      }).catch(() => null);
+      const response = await endpoint
+        .request({
+          headers: { Authorization: `Bearer ${apiKey}` },
+          signal: AbortSignal.timeout(15_000),
+        })
+        .catch(() => null);
       const contentLength = Number(
         response?.headers.get("content-length") ?? 0,
       );
@@ -429,7 +668,7 @@ export function createPostgresAdminOfficialGenerationService(
         base_url: string;
         credential_envelope: SecretEnvelope;
       }>(
-        `SELECT base_url, credential_envelope FROM public.official_provider_revisions WHERE id = $1`,
+        `SELECT base_url, credential_envelope FROM public.official_provider_revisions WHERE id = $1 AND status = 'active'`,
         [providerId],
       );
       if (!result.rows[0])
@@ -442,16 +681,13 @@ export function createPostgresAdminOfficialGenerationService(
         result.rows[0].credential_envelope,
         options.keyring,
       );
-      const url = new URL(result.rows[0].base_url);
-      const path = url.pathname.replace(/\/$/, "");
-      url.pathname = path.endsWith("/v1")
-        ? `${path}/models`
-        : `${path}/v1/models`;
-      const response = await fetch(url, {
-        headers: { Authorization: `Bearer ${apiKey}` },
-        redirect: "error",
-        signal: AbortSignal.timeout(15_000),
-      }).catch(() => null);
+      const endpoint = await safeBaseUrl(result.rows[0].base_url, "models");
+      const response = await endpoint
+        .request({
+          headers: { Authorization: `Bearer ${apiKey}` },
+          signal: AbortSignal.timeout(15_000),
+        })
+        .catch(() => null);
       if (!response?.ok) {
         await response?.body?.cancel().catch(() => undefined);
         throw new AdminAccessError(
@@ -509,6 +745,13 @@ export function createPostgresAdminOfficialGenerationService(
         );
       return { items: items.slice(0, 500) };
     },
+    async listImageTasks(query, context) {
+      await options.adminService.requirePermission(
+        context,
+        "official_generation.write",
+      );
+      return readOfficialImageLog(pool, query);
+    },
     async listModels(context) {
       await options.adminService.requirePermission(
         context,
@@ -526,13 +769,14 @@ export function createPostgresAdminOfficialGenerationService(
       );
       const id = randomUUID();
       await withTransaction(pool, async (client) => {
+        await lockChannels(client, input);
         await client.query(
           `
           INSERT INTO public.official_models (
             id, provider_revision_id, public_name, upstream_model_id,
             supports_generate, supports_edit, supports_references,
-            price_1k, price_2k, price_4k, status, parameter_template
-          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+            price_1k, price_2k, price_4k, status, parameter_template, image_api_protocol,primary_enabled
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
         `,
           [
             id,
@@ -547,8 +791,11 @@ export function createPostgresAdminOfficialGenerationService(
             input.prices["4K"],
             input.status,
             input.parameterTemplate ?? "auto",
+            input.imageApiProtocol ?? "auto",
+            input.primaryEnabled ?? true,
           ],
         );
+        await saveFallbacks(client, id, input);
         await insertAdminAuditEvent(
           client,
           {
@@ -562,7 +809,11 @@ export function createPostgresAdminOfficialGenerationService(
             userAgent: context.userAgent,
             after: {
               publicName: input.publicName,
+              channelCount: input.fallbackChannels
+                ? input.fallbackChannels.length + 1
+                : undefined,
               parameterTemplate: input.parameterTemplate ?? "auto",
+              imageApiProtocol: input.imageApiProtocol ?? "auto",
               prices: input.prices,
               status: input.status,
             },
@@ -577,13 +828,68 @@ export function createPostgresAdminOfficialGenerationService(
         context,
         "official_generation.write",
       );
-      await withTransaction(pool, async (client) => {
-        const result = await client.query(
+      return withTransaction(pool, async (client) => {
+        if ("providerRevisionId" in input)
+          await lockChannels(client, input, modelId);
+        const current = await lockModelLifecycle(client, modelId);
+        if (current.archived_at !== null)
+          throw new AdminAccessError(
+            409,
+            "OFFICIAL_MODEL_ARCHIVED",
+            "Restore the official model before editing or enabling it",
+          );
+        if (iso(current.updated_at) !== input.expectedUpdatedAt)
+          throw new AdminAccessError(
+            409,
+            "OFFICIAL_MODEL_CONFLICT",
+            "该模型已由其他操作更新，请刷新后重新编辑。",
+          );
+        if (!("providerRevisionId" in input)) {
+          if (input.status === current.status)
+            return findModel(modelId, client);
+          await client.query(
+            `UPDATE public.official_models SET status=$2,updated_at=GREATEST(clock_timestamp(),updated_at+interval '1 millisecond') WHERE id=$1`,
+            [modelId, input.status],
+          );
+          await insertAdminAuditEvent(
+            client,
+            {
+              actor: session.admin,
+              action: "admin.official_model.updated",
+              targetType: "official_model",
+              targetId: modelId,
+              result: "success",
+              requestId: context.requestId,
+              ipAddress: context.ipAddress,
+              userAgent: context.userAgent,
+              before: { status: current.status },
+              after: { status: input.status },
+            },
+            options.auditSecret,
+          );
+          return findModel(modelId, client);
+        }
+        if (input.fallbackChannels === undefined) {
+          const duplicate = await client.query(
+            `SELECT 1 FROM public.official_model_fallbacks
+            WHERE model_id=$1 AND provider_revision_id=$2 AND lower(upstream_model_id)=lower($3)`,
+            [modelId, input.providerRevisionId, input.upstreamModelId.trim()],
+          );
+          if (duplicate.rowCount)
+            throw new AdminAccessError(
+              400,
+              "VALIDATION_FAILED",
+              "该渠道已在备用列表中，请刷新后调整渠道顺序。",
+            );
+        }
+        const imageApiProtocol =
+          input.imageApiProtocol ?? current.image_api_protocol;
+        await client.query(
           `
           UPDATE public.official_models SET provider_revision_id=$2, public_name=$3,
             upstream_model_id=$4, supports_generate=$5, supports_edit=$6,
             supports_references=$7, price_1k=$8, price_2k=$9, price_4k=$10,
-            status=$11, parameter_template=$12, updated_at=now() WHERE id=$1
+            status=$11, parameter_template=$12, image_api_protocol=$13, primary_enabled=COALESCE($14,primary_enabled), updated_at=GREATEST(clock_timestamp(),updated_at+interval '1 millisecond') WHERE id=$1
         `,
           [
             modelId,
@@ -598,14 +904,11 @@ export function createPostgresAdminOfficialGenerationService(
             input.prices["4K"],
             input.status,
             input.parameterTemplate ?? "auto",
+            imageApiProtocol,
+            input.primaryEnabled ?? null,
           ],
         );
-        if (result.rowCount !== 1)
-          throw new AdminAccessError(
-            404,
-            "RESOURCE_NOT_FOUND",
-            "Official model was not found",
-          );
+        await saveFallbacks(client, modelId, input);
         await insertAdminAuditEvent(
           client,
           {
@@ -619,15 +922,123 @@ export function createPostgresAdminOfficialGenerationService(
             userAgent: context.userAgent,
             after: {
               publicName: input.publicName,
+              channelCount: input.fallbackChannels
+                ? input.fallbackChannels.length + 1
+                : undefined,
               parameterTemplate: input.parameterTemplate ?? "auto",
+              imageApiProtocol,
               prices: input.prices,
               status: input.status,
             },
           },
           options.auditSecret,
         );
+        return findModel(modelId, client);
       });
-      return findModel(modelId);
+    },
+    async deleteModel(modelId, input, context) {
+      const session = await options.adminService.requirePermission(
+        context,
+        "official_generation.write",
+      );
+      return withTransaction(pool, async (client) => {
+        const chat = input.kind === "chat";
+        if (input.kind === "image") {
+          const current = await lockModelLifecycle(client, modelId);
+          if (
+            current.provider_revision_id !==
+            input.providerRevisionId.toLowerCase()
+          )
+            throw new AdminAccessError(
+              404,
+              "RESOURCE_NOT_FOUND",
+              "模型已更换服务商，请刷新列表。",
+            );
+          if (iso(current.updated_at) !== input.expectedUpdatedAt)
+            throw new AdminAccessError(
+              409,
+              "OFFICIAL_MODEL_CONFLICT",
+              "该模型配置已变更，请刷新后重新确认删除。",
+            );
+        }
+        // Match the binding that was confirmed. A concurrent reassignment must
+        // not turn an old confirmation into a deletion on another provider.
+        const result = await client.query(
+          `UPDATE ${chat ? "public.official_chat_models" : "public.official_models"}
+           SET status='disabled', deleted_at=now(), updated_at=now()
+           WHERE id=$1 AND provider_revision_id=$2 AND deleted_at IS NULL`,
+          [modelId, input.providerRevisionId],
+        );
+        if (!result.rowCount)
+          throw new AdminAccessError(
+            404,
+            "RESOURCE_NOT_FOUND",
+            "模型已删除或已更换服务商，请刷新列表。",
+          );
+        await insertAdminAuditEvent(
+          client,
+          {
+            actor: session.admin,
+            action: chat
+              ? "admin.official_chat_model.deleted"
+              : "admin.official_model.deleted",
+            targetType: chat ? "official_chat_model" : "official_model",
+            targetId: modelId,
+            result: "success",
+            requestId: context.requestId,
+            ipAddress: context.ipAddress,
+            userAgent: context.userAgent,
+            before: { providerRevisionId: input.providerRevisionId },
+            after: { deleted: true },
+          },
+          options.auditSecret,
+        );
+        return { ok: true as const };
+      });
+    },
+    async setModelArchived(modelId, archived, context, expectedUpdatedAt) {
+      const session = await options.adminService.requirePermission(
+        context,
+        "official_generation.write",
+      );
+      return withTransaction(pool, async (client) => {
+        const current = await lockModelLifecycle(client, modelId);
+        if ((current.archived_at !== null) === archived)
+          return findModel(modelId, client);
+        if (iso(current.updated_at) !== expectedUpdatedAt)
+          throw new AdminAccessError(
+            409,
+            "OFFICIAL_MODEL_CONFLICT",
+            "该模型配置已变更，请刷新后重新确认。",
+          );
+        await client.query(
+          `UPDATE public.official_models
+           SET status = 'disabled', archived_at = CASE WHEN $2 THEN now() ELSE NULL END,
+               updated_at = GREATEST(clock_timestamp(),updated_at+interval '1 millisecond')
+           WHERE id = $1`,
+          [modelId, archived],
+        );
+        const next = await findModel(modelId, client);
+        await insertAdminAuditEvent(
+          client,
+          {
+            actor: session.admin,
+            action: archived
+              ? "admin.official_model.archived"
+              : "admin.official_model.restored",
+            targetType: "official_model",
+            targetId: modelId,
+            result: "success",
+            requestId: context.requestId,
+            ipAddress: context.ipAddress,
+            userAgent: context.userAgent,
+            before: { status: current.status, archived: !archived },
+            after: { status: next.status, archived },
+          },
+          options.auditSecret,
+        );
+        return next;
+      });
     },
     async getCreditSettings(context) {
       await options.adminService.requirePermission(context, "credit.read");
@@ -848,11 +1259,17 @@ export function createUnavailableAdminOfficialGenerationService(): AdminOfficial
   return {
     listProviders: unavailable,
     createProvider: unavailable,
+    updateProvider: unavailable,
+    setProviderEnabled: unavailable,
+    deleteProvider: unavailable,
     testProvider: unavailable,
     listProviderModels: unavailable,
+    listImageTasks: unavailable,
     listModels: unavailable,
     createModel: unavailable,
     updateModel: unavailable,
+    setModelArchived: unavailable,
+    deleteModel: unavailable,
     getCreditSettings: unavailable,
     updateCreditSettings: unavailable,
     listRedemptionBatches: unavailable,

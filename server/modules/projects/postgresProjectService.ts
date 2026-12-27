@@ -4,7 +4,10 @@ import type {
   WorkspaceRole,
 } from "@ai-canvas-cloud/contracts";
 import type { DbPool } from "../../db/postgres.js";
+import { withTransaction } from "../../db/postgres.js";
+import { lockWorkspaceStorageQuota } from "../workspaces/usage.js";
 import { AuthServiceError } from "../auth/service.js";
+import { assetLibraryRetentionSql } from "../assets/libraryRetention.js";
 import {
   createWorkspaceAuthorizationService,
   type WorkspaceAuthorizationService,
@@ -175,7 +178,7 @@ async function authorize(
 }
 
 export function createPostgresProjectService(
-  pool: Pick<DbPool, "query">,
+  pool: DbPool,
   options: { authorizationService?: WorkspaceAuthorizationService } = {},
 ): ProjectService {
   const authorizationService =
@@ -334,11 +337,13 @@ export function createPostgresProjectService(
     async deleteProject(projectId, actor) {
       await authorize(authorizationService, actor, PROJECT_WRITE_ROLES);
       assertProjectId(projectId);
-      const result = await pool.query<{
-        deleted: boolean;
-        released_bytes: string | number;
-      }>(
-        `
+      const result = await withTransaction(pool, async (client) => {
+        await lockWorkspaceStorageQuota(client, actor.workspaceId);
+        return client.query<{
+          deleted: boolean;
+          released_bytes: string | number;
+        }>(
+          `
           WITH target_project AS MATERIALIZED (
             SELECT id
             FROM projects
@@ -398,6 +403,8 @@ export function createPostgresProjectService(
             FROM candidate_assets ca
             WHERE a.id = ca.id
               AND ca.origin_project_id IS NOT NULL
+              AND a.quota_released_at IS NULL
+              AND NOT ${assetLibraryRetentionSql("a")}
               AND (
                 ca.status = 'pending'
                 OR ca.had_target_current_reference
@@ -441,8 +448,9 @@ export function createPostgresProjectService(
             EXISTS (SELECT 1 FROM deleted_project) AS deleted,
             COALESCE((SELECT SUM(byte_size) FROM released_assets), 0) AS released_bytes
         `,
-        [projectId, actor.workspaceId],
-      );
+          [projectId, actor.workspaceId],
+        );
+      });
 
       if (!result.rows[0]?.deleted) {
         projectNotFound();

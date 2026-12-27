@@ -15,6 +15,19 @@ test("settings validation rejects unsupported and sensitive fields", () => {
       error.apiCode === "VALIDATION_FAILED",
   );
   assert.throws(() => validateCanvasPreferencesPatch({}), AuthServiceError);
+  assert.throws(
+    () => validateCanvasPreferencesPatch({ canvasEdgesEnabled: "false" }),
+    AuthServiceError,
+  );
+});
+
+test("settings validation accepts an explicit edge visibility change", () => {
+  assert.deepEqual(
+    validateCanvasPreferencesPatch({ canvasEdgesEnabled: false }),
+    {
+      canvasEdgesEnabled: false,
+    },
+  );
 });
 
 test("settings service authorizes the trusted actor and preserves other UI state", async () => {
@@ -32,6 +45,7 @@ test("settings service authorizes the trusted actor and preserves other UI state
                 settings: {
                   ...DEFAULT_CANVAS_PREFERENCES,
                   canvasPerformanceMode: "performance",
+                  canvasEdgesEnabled: false,
                 },
                 updatedAt: "2026-08-03T12:00:00.000Z",
               },
@@ -51,10 +65,11 @@ test("settings service authorizes the trusted actor and preserves other UI state
   );
 
   const response = await service.update(
-    { canvasPerformanceMode: "performance" },
+    { canvasPerformanceMode: "performance", canvasEdgesEnabled: false },
     actor,
   );
   assert.equal(response.settings?.canvasPerformanceMode, "performance");
+  assert.equal(response.settings?.canvasEdgesEnabled, false);
   assert.match(calls[0]!.text, /jsonb_set/);
   assert.match(calls[0]!.text, /workspace_user_state\.ui_state_json/);
   assert.deepEqual(calls[0]!.values?.slice(0, 2), ["workspace_1", "user_1"]);
@@ -79,4 +94,44 @@ test("settings service returns an uninitialized response when no document exists
     await service.get({ userId: "user_1", workspaceId: "workspace_1" }),
     { settings: null, updatedAt: null },
   );
+});
+
+test("settings service defaults edges on for older documents without resetting preferences", async () => {
+  const settings = {
+    ...DEFAULT_CANVAS_PREFERENCES,
+    canvasGridEnabled: false,
+    themeMode: "light",
+  };
+  Reflect.deleteProperty(settings, "canvasEdgesEnabled");
+  const service = createPostgresCanvasPreferencesService(
+    {
+      async query() {
+        return {
+          rows: [
+            {
+              canvas_preferences: {
+                schemaVersion: 1,
+                settings,
+                updatedAt: "2026-08-03T12:00:00.000Z",
+              },
+            },
+          ],
+        };
+      },
+    } as never,
+    {
+      authorizationService: {
+        async requireWorkspaceAccess() {
+          return {} as never;
+        },
+      },
+    },
+  );
+  const response = await service.get({
+    userId: "user_1",
+    workspaceId: "workspace_1",
+  });
+  assert.equal(response.settings?.canvasEdgesEnabled, true);
+  assert.equal(response.settings?.canvasGridEnabled, false);
+  assert.equal(response.settings?.themeMode, "light");
 });

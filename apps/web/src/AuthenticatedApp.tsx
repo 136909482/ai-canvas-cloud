@@ -1,14 +1,14 @@
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
+import {
+  handleCanvasPagePopState,
+  useCanvasPage,
+} from "@/features/assetLibrary/navigation";
 import { ReactFlowProvider } from "@xyflow/react";
 import { LoaderCircle, Plus } from "lucide-react";
 import { AppFeedbackHost } from "@/components/AppFeedbackHost";
 import { AppTooltipHost } from "@/components/AppTooltipHost";
 import { Canvas } from "@/components/Canvas";
-import {
-  CanvasMoreMenu,
-  CanvasSaveButton,
-  CanvasTopBar,
-} from "@/components/CanvasTopBar";
+import { CanvasSaveButton, CanvasTopBar } from "@/components/CanvasTopBar";
 import { CanvasGenerationBar } from "@/components/CanvasGenerationBar";
 import { CanvasTextGenerationBar } from "@/components/CanvasTextGenerationBar";
 import { resetTextGenerationRuntime } from "@/features/textGeneration/orchestrator";
@@ -19,8 +19,11 @@ import { TaskQueueRunner } from "@/components/TaskQueueRunner";
 import { ThemeProvider } from "@/components/ThemeProvider";
 import { Toolbar } from "@/components/Toolbar";
 import { AccountMenu } from "@/features/auth/AccountMenu";
+import { LibraryBrowser } from "@/features/assetLibrary/LibraryBrowser";
+import { LibraryInsertionHost } from "@/features/assetLibrary/LibraryInsertionHost";
 import { registerAuthenticatedRuntimeCleanup } from "@/features/auth/useAuthStore";
 import { resetCreditBalanceRuntime } from "@/features/officialGeneration/creditRuntime";
+import { resetModelHealth } from "@/features/officialGeneration/modelHealth";
 import { useImageEditorStore } from "@/store/useImageEditorStore";
 import { useProjectDialogStore } from "@/store/useProjectDialogStore";
 import { useProjectStore } from "@/store/useProjectStore";
@@ -30,6 +33,7 @@ import { themeClasses } from "@/styles/themeClasses";
 registerAuthenticatedRuntimeCleanup(() => {
   resetTextGenerationRuntime();
   resetCreditBalanceRuntime();
+  resetModelHealth();
   useSettingsStore.getState().clearVaultSession();
   useProjectStore.getState().resetForSession();
 });
@@ -44,7 +48,6 @@ const ProjectManagerDialog = lazy(() =>
     default: module.ProjectManagerDialog,
   })),
 );
-
 function ImageEditorLoadingFallback() {
   return (
     <div
@@ -62,7 +65,7 @@ function EmptyProjectHint() {
   const openProjectDialog = useProjectDialogStore((state) => state.open);
 
   return (
-    <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center px-4">
+    <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center px-4">
       <div
         className={`pointer-events-auto w-full max-w-md rounded-lg p-6 text-center ${themeClasses.strongPanel}`}
       >
@@ -87,10 +90,25 @@ function EmptyProjectHint() {
 }
 
 function AppContent() {
+  const [handToolActive, setHandToolActive] = useState(false);
+  const page = useCanvasPage((state) => state.page);
+  const navigating = useCanvasPage((state) => state.pending);
+  useEffect(() => {
+    window.addEventListener("popstate", handleCanvasPagePopState);
+    return () =>
+      window.removeEventListener("popstate", handleCanvasPagePopState);
+  }, []);
   const hasHydrated = useProjectStore((state) => state.hasHydrated);
   const isReady = useProjectStore((state) => state.isReady);
   const activeProjectId = useProjectStore((state) => state.activeProjectId);
   const imageEditorSession = useImageEditorStore((state) => state.session);
+  useEffect(() => {
+    if (page !== "assets") return;
+    // Native document paste listeners on empty image nodes stay asleep.
+    const stopCanvasPaste = (event: ClipboardEvent) => event.stopPropagation();
+    window.addEventListener("paste", stopCanvasPaste, true);
+    return () => window.removeEventListener("paste", stopCanvasPaste, true);
+  }, [page]);
 
   if (!hasHydrated || !isReady) {
     return (
@@ -104,23 +122,30 @@ function AppContent() {
 
   return (
     <ReactFlowProvider>
+      <TaskQueueRunner />
       <div
-        className={`relative h-dvh w-full overflow-clip ${themeClasses.canvas}`}
+        inert={page === "assets" || navigating}
+        data-canvas-inactive={page === "assets" || navigating}
+        aria-hidden={page === "assets" || undefined}
+        className={`relative h-dvh w-full overflow-clip ${themeClasses.canvas} ${page === "assets" ? "invisible pointer-events-none" : ""}`}
       >
         <Toolbar
           leftSlot={<CanvasTopBar />}
           rightSlot={
             <>
               <CanvasSaveButton />
-              <CanvasMoreMenu />
               <AccountMenu />
             </>
           }
         />
-        <FloatingToolbar />
+        {page === "canvas" && (
+          <FloatingToolbar
+            handToolActive={handToolActive}
+            onHandToolChange={setHandToolActive}
+          />
+        )}
         <ProjectConflictBanner />
-        <TaskQueueRunner />
-        <Canvas />
+        <Canvas handToolActive={handToolActive} />
         <CanvasGenerationBar />
         <CanvasTextGenerationBar />
         {imageEditorSession ? (
@@ -132,6 +157,11 @@ function AppContent() {
         ) : null}
         {!activeProjectId ? <EmptyProjectHint /> : null}
       </div>
+      {page === "assets" && (
+        <div className="fixed inset-0 z-40">
+          <LibraryBrowser />
+        </div>
+      )}
     </ReactFlowProvider>
   );
 }
@@ -157,6 +187,7 @@ export default function AuthenticatedApp() {
       <ProjectBootstrap />
       <AppContent />
       <ProjectManagerDialogHost />
+      <LibraryInsertionHost />
       <AppFeedbackHost />
       <AppTooltipHost />
     </>

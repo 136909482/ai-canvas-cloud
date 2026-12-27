@@ -94,7 +94,7 @@
 
 ### `assets`
 
-保存 ID、workspace、来源项目、创建者、内部 object key、文件名、MIME、字节数、SHA-256、尺寸、asset kind、状态、软删除、`quota_released_at` 和时间戳。object key 唯一，只由服务端 ID 构成。`quota_released_at` 非空表示额度已立即释放，但对象仍在 7 天安全保留期内。
+保存 ID、workspace、来源项目、创建者、内部 object key、文件名、MIME、字节数、SHA-256、尺寸、asset kind、状态、软删除、`quota_released_at` 和时间戳。object key 唯一，只由服务端 ID 构成。`quota_released_at` 记录旧引用释放额度的时间；实际用量还须结合个人库及当前引用判断，不能仅由该字段决定。解除最后保护后，对象仍受 7 天 GC 宽限期保护。
 
 状态为 pending/completed/failed/quarantined/deleted。只有同一可信 workspace、未删除的 completed 资产可读取或引用。数据库不保存媒体 blob、签名 URL 或对象存储凭据。
 
@@ -108,7 +108,29 @@
 
 图 upsert 先删除节点旧引用，再写入去重的新引用；delete 节点同步删除引用。checkpoint 的历史引用集合在 manifest 中保护，不在本表复制。
 
-删除整个项目时，项目软删除、该项目 `asset_references` 清理、该项目 `project_snapshots.is_valid=false` 与 workspace user state 清理必须在同一事务中完成。工作区额度统计活动项目当前引用的资产；尚未完成的 `pending` 上传在来源项目活动期间继续占用预留额度，workspace 级资产继续计费。删除项目或单个节点后，没有其他活动节点引用的项目资产立即退出额度统计，但对象记录与对象存储文件继续保留至 7 天宽限期后的 GC。有效检查点只保护文件可恢复，不继续占用用户额度；恢复检查点重新建立当前引用后，资产重新计入额度。来源项目被删除的共享资产只要仍被活动项目当前引用就继续计费和保留。
+删除整个项目时，项目软删除、该项目 `asset_references` 清理、该项目 `project_snapshots.is_valid=false` 与 workspace user state 清理必须在同一事务中完成。工作区额度统计活动项目当前引用的资产；尚未完成的 `pending` 上传在来源项目活动期间继续占用预留额度，workspace 级资产继续计费。删除项目或单个节点后，没有其他活动节点引用且不受个人库保留的项目资产立即退出额度统计，但对象记录与对象存储文件继续保留至 7 天宽限期后的 GC。有效检查点只保护文件可恢复，不继续占用用户额度；恢复检查点重新建立当前引用后，资产重新计入额度。来源项目被删除的共享资产只要仍被活动项目当前引用或正常/未到期回收站条目保护就继续计费和保留。项目删除返回的释放量不重复计算已经释放的额度。
+
+### 个人资产库基础（`0048`）
+
+`assets.library_purpose` 持久化用途，允许 `legacy|image|mask|thumbnail|preview|video`，默认 `legacy`。本迁移不推断旧用途、不自动收录、不重置历史额度释放时间。
+
+`asset_library_folders` 保存 UUID、workspace、名称与时间；无父文件夹字段，只支持一层。名称去首尾空白后 1–80 字符。`0050` 增加 `creation_key`、原始请求名 `creation_name` 和 `deleted_at`；创建键按 workspace 唯一，未删除文件夹的名称按小写唯一。删除保留创建身份，清空库条目 folder 后软删除，支持名称复用，旧键不得复建。
+
+`asset_library_items` 保存 UUID、workspace、asset、库内名称、folder、favorite、`state=active|trash|expired`、collected/trashed/trash_expires/updated 时间。`(workspace_id, asset_id)` 唯一；名称 1–255 字符。正常状态不带回收站时间；回收站和过期状态必须带时间，到期固定为移入时间后 720 小时。复合外键禁止跨 workspace 关联资产和文件夹。GC 只软删除资产，所以库 tombstone 仍保留；账号最终清理可级联删除。
+
+`asset_derivatives` 保存 workspace、parent/child asset、`relation=thumbnail` 与时间。child 在 workspace 内唯一，一个 parent 最多一个 thumbnail，复合外键禁止跨 workspace 及自关联。`libraryEnrollment.ts` 在同事务内校验原图/缩略图用途、完成状态、无嵌套关系并按固定资产顺序锁定；第一条成功关联保持稳定，冲突和重试不替换关联。
+
+`0049` 为 `asset_uploads` 增加可空 `thumbnail_parent_asset_id`，复合外键约束同 workspace；它保存待上传缩略图的归属意图，不代表已建立派生关系。创建和完成均校验父图可用，完成后才写 `asset_derivatives`。用途保存在 `assets.library_purpose`，幂等上传元数据比较包含用途和父资产；重用幂等键改变这些字段被拒绝。普通上传完成、官方成功结算、目录包 commit 的资产及库写入同事务提交，失败回滚不展示。`(workspace_id,asset_id)` 冲突不修改已有名称、文件夹、收藏或删除状态。
+
+只有 personal workspace 的 completed、未删除、用途为 `image` 的资产可被收录。旧请求缺少用途时默认 `legacy`，明确的 mask/thumbnail/preview/video 会规范化为辅助用途。历史补入只接受仍正常计费的明确成品或官方成功任务结果，不恢复已释放额度。库写入、图恢复及删项目使用 workspace 配额锁；多资产库操作按 UUID 排序锁资产，锁后再判定完成状态和引用。GC 不获取 workspace 锁，避免反向等待。
+
+正常库条目、未到期回收站同时保护原图和关联缩略图并按唯一资产计费。过期库条目即使尚未由维护任务改为 `expired` 也不再提供库保护；仍有活动图或未确认官方结果引用则继续计费，有效检查点和社区保护仍阻止 GC。缩略图继承父图的这些保护；宽限期取库到期、父图最近释放时间和自身原有 GC 时间的较晚值。未曾入库的资产沿用既有计费规则。
+
+`0050` 同时为 `asset_uploads` 增加 `library_folder_id`，以复合外键防止跨 workspace 归属。只供无项目的成品上传使用，保留原目标参与幂等比较；完成事务只在首次收录时使用仍有效的目标，已软删除则未分类。账号清理先删除 upload，再清理库和文件夹，避免外键阻塞。
+
+管理服务写操作先锁 workspace，再校验成员、按 UUID 锁原图及派生资产，再锁库条目；整批最多 100 条，全部授权/状态检查通过才更新。恢复使用取得锁后的服务端时钟，最终 UPDATE 再检查到期条件；GC 已删除则整体回滚。重复 trash/restore 不重置期限、不翻转收藏。库内改名不触及项目图。
+
+库列表以数据库微秒时间和 UUID 做倒序 keyset 分页，游标绑定 workspace 与筛选。工作区用量的项目归属和未归属分类共用同一归属表达式，在只读 REPEATABLE READ 事务中读取；同一物理资产只落一个分类，不按跨画布引用次数累加。暂存导入预留独立计入总预留，不混入资产分类。
 
 ## 生成运营遥测
 
@@ -130,9 +152,11 @@ Admin dashboard 按 `Asia/Shanghai` 自然日聚合请求、结果、成功/失�
 
 ## 资产对象诊断与 GC
 
-通用维护命令默认只读。后台无引用资产清理固定使用 7 天宽限期，并拆分为只读 preview 与显式 apply。`pending` 已过期、`failed`、`quarantined`、软删除资产，以及已完成但不再被引用的 `completed` 资产，在宽限期后都可成为候选；只有未删除项目的当前 `asset_references` 或未删除项目的有效 `project_snapshots.asset_manifest_json` 引用才能保护资产，已删除项目遗留的引用和检查点不阻止回收。宽限期优先使用 `quota_released_at`，再回退到 pending 上传到期时间或资产最近的 `deleted_at/updated_at/created_at`；`quota_released_at` 清空后资产恢复正常计费和生命周期。
+通用维护命令默认只读。后台无引用资产清理固定使用 7 天宽限期，并拆分为只读 preview 与显式 apply。`pending` 已过期、`failed`、`quarantined`、软删除资产，以及已完成但不再被引用的 `completed` 资产，在宽限期后都可成为候选。未删除项目的当前 `asset_references`、有效 `project_snapshots.asset_manifest_json`、待审核或已发布社区投稿、保护期内未确认的官方生成结果，以及正常或未到期回收站库条目均可保护资产；关联缩略图继承原图的这些保护。已删除项目遗留的图引用和检查点不阻止回收。
 
-apply 逐资产加排他锁，并在持锁后的新语句快照中复查当前引用和有效 checkpoint manifest。completed 资产对象缺失时只在显式 apply 中把数据库状态收敛为 deleted；preview 只汇总可释放对象、容量和缺失对象记录。Admin 数据库角色不读取 asset ID、object key 或项目内容，聚合结果由普通 API 的最小权限角色计算。
+原有宽限期起点优先使用 `quota_released_at`，再回退到 pending 上传到期时间或资产最近的 `deleted_at/updated_at/created_at`；库条目到期时间和关联原图释放时间比原有起点晚时，采用更晚时间，避免到期立即回收。重新建立计费引用须通过额度校验；过期库条目继续保留删除标记，不因资产重新被画布引用而自动恢复。
+
+apply 逐资产加排他锁，并在持锁后的新语句快照中复查图、检查点、社区、官方结果和库及派生关系保护。completed 资产对象缺失时只在显式 apply 中把数据库状态收敛为 deleted；preview 只汇总可释放对象、容量和缺失对象记录。Admin 数据库角色不读取 asset ID、object key 或项目内容，聚合结果由普通 API 的最小权限角色计算。
 
 对象存储与 PostgreSQL 不能形成一个事务，收敛顺序固定为“锁后复查 -> 幂等删除对象 -> 更新数据库状态”。提交失败由后续幂等运行收敛。
 
@@ -240,7 +264,25 @@ SMTP 密码使用 AES-256-GCM 信封加密，每个 revision 使用随机 96 位
 
 ## 官方生成与积分
 
+迁移 `0056` 新增可空的 `official_generation_tasks.request_fingerprint`，使用带独立用途前缀的 HMAC-SHA256 摘要核对完整请求，沿用稳定的服务端 pepper。后台角色无权读取。旧排队任务可通过加密快照核对，早于迁移且已清除快照的历史任务仅校验原有标识与业务字段。生成提交先按 UUID 排序锁定服务商，再共享锁定模型并核对精确版本。任务日志新增运行中、失败、服务商及状态分页索引。先迁移再同步升级两端 API 和管理页。回退保留列与索引，前向修复可幂等重跑迁移，无需还原历史请求。
+
+迁移 `0057` 增加 `official_tasks_health_idx` 与 `official_chat_health_idx`，仅索引成功和失败的记录，按完成时间检索并覆盖模型 ID 和状态。当前公开状态只统计 `official_generation_tasks`，不读取暂缓发布的对话数据或渠道尝试记录。回退旧版可保留两个索引，建索引超时可在低峰期幂等重试。
+
+迁移 `0055` 保留 `official_models` 原绑定作为优先级 1，新增 `primary_enabled` 默认开启。`official_model_fallbacks` 以模型和优先级（2～12）为主键，存放独立服务商版本、上游 ID、协议、模板与开关。后台同一事务保存模型和有序渠道，在模型行锁内比对 `updated_at`，每次更新至少递增一毫秒。仅切换模型开关时保留渠道行。编辑服务商时一并迁移绑定并更新所有关联模型版本。提交时将可用渠道列表冻结在加密请求信封。旧任务沿用原绑定。仅任务预留、扣除或释放积分，逐次调用不单独结算。
+
+`official_image_attempts` 以任务和优先级为主键。调用前写入 `running`，结束后记录 `succeeded`、`failed` 或 `skipped` 及受约束的原因，随任务删除。服务商名称按历史版本读取。熔断统计使用上游模型、接口与模板的指纹，调用记录不保存真实上游模型 ID。管理员数据库角色只读调用明细和任务日志所需列。上游成功与资产入库分别记账，上传失败使用同一对象键重试一次。调用结束日志写入失败时独立补写。执行器中断回收时结束未完成的调用。并发创建由账户行锁串行化，重放只读已有任务，结算和退款先锁任务再更新账户。停服退款只处理仍在排队的预留任务。结算事务提交结果不明时，清理操作须先将对应 `pending` 资产条件更新为失败，禁止删除已结算的成品。部署时先迁移并配置角色权限，再同步更新服务端与管理端。回退前暂停提交、清空在途任务并停用多渠道模型，保留新增列与表。前向修复可重跑迁移和权限配置，保留历史调用记录。
+
+迁移 `0054` 为 `official_models` 和 `official_chat_models` 增加可空 `deleted_at`。删除按模型 ID 和确认时的服务商版本匹配，设置删除时间和停用状态，并在同一事务写入脱敏审计。已删除的行不可再启用、编辑或恢复，不参与服务商关联计数与版本迁移，保留原外键供历史任务和请求追溯。仅归档仍计入关联。先迁移再部署，新列默认为空。回退时保留列和约束并暂停模型及服务商管理，旧版会把已删除的行计入关联。前向修复可重跑迁移并升级 API 与后台，误删配置需新建模型。
+
+迁移 `0053` 为 `official_provider_revisions` 增加 `status`，默认 `active`。停用设为 `disabled`，保留各模型的独立开关。编辑在事务内插入新版本、迁移图片和对话模型的引用并把旧版本标为 `retired`。删除仅允许没有模型引用的版本，采用同样的退役标记。退役记录不会再出现在管理列表里，保留原始加密凭据供已提交的任务使用。服务商变更先锁定版本行，再检查引用或迁移模型，并在同一事务内写入脱敏审计。模型绑定、新请求通过共享行锁检查版本可用性。
+
+先执行迁移并为 Admin 数据库角色补充 `UPDATE (status)` 权限，再更新 API 和后台。回退时保留新增列，暂停新请求及服务商管理，旧版应用会忽略启停和退役状态。前向修复可重跑幂等迁移、重新配置角色权限并通过管理界面启用误停的服务商。已删除的配置需要重新创建。
+
+迁移 `0052` 为 `official_models` 增加非空列 `image_api_protocol`，新旧行默认 `auto`，约束只接受 `auto`、`gemini-generate-content`、`openai-images`、`openai-chat-completions`。提交时持有模型共享行锁，解析实际接口并将 `imageApiProtocol` 写入加密任务快照。旧快照缺少该字段时始终按原 Images 协议执行。先迁移并更新执行器，再开放新配置。回退前暂停提交并让新执行器处理完排队任务，保留新增列。前向修复可重跑幂等迁移，或为仅支持旧协议的中转站模型手动指定 `openai-images`。
+
 `user_feature_preferences` 保存用户级官方服务偏好，默认关闭。`official_provider_revisions` 保存不可变 Provider 协议、HTTPS endpoint 和 AES-256-GCM 凭据信封；`official_models` 保存公开名称、能力、1K/2K/4K 正整数价格和启停状态。迁移 `0046` 增加 `parameter_template`，默认 `auto`，约束为 `auto/generic/gpt-image/nano-banana`；只向普通用户公开解析后的模板，不公开上游模型 ID。提交任务时将服务端解析的模板、画质和背景一起冻结在现有加密请求信封中，不新增任务明文字段；模板配置修改不改变已提交任务。该迁移可重复执行，回退应用时保留新增列和任务快照，前向修复通过重跑迁移或后台修改模型模板完成。真实模型 ID、endpoint 与凭据只允许 Admin 和执行器读取，不进入普通用户响应。
+
+迁移 `0051` 为官方图片模型增加可空 `archived_at`，约束归档行必须为 `disabled`。归档、恢复和普通编辑通过行锁串行化，归档状态变更及审计在同一事务提交；新任务读取可用模型时加共享行锁。归档保留模型 ID、任务外键、请求快照和积分流水，恢复清空归档时间并保持停用。先应用迁移再更新 Admin；回退旧应用时保留新增列和约束，旧后台会把归档项显示为停用，且不能启用。前向修复可重跑迁移或通过归档列表恢复误归档条目。
 
 `credit_accounts` 以用户为唯一账户，`available_balance` 与 `reserved_balance` 均有非负约束。`credit_ledger_entries` 是不可变流水；任务提交事务同时锁定账户、可用余额减价、预留余额加价并写 `generation_reserve`，成功结算写 `generation_capture`，失败/排队取消写 `generation_release`。后台减分只检查可用余额，不触碰预留。`credit_settings.signup_bonus_enabled_at` 界定注册赠送生效时间，账户首次创建时按用户注册时间幂等判断。
 
@@ -303,3 +345,11 @@ commit 在一个事务中完成项目策略、资产 UUID 映射、图/引用/ch
 本地任务缓存是独立加密文档：`schemaVersion=4`、`cipherVersion=1`，IndexedDB 数据库版本为 4，兼容读取 v3 并迁移后重新加密为 v4；复用同一不可导出 AES-256-GCM 设备 Key，AAD 在 Origin/可信用户之外额外绑定项目 ID。任务使用 UUID，保存冻结的 Prompt/参考图/比例/分辨率、`modelEntryId`、adapter、执行模式、Manifest ID/版本、Provider 绑定指纹、`queued|running|done|error` 主状态、`requesting|polling|persisting` 本地阶段和受控 `remoteTaskId`；不保存 Manifest 正文、真实模型 ID、endpoint 或 API Key。`custom-http-image-v1` 使用固定 adapter ID，绑定指纹覆盖协议、Manifest 规范化内容、Base URL、凭据槽和模型。
 
 Provider 返回而 Cloud 资产尚未完成时，图片 Blob 存入独立 `taskResults` 对象仓库，使用同一设备 Key 加密，AAD 额外绑定 Origin、可信用户、项目和任务 ID。Cloud 保存失败只重试该 Blob，不重新发起 Provider POST；保存成功、任务删除、项目任务缓存删除或用户 Vault 清除时同步删除临时结果。任务文档和临时结果均按用户/项目分区，只属于当前浏览器，不进入 workspace/project record、checkpoint、迁移包、Cloud API、日志、诊断或 PostgreSQL。
+
+## 画布对话与官方文本计费
+
+`official_chat_models` 独立于图片模型，保存公开名称、后台 Provider 修订、上游模型 ID、识图能力、上下文字数上限、输出 token 上限、每回答固定积分和启停状态。`official_chat_requests` 保存 UUID 幂等 ID、可信 user/workspace/project、模型/Provider/价格能力快照、`ready|running|succeeded|failed|canceled` 状态、`reserved|captured|released` 计费状态、`has_output` 与过期/完成时间；不保存用户消息、回答正文、图片 URL 或凭据。
+
+创建事务锁定用户积分账户，核对展示价格后预留积分并写 `credit_ledger_entries`（`reference_type=official_chat`）。同 ID 同归属重试返回原请求，跨归属拒绝。流请求只可从 ready 原子领取一次，结算锁定请求与积分账户；扣除或退回余额、流水、请求终态在同一事务写入。成功扣除，失败退回；主动取消依据已输出正文决定扣除或退回。终态重复取消/完成/到期不重复结算。过期索引仅包含 reserved 请求。迁移 0047 为 additive expand；应用回退保留模型、请求与账本，不删表或重置积分，修复采用前向迁移。
+
+本机聊天历史使用独立 `ai-canvas-cloud-chat-history` IndexedDB，`keys` 保存 Origin/用户隔离的不可导出设备 Key，`histories` 保存含 workspace/项目 AAD 的 AES-GCM 密文文档。每项目多个会话，保留用户消息、引用快照、回答版本和计费公开状态。该文档不进入 PostgreSQL、普通 Zustand 持久化、项目记录、检查点、目录包或 Admin；清除网站数据会一并清除本机历史。

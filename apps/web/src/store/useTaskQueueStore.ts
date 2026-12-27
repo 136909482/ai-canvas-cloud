@@ -40,7 +40,11 @@ interface TaskQueueStore {
       | "providerManifestVersion"
     >,
   ) => void;
-  markTaskQueued: (id: string, patch?: Partial<GenerateTaskSnapshot>) => void;
+  markTaskQueued: (
+    id: string,
+    patch?: Partial<GenerateTaskSnapshot>,
+    renewIdentity?: boolean,
+  ) => string;
   markTaskRunning: (id: string, previewNodeId?: string | null) => void;
   resumePersistingTask: (id: string) => void;
   setTaskPhase: (id: string, phase: GenerateTaskPhase) => void;
@@ -57,7 +61,11 @@ interface TaskQueueStore {
     remoteStatus: GenerateTaskRemoteStatus,
   ) => void;
   markTaskDone: (id: string, patch?: Partial<GenerateTaskSnapshot>) => void;
-  markTaskError: (id: string, errorMsg: string) => void;
+  markTaskError: (
+    id: string,
+    errorMsg: string,
+    officialTerminalStatus?: GenerateTask["officialTerminalStatus"],
+  ) => void;
   markTaskPersistError: (id: string, errorMsg: string) => void;
   removeTask: (id: string) => void;
   clearFinishedTasks: () => void;
@@ -222,12 +230,19 @@ export const useTaskQueueStore = create<TaskQueueStore>((set, get) => ({
       ),
     })),
 
-  markTaskQueued: (id, patch) =>
+  markTaskQueued: (id, patch, renewIdentity = false) => {
+    const nextId = renewIdentity ? createTaskId() : id;
+    const now = Date.now();
     set((state) => ({
       tasks: state.tasks.map((task) =>
         task.id === id
           ? {
               ...mergeTaskSnapshot(task, patch),
+              id: nextId,
+              displayId: renewIdentity
+                ? createTaskDisplayId(`${nextId}:${now}:${task.prompt}`)
+                : task.displayId,
+              officialTerminalStatus: null,
               status: "queued",
               phase: null,
               errorMsg: "",
@@ -235,13 +250,15 @@ export const useTaskQueueStore = create<TaskQueueStore>((set, get) => ({
               remoteStatus: null,
               telemetryAttemptId: null,
               telemetryStartedAt: null,
-              createdAt: Date.now(),
+              createdAt: now,
               startedAt: 0,
               finishedAt: null,
             }
           : task,
       ),
-    })),
+    }));
+    return nextId;
+  },
 
   markTaskRunning: (id, previewNodeId) =>
     set((state) => ({
@@ -390,7 +407,7 @@ export const useTaskQueueStore = create<TaskQueueStore>((set, get) => ({
       ),
     })),
 
-  markTaskError: (id, errorMsg) =>
+  markTaskError: (id, errorMsg, officialTerminalStatus = null) =>
     set((state) => ({
       tasks: state.tasks.map((task) =>
         task.id === id
@@ -398,6 +415,7 @@ export const useTaskQueueStore = create<TaskQueueStore>((set, get) => ({
               ...task,
               status: "error",
               remoteStatus: task.remoteTaskId ? "FAILURE" : task.remoteStatus,
+              officialTerminalStatus,
               errorMsg,
               finishedAt: Date.now(),
             }

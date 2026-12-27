@@ -98,14 +98,16 @@ IndexedDB/WebCrypto 明文边界集中在 Vault 与任务快照模块。普通�
 
 - `project-graph` 独占节点、连线、change、version/sequence 和当前节点资产引用写入。
 - `project-snapshots` 独占 checkpoint 与 restore。
-- `assets` 独占上传确认、私有读取、配额、无引用资产扫描与 GC；普通 API 执行引用复查和对象删除。
+- `assets` 独占上传确认、私有读取、配额、无引用资产扫描与 GC；普通 API 执行引用复查和对象删除。`libraryRetention.ts` 提供个人库保留与派生图保护查询，由额度、图引用、删项目及 GC 共用；`libraryEnrollment.ts` 统一完成收录和缩略图关联，`libraryImport.ts` 解析导入图中的用途与原图/缩略图关系，`libraryBackfill.ts` 提供受控历史补入，由 `scripts/backfill-asset-library.mjs` 调用，默认只预检。`libraryService.ts` 负责个人库分页、整理、文件夹与回收站事务；`apps/api/src/fastify/routes/assetLibrary.ts` 只做会话与 HTTP 适配，contracts 的 `assetLibrary.ts/assetLibraryHttpSchema.ts` 定义共享类型与接口结构。一期总指导见 [ASSET_LIBRARY](ASSET_LIBRARY.md)，阶段进度见 ROADMAP。
 - `migrations` 编排导入导出，但复用图、资产和 checkpoint 领域 helper。
 - `announcements` 独占公告草稿/发布/下线生命周期、用户时间线查询和幂等已读回执；HTTP 路由与 React 组件不直接写公告表。
 - `settings` 独占非敏感画布偏好的校验、成员授权与 `workspace_user_state.ui_state_json` 字段级合并；不得接收 Provider Vault 或客户端身份字段。
 - `admin` 只能通过受限服务读取普通用户最小投影、发布加密 SMTP/站点配置并写脱敏审计；资产清理只通过内部密钥调用普通 API 并接收聚合结果，Admin 数据库角色不得读取 object key。
 - `mail` 是 API 与 Admin API 共用的受控 SMTP 执行层；它不读取 HTTP 请求或数据库，主密钥只由两个服务器入口注入。
 
-普通 API 除账号、项目图和资产路由外，还提供官方模型偏好、公开模型目录、积分、兑换码及官方图片任务路由。用户自定义 Provider 仍不经过 Cloud；`server/modules/official-generation` 只执行后台预设的受控 Provider，并通过对象存储服务写入结果资产。
+普通 API 除账号、项目图和资产路由外，还提供官方模型偏好、公开模型目录、积分、兑换码及官方图片任务路由。用户自定义 Provider 仍不经过 Cloud。`server/modules/official-generation` 只执行后台预设的受控 Provider，并通过对象存储服务写入结果资产。
+
+`packages/contracts/src/imageProtocol.ts` 供浏览器自定义渠道与服务端官方图片执行器共用，负责按模型 ID 识别接口、构造 Gemini 和 Chat Completions 生图请求体、解析 Gemini 图片。鉴权、网络请求、资产读取与结果存储分别由各端处理。
 
 官方能力的目录职责：
 
@@ -136,6 +138,10 @@ IndexedDB/WebCrypto 明文边界集中在 Vault 与任务快照模块。普通�
 
 ## 测试放置
 
+`apps/web/src/features/assetLibrary` 负责个人资产 API 客户端、按会话挂载的分页 Hook、可见图片签名、共用管理/选图组件、详情和页面导航。`FloatingToolbar` 保留当前画布素材列表并嵌入个人资产选图；`Canvas` 处理受控库拖拽，图片插入经原有 Canvas/History store。`features/projectManager/serialSave.ts` 串行化自动、手动及导航保存，不持有图快照。
+
+`scripts/asset-library-browser.integration.test.mjs` 在独立浏览器上下文中拦截 API，验证前端交互契约；不替代真实数据库/对象存储的两账号与双设备 E2E。浏览器依赖和运行环境通过显式环境变量提供，不随前端生产包引入。
+
 - 纯函数测试与被测模块同目录，命名 `*.test.ts`。
 - 真实 PostgreSQL、Redis 或对象存储测试命名 `*.integration.test.ts`。
 - API/领域集成测试放在对应 app 或 server module。
@@ -144,3 +150,14 @@ IndexedDB/WebCrypto 明文边界集中在 Vault 与任务快照模块。普通�
 - 当前版本的目录包和快照样本统一放 `test-fixtures/`，不得静默改写已提交样本。
 
 测试选择和验证层级见 [`DEVELOPMENT.md`](DEVELOPMENT.md)。
+
+### 画布 AI 对话
+
+此模块保留实现供后续发布；当前应用入口、普通/Admin 路由与运行时装配均不接入。
+
+- `apps/web/src/features/canvasChat`：悬浮侧栏、会话状态机、上下文裁剪、官方/自定义执行适配和明确确认的画布写入。
+- `apps/web/src/platform/local/chatHistory.ts`：Origin/用户/workspace/项目隔离的本机加密历史，独立于 Provider Vault 的保存选项。
+- `packages/contracts/src/officialChat.ts`、`chatProtocol.ts`：官方公开契约与两端共用的流式协议读取器。
+- `server/modules/official-generation/chatService.ts`：官方文本执行、授权、资产读取、一次领取与积分结算；不保存聊天正文。
+- `server/modules/admin/officialChatAdminService.ts`：后台文本模型与能力/价格配置，复用官方 Provider 修订和管理审计。
+- 两个 API 的 `fastify/routes/officialChat.ts`：会话、schema、SSE 和后台模型路由；Admin Web 的 `OfficialChatModelsPanel.tsx` 提供配置入口。

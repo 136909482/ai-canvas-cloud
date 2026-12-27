@@ -37,3 +37,13 @@ export function getStorageUsagePercentage(
 
   return Math.min(100, Math.round((totalBytes / quotaBytes) * 1000) / 10);
 }
+
+export function rankStorageProjects<
+  T extends { name: string; storageBytes: number },
+>(projects: readonly T[], search: string) {
+  const query = search.trim().toLowerCase();
+  return [...projects]
+    .sort((a, b) => b.storageBytes - a.storageBytes)
+    .map((project, index) => ({ project, rank: index + 1 }))
+    .filter(({ project }) => project.name.toLowerCase().includes(query));
+}

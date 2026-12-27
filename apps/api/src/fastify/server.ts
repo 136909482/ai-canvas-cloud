@@ -18,7 +18,10 @@ import { createUnavailableWorkspaceUsageService } from "@ai-canvas-cloud/server/
 import { createUnavailableGenerationTelemetryService } from "@ai-canvas-cloud/server/modules/generation-telemetry";
 import { createUnavailableGenerationTaskRecordService } from "@ai-canvas-cloud/server/modules/generation-task-records";
 import { createUnavailableOfficialGenerationService } from "@ai-canvas-cloud/server/modules/official-generation";
-import { createUnavailableAssetService } from "@ai-canvas-cloud/server/modules/assets";
+import {
+  createUnavailableAssetService,
+  createUnavailableAssetLibraryService,
+} from "@ai-canvas-cloud/server/modules/assets";
 import {
   createUnavailableMigrationAssetUploadService,
   createUnavailableMigrationExportService,
@@ -41,6 +44,7 @@ import { registerTelemetryRoutes } from "./routes/telemetry.js";
 import { registerTaskRecordRoutes } from "./routes/taskRecords.js";
 import { registerAuthRoutes } from "./routes/auth.js";
 import { registerAssetRoutes } from "./routes/assets.js";
+import { registerAssetLibraryRoutes } from "./routes/assetLibrary.js";
 import { registerMigrationRoutes } from "./routes/migrations.js";
 import { registerProjectRoutes } from "./routes/projects.js";
 import { registerAnnouncementRoutes } from "./routes/announcements.js";
@@ -171,6 +175,11 @@ export async function createFastifyApiServer(options: ServerOptions) {
     assetService,
     authContext,
     config: options.config,
+  });
+  registerAssetLibraryRoutes(app, {
+    authContext,
+    service:
+      options.assetLibraryService ?? createUnavailableAssetLibraryService(),
   });
   registerMigrationRoutes(app, {
     authContext,

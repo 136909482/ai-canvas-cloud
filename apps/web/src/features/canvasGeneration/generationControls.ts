@@ -1,5 +1,8 @@
 import { isGptImageModel } from "@/api/imageAdapter";
-import type { OfficialModelSummary } from "@ai-canvas-cloud/contracts";
+import type {
+  OfficialModelPrices,
+  OfficialModelSummary,
+} from "@ai-canvas-cloud/contracts";
 import {
   normalizeGenerateOutputCount,
   normalizeGenerateRatio,
@@ -29,23 +32,40 @@ import { enqueueGenerateTask } from "@/features/generateQueue/orchestrator";
 import { useCanvasStore } from "@/store/useCanvasStore";
 import { useTaskQueueStore } from "@/store/useTaskQueueStore";
 
+export function getGenerateResolutionOptions(
+  model: OfficialModelSummary | undefined,
+  hasMaskImage: boolean,
+): string[] {
+  const options = model?.optionsByResolution;
+  if (!options) return RESOLUTIONS;
+  return RESOLUTIONS.filter((size) => {
+    const supported = options[size as keyof OfficialModelPrices];
+    return supported && (!hasMaskImage || supported.mask);
+  });
+}
+
 export function canConfigureGenerateQuality(
   selection: NodeModelSelection,
   officialModels: OfficialModelSummary[] = [],
+  resolution: string = "1K",
 ) {
   const ref = parseModelSelectionRef(selection.reference);
-  return ref.source === "official"
-    ? officialModels.find((model) => model.id === ref.modelId)
-        ?.parameterTemplate === "gpt-image"
-    : isGptImageModel(selection.selectedModel?.modelId ?? "");
+  if (ref.source !== "official")
+    return isGptImageModel(selection.selectedModel?.modelId ?? "");
+  const model = officialModels.find((item) => item.id === ref.modelId);
+  return model?.optionsByResolution
+    ? !!model.optionsByResolution[resolution as keyof OfficialModelPrices]
+        ?.qualityAndBackground
+    : model?.parameterTemplate === "gpt-image";
 }
 
 export function canConfigureGenerateBackground(
   selection: NodeModelSelection,
   officialModels: OfficialModelSummary[] = [],
+  resolution: string = "1K",
 ) {
   return (
-    canConfigureGenerateQuality(selection, officialModels) &&
+    canConfigureGenerateQuality(selection, officialModels, resolution) &&
     (isOfficialModelReference(selection.reference) ||
       selection.selectedProvider?.protocol === "openai-compatible")
   );
@@ -103,6 +123,25 @@ export function buildGenerateSubmission({
   const maskImage = data.maskInputEnabled ? maskSource : null;
   if (maskImage && references.length === 0)
     return { kind: "error", message: "使用蒙版重绘需要同时连接原图和蒙版" };
+  const resolution = RESOLUTIONS.includes(data.resolution)
+    ? data.resolution
+    : "1K";
+  const ref = parseModelSelectionRef(modelSelection.reference);
+  if (ref.source === "official") {
+    const options = officialModels.find(
+      (item) => item.id === ref.modelId,
+    )?.optionsByResolution;
+    if (options) {
+      const supported = options[resolution as keyof OfficialModelPrices];
+      if (!supported)
+        return { kind: "error", message: "当前平台模型暂不支持此分辨率。" };
+      if (maskImage && !supported.mask)
+        return {
+          kind: "error",
+          message: "当前平台模型在此分辨率下暂不支持蒙版重绘。",
+        };
+    }
+  }
   const toTaskImage = (image: ReferenceImageItem) => ({
     sourceNodeId: image.sourceId,
     imageUrl: image.imageUrl,
@@ -131,13 +170,19 @@ export function buildGenerateSubmission({
       negativePrompt: data.negativePrompt,
       model,
       ratio: normalizeGenerateRatio(data.ratio),
-      resolution: RESOLUTIONS.includes(data.resolution)
-        ? data.resolution
-        : "1K",
-      quality: canConfigureGenerateQuality(modelSelection, officialModels)
+      resolution,
+      quality: canConfigureGenerateQuality(
+        modelSelection,
+        officialModels,
+        resolution,
+      )
         ? data.quality || "auto"
         : null,
-      ...(canConfigureGenerateBackground(modelSelection, officialModels)
+      ...(canConfigureGenerateBackground(
+        modelSelection,
+        officialModels,
+        resolution,
+      )
         ? { background: normalizeGptImageBackground(data.background) }
         : {}),
       operationType: maskImage ? "image-edit" : undefined,

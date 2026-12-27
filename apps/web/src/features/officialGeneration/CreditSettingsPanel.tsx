@@ -1,19 +1,17 @@
+import { SettingsConfirm } from "@/components/toolbar/SettingsSubdialog";
 import { useCallback, useEffect, useState } from "react";
-import {
-  BadgeCheck,
-  KeyRound,
-  LoaderCircle,
-  RefreshCw,
-  ShieldCheck,
-  Zap,
-} from "lucide-react";
+import { RefreshCw, Zap } from "lucide-react";
 import type {
   CreditLedgerEntry,
   OfficialGenerationPreferences,
 } from "@ai-canvas-cloud/contracts";
 import { CloudApiError } from "@/api/cloudApiClient";
 import { CanvasSettingsSwitch } from "@/components/toolbar/settingsComponents";
-import { themeClasses } from "@/styles/themeClasses";
+import {
+  SettingsEmpty,
+  SettingsGroup,
+  SettingsRow,
+} from "@/components/toolbar/SettingsLayout";
 import {
   fetchCreditBalance,
   fetchCreditLedger,
@@ -23,20 +21,16 @@ import {
   updateOfficialGenerationPreferences,
 } from "./api";
 import { useCreditBalanceRuntime } from "./creditRuntime";
-import { getVisibleCreditLedgerEntries } from "./creditLedger";
+import { invalidateModelHealth } from "./modelHealth";
+import {
+  getVisibleCreditLedgerEntries,
+  ledgerEntryLabel,
+  mergeCreditEntries,
+} from "./creditLedger";
 import {
   setOfficialGenerationPreferences,
   setOfficialGenerationRuntime,
 } from "./runtime";
-
-const ENTRY_LABELS: Record<CreditLedgerEntry["type"], string> = {
-  signup_bonus: "注册赠送",
-  redemption: "兑换码",
-  admin_adjustment: "管理员调整",
-  generation_reserve: "官方生成预留",
-  generation_capture: "官方生成扣除",
-  generation_release: "官方生成退回",
-};
 
 function errorText(error: unknown) {
   return error instanceof CloudApiError
@@ -49,238 +43,270 @@ export function CreditSettingsPanel() {
     useState<OfficialGenerationPreferences | null>(null);
   const balance = useCreditBalanceRuntime();
   const [entries, setEntries] = useState<CreditLedgerEntry[]>([]);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [code, setCode] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [pending, setPending] = useState<
+    "refresh" | "redeem" | "toggle" | "more" | null
+  >("refresh");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const visibleEntries = getVisibleCreditLedgerEntries(entries);
+  const busy = pending !== null;
+  const [confirmEnable, setConfirmEnable] = useState(false);
+  const [direction, setDirection] = useState("all");
+  const visible = getVisibleCreditLedgerEntries(entries).filter((entry) => {
+    const delta = entry.availableDelta || entry.reservedDelta;
+    return direction === "all" || (direction === "in" ? delta > 0 : delta < 0);
+  });
 
-  const load = useCallback(async () => {
-    setBusy(true);
-    setError("");
-    try {
-      const [nextPreferences, , ledger] = await Promise.all([
-        fetchOfficialGenerationPreferences(),
-        fetchCreditBalance(),
-        fetchCreditLedger(),
-      ]);
-      setPreferences(nextPreferences);
-      setOfficialGenerationPreferences(nextPreferences);
-      setEntries(ledger.items);
-    } catch (reason) {
-      setError(errorText(reason));
-    } finally {
-      setBusy(false);
-    }
+  const loadLedger = useCallback(async (cursor?: string) => {
+    const page = await fetchCreditLedger(cursor);
+    setEntries((current) =>
+      cursor ? mergeCreditEntries(current, page.items) : page.items,
+    );
+    setNextCursor(page.nextCursor);
   }, []);
 
-  useEffect(() => void load(), [load]);
+  const refresh = useCallback(async () => {
+    setPending("refresh");
+    setError("");
+    setNotice("");
+    try {
+      const results = await Promise.allSettled([
+        fetchOfficialGenerationPreferences().then((next) => {
+          setPreferences(next);
+          setOfficialGenerationPreferences(next);
+        }),
+        fetchCreditBalance(),
+        loadLedger(),
+      ]);
+      const failure = results.find((result) => result.status === "rejected");
+      if (failure) setError(errorText(failure.reason));
+    } finally {
+      setPending(null);
+    }
+  }, [loadLedger]);
+
+  useEffect(() => void refresh(), [refresh]);
 
   async function toggle() {
-    if (!preferences || !preferences.platformEnabled || busy) return;
-    if (
-      !preferences.userEnabled &&
-      !window.confirm(
-        "开启后，选择官方模型生成图片会按分辨率使用对应数量。确认开启吗？",
-      )
-    )
-      return;
-    setBusy(true);
+    if (!preferences?.platformEnabled || busy) return;
+    setPending("toggle");
     setError("");
+    setNotice("");
     try {
-      const nextPreferences = await updateOfficialGenerationPreferences(
+      const next = await updateOfficialGenerationPreferences(
         !preferences.userEnabled,
       );
-      setPreferences(nextPreferences);
-      if (nextPreferences.effectiveEnabled) {
-        const models = await fetchOfficialModels();
-        setOfficialGenerationRuntime(models);
-      } else {
-        setOfficialGenerationPreferences(nextPreferences);
-      }
-      setNotice(
-        preferences.userEnabled ? "官方接口服务已关闭" : "官方接口服务已开启",
-      );
+      setPreferences(next);
+      setOfficialGenerationPreferences(next);
+      invalidateModelHealth();
+      if (next.effectiveEnabled)
+        setOfficialGenerationRuntime(await fetchOfficialModels());
+      setNotice(next.userEnabled ? "平台模型已开启" : "平台模型已关闭");
     } catch (reason) {
       setError(errorText(reason));
     } finally {
-      setBusy(false);
+      setPending(null);
     }
   }
 
   async function redeem() {
     if (!code.trim() || busy) return;
-    setBusy(true);
+    setPending("redeem");
     setError("");
     setNotice("");
     try {
       const result = await redeemCreditCode(code);
       setCode("");
-      setNotice(`兑换成功，已增加 ${result.credited}`);
-      const ledger = await fetchCreditLedger();
-      setEntries(ledger.items);
+      setDirection("all");
+      setNotice(`兑换成功，已增加 ${result.credited} 积分`);
+      await loadLedger();
     } catch (reason) {
       setError(errorText(reason));
     } finally {
-      setBusy(false);
+      setPending(null);
+    }
+  }
+
+  async function more() {
+    if (!nextCursor || busy) return;
+    setPending("more");
+    setError("");
+    try {
+      await loadLedger(nextCursor);
+    } catch (reason) {
+      setError(errorText(reason));
+    } finally {
+      setPending(null);
     }
   }
 
   return (
-    <div className="space-y-4">
-      <section className="overflow-hidden rounded-[10px] border border-[var(--border-subtle)] bg-[var(--control-bg)]">
-        <div className="flex min-h-20 items-center justify-between gap-5 border-b border-[var(--border-subtle)] px-4 py-3">
-          <div className="flex min-w-0 items-center gap-3">
-            <span className="grid h-9 w-9 shrink-0 place-items-center rounded-[8px] bg-emerald-500/10 text-emerald-400">
-              <ShieldCheck className="h-4 w-4" />
-            </span>
-            <div className="min-w-0">
-              <h3
-                className={`text-sm font-semibold ${themeClasses.textPrimary}`}
-              >
-                官方接口服务
-              </h3>
-              <p className={`mt-1 text-xs ${themeClasses.textMuted}`}>
-                {preferences?.platformEnabled
-                  ? "官方模型与我的模型分组显示"
-                  : "平台暂未开放"}
-              </p>
-            </div>
-          </div>
-          <CanvasSettingsSwitch
-            checked={preferences?.userEnabled ?? false}
-            disabled={!preferences?.platformEnabled || busy}
-            label="启用官方接口服务"
-            onChange={() => void toggle()}
-          />
+    <>
+      <SettingsRow
+        label="启用平台模型"
+        hint={
+          preferences?.platformEnabled === false
+            ? "平台暂未开放此服务。"
+            : "由平台提供中转服务，按使用情况消耗积分，无需填写个人 API Key。"
+        }
+      >
+        <CanvasSettingsSwitch
+          label="启用平台模型"
+          checked={preferences?.effectiveEnabled ?? false}
+          disabled={!preferences?.platformEnabled || busy}
+          onChange={() =>
+            preferences?.userEnabled ? void toggle() : setConfirmEnable(true)
+          }
+        />
+      </SettingsRow>
+      {confirmEnable && (
+        <SettingsConfirm
+          title="开启平台模型"
+          action="确认开启"
+          onClose={() => setConfirmEnable(false)}
+          onConfirm={() => {
+            setConfirmEnable(false);
+            void toggle();
+          }}
+        >
+          平台会按所用模型和生成参数扣除积分，使用前请确认积分余额。
+        </SettingsConfirm>
+      )}
+      <div className="my-5 grid grid-cols-2 divide-x divide-[var(--border-subtle)] rounded-xl bg-[var(--control-bg)] py-5">
+        <div className="px-5">
+          <p className="sc-section-title">可用积分</p>
+          <strong className="mt-1 flex items-center gap-2 text-2xl font-semibold tabular-nums">
+            <Zap
+              size={17}
+              className="fill-current text-[var(--sc-highlight)]"
+            />
+            {balance?.available ?? "—"}
+          </strong>
         </div>
-        <div className="grid grid-cols-2 divide-x divide-[var(--border-subtle)]">
-          <div className="px-4 py-4">
-            <span className={`text-xs ${themeClasses.textMuted}`}>
-              可用
-              <Zap
-                className="ml-1 inline h-3 w-3 fill-current text-[var(--text-secondary)]"
-                aria-label="算力"
-              />
-            </span>
-            <strong
-              className={`mt-1 block text-2xl ${themeClasses.textSecondary}`}
-            >
-              {balance?.available ?? "--"}
-            </strong>
-          </div>
-          <div className="px-4 py-4">
-            <span className={`text-xs ${themeClasses.textMuted}`}>
-              任务预留
-            </span>
-            <strong
-              className={`mt-1 block text-2xl ${themeClasses.textSecondary}`}
-            >
-              {balance?.reserved ?? "--"}
-            </strong>
-          </div>
+        <div className="px-5">
+          <p className="sc-section-title">任务预留</p>
+          <strong className="mt-1 block text-2xl font-semibold tabular-nums">
+            {balance?.reserved ?? "—"}
+          </strong>
         </div>
-      </section>
-
-      <section className="rounded-[10px] border border-[var(--border-subtle)] bg-[var(--control-bg)] p-4">
-        <div className="mb-3 flex items-center gap-2">
-          <KeyRound className="h-4 w-4 text-amber-400" />
-          <h3 className={`text-sm font-semibold ${themeClasses.textPrimary}`}>
-            兑换
-          </h3>
-        </div>
-        <div className="flex gap-2">
+      </div>
+      <SettingsGroup title="积分兑换">
+        <form
+          className="flex gap-2 pt-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void redeem();
+          }}
+        >
           <input
+            className="sc-input h-9 min-w-0 flex-1"
             value={code}
-            onChange={(event) => setCode(event.target.value.toUpperCase())}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") void redeem();
+            onChange={(e) => {
+              setCode(e.target.value.toUpperCase());
+              setNotice("");
+              setError("");
             }}
             placeholder="输入兑换码"
+            aria-label="兑换码"
             maxLength={128}
-            className="h-9 min-w-0 flex-1 rounded-[8px] border border-[var(--border-subtle)] bg-[var(--panel-bg-strong)] px-3 text-sm text-[var(--text-primary)] outline-none focus:border-amber-400/50"
+            disabled={pending === "redeem"}
           />
           <button
-            type="button"
-            onClick={() => void redeem()}
-            disabled={!code.trim() || busy}
-            className="inline-flex h-9 items-center gap-2 rounded-[8px] bg-amber-400 px-4 text-sm font-semibold text-neutral-950 transition hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-40"
+            className="sc-button sc-primary"
+            type="submit"
+            disabled={busy || !code.trim()}
           >
-            {busy ? (
-              <LoaderCircle className="h-4 w-4 animate-spin" />
-            ) : (
-              <BadgeCheck className="h-4 w-4" />
-            )}
-            兑换
+            {pending === "redeem" ? "兑换中…" : "兑换积分"}
           </button>
-        </div>
-        {error ? <p className="mt-2 text-xs text-red-400">{error}</p> : null}
-        {notice ? (
-          <p className="mt-2 text-xs text-emerald-400">{notice}</p>
-        ) : null}
-      </section>
-
-      <section className="overflow-hidden rounded-[10px] border border-[var(--border-subtle)] bg-[var(--control-bg)]">
-        <header className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3">
+        </form>
+        {notice && (
+          <p role="status" className="mt-2 text-xs text-[var(--sc-ok)]">
+            {notice}
+          </p>
+        )}
+        {error && (
+          <p role="alert" className="mt-2 text-xs text-red-500">
+            {error}
+          </p>
+        )}
+      </SettingsGroup>
+      <SettingsGroup
+        title="积分明细"
+        action={
           <div className="flex items-center gap-2">
-            <Zap className="h-4 w-4 fill-current text-[var(--text-secondary)]" />
-            <h3 className={`text-sm font-semibold ${themeClasses.textPrimary}`}>
-              使用记录
-            </h3>
-          </div>
-          <button
-            type="button"
-            onClick={() => void load()}
-            aria-label="刷新使用记录"
-            className={`${themeClasses.iconButton} h-8 w-8 rounded-[8px]`}
-          >
-            <RefreshCw
-              className={`h-3.5 w-3.5 ${busy ? "animate-spin" : ""}`}
-            />
-          </button>
-        </header>
-        <div className="divide-y divide-[var(--border-subtle)]">
-          {visibleEntries.length === 0 ? (
-            <p
-              className={`px-4 py-8 text-center text-xs ${themeClasses.textMuted}`}
+            <select
+              className="sc-select"
+              aria-label="积分收支筛选"
+              value={direction}
+              onChange={(e) => setDirection(e.target.value)}
             >
-              暂无使用记录
-            </p>
-          ) : (
-            visibleEntries.map((entry) => {
-              const displayedDelta =
-                entry.availableDelta || entry.reservedDelta;
-              return (
-                <div
-                  key={entry.id}
-                  className="flex items-center justify-between gap-4 px-4 py-3"
-                >
-                  <div className="min-w-0">
-                    <strong
-                      className={`block truncate text-[13px] ${themeClasses.textPrimary}`}
-                    >
-                      {ENTRY_LABELS[entry.type]}
-                    </strong>
-                    <time
-                      className={`mt-0.5 block text-[11px] ${themeClasses.textMuted}`}
-                    >
-                      {new Date(entry.createdAt).toLocaleString("zh-CN", {
-                        hour12: false,
-                      })}
-                    </time>
-                  </div>
-                  <span
-                    className={`shrink-0 font-mono text-sm ${themeClasses.textSecondary}`}
-                  >
-                    {displayedDelta > 0 ? "+" : ""}
-                    {displayedDelta}
-                  </span>
-                </div>
-              );
-            })
-          )}
-        </div>
-      </section>
-    </div>
+              <option value="all">全部收支</option>
+              <option value="in">收入</option>
+              <option value="out">支出</option>
+            </select>
+            <button
+              className="sc-icon"
+              type="button"
+              aria-label="刷新积分明细"
+              onClick={() => void refresh()}
+              disabled={busy}
+            >
+              <RefreshCw
+                size={15}
+                className={pending === "refresh" ? "animate-spin" : ""}
+              />
+            </button>
+          </div>
+        }
+      >
+        {visible.length === 0 && !error && (
+          <SettingsEmpty>
+            {pending === "refresh"
+              ? "正在读取积分明细…"
+              : nextCursor
+                ? "已加载的记录中没有匹配的收支"
+                : direction === "all"
+                  ? "暂无积分明细"
+                  : "暂无匹配的收支"}
+          </SettingsEmpty>
+        )}
+        {visible.map((entry) => {
+          const delta = entry.availableDelta || entry.reservedDelta;
+          return (
+            <SettingsRow
+              key={entry.id}
+              label={ledgerEntryLabel(entry)}
+              hint={
+                <time dateTime={entry.createdAt}>
+                  {new Date(entry.createdAt).toLocaleString("zh-CN", {
+                    hour12: false,
+                  })}
+                </time>
+              }
+            >
+              <span
+                className={`font-mono text-sm ${delta > 0 ? "text-[var(--sc-ok)]" : ""}`}
+              >
+                {delta > 0 ? "+" : ""}
+                {delta}
+              </span>
+            </SettingsRow>
+          );
+        })}
+        {nextCursor && (
+          <div className="flex justify-center pt-3">
+            <button
+              className="sc-button"
+              type="button"
+              onClick={() => void more()}
+              disabled={busy}
+            >
+              {pending === "more" ? "加载中…" : "加载更多"}
+            </button>
+          </div>
+        )}
+      </SettingsGroup>
+    </>
   );
 }

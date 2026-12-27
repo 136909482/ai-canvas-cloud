@@ -4,7 +4,7 @@ import {
   canCancelQueuedTask,
   filterTaskQueueTasks,
   getTaskProgressLabel,
-  getTaskQueuePosition,
+  buildTaskQueueView,
   hasInterruptibleSynchronousImageTask,
 } from "./taskQueueView.ts";
 import type { GenerateTask } from "@/types";
@@ -67,6 +67,8 @@ test("task queue filters preserve active and finished task boundaries", () => {
     filterTaskQueueTasks(tasks, "finished").map((item) => item.id),
     ["done", "error"],
   );
+  assert.deepEqual(filterTaskQueueTasks(tasks, "done"), [tasks[2]]);
+  assert.deepEqual(filterTaskQueueTasks(tasks, "error"), [tasks[3]]);
 });
 
 test("queue positions are FIFO within each task lane", () => {
@@ -78,18 +80,32 @@ test("queue positions are FIFO within each task lane", () => {
   };
   const secondImage = { ...task("image-2", "queued"), createdAt: 12 };
 
-  assert.equal(
-    getTaskQueuePosition([secondImage, video, firstImage], "image-1"),
-    1,
+  const { positions } = buildTaskQueueView([secondImage, video, firstImage]);
+  assert.equal(positions.get("image-1"), 1);
+  assert.equal(positions.get("image-2"), 2);
+  assert.equal(positions.get("video-1"), 1);
+});
+
+test("the queue lists running work, then FIFO, then latest completions without changing the store", () => {
+  const tasks = [
+    { ...task("old", "done"), createdAt: 4, finishedAt: 8 },
+    { ...task("second", "queued"), createdAt: 3 },
+    { ...task("latest", "error"), createdAt: 1, finishedAt: 9 },
+    task("running", "running"),
+    task("first", "queued"),
+  ];
+  const view = buildTaskQueueView(tasks);
+  assert.deepEqual(
+    view.ordered.map((item) => item.id),
+    ["running", "first", "second", "latest", "old"],
   );
-  assert.equal(
-    getTaskQueuePosition([secondImage, video, firstImage], "image-2"),
-    2,
-  );
-  assert.equal(
-    getTaskQueuePosition([secondImage, video, firstImage], "video-1"),
-    1,
-  );
+  assert.equal(tasks[0].id, "old");
+  assert.equal(view.positions.size, 2);
+  assert.equal(view.activeCount, 3);
+  assert.equal(view.runningImages, 1);
+  assert.equal(view.runningVideos, 0);
+  assert.equal(view.doneCount, 1);
+  assert.equal(view.errorCount, 1);
 });
 
 test("task progress labels expose requesting, polling, and persisting phases", () => {
