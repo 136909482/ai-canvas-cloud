@@ -454,6 +454,7 @@ export interface CreateAssetUploadRequest {
   assetKind: AssetKind;
   referenceRole?: AssetReferenceRole;
   purpose?: AssetPurpose;
+  deferLibraryEnrollment?: boolean;
   thumbnailParentAssetId?: string | null;
   libraryFolderId?: string | null;
   idempotencyKey: string;

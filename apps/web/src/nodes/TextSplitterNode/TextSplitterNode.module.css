@@ -1,0 +1,171 @@
+.preview {
+  width: 100%;
+  padding: 18px 20px;
+  overflow: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text-secondary);
+  font-size: 14px;
+  line-height: 28px;
+  user-select: none;
+  mask-image: linear-gradient(black calc(100% - 18px), transparent);
+}
+
+.marker {
+  margin-inline: 4px;
+  color: var(--accent-violet-strong);
+  font-weight: 600;
+}
+
+.rows {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  padding-block: 6px;
+  cursor: grab;
+  user-select: none;
+}
+
+.rows:active {
+  cursor: grabbing;
+}
+
+.row {
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  min-height: 0;
+  padding: 4px 8px;
+}
+
+.row + .row::before {
+  position: absolute;
+  inset: 0 18px auto;
+  height: 1px;
+  background: var(--border-subtle);
+  content: "";
+}
+
+.part,
+.editRow {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+  padding: 0 10px;
+}
+
+.part {
+  flex: 1;
+  border-radius: 7px;
+  transition: background-color 120ms;
+}
+
+.part:hover {
+  background: color-mix(in srgb, var(--accent-violet) 8%, var(--node-bg));
+}
+
+.number {
+  flex: none;
+  min-width: 18px;
+  font-size: 12px;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+  color: color-mix(in srgb, var(--text-muted) 80%, var(--text-primary));
+}
+
+.part:hover .number,
+.editRow:focus-within .number {
+  color: var(--accent-violet-strong);
+}
+
+.text {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text-secondary);
+  font-size: 14px;
+  line-height: 21px;
+}
+
+.editRow {
+  align-items: flex-start;
+  margin-bottom: 12px;
+}
+
+.editRow .number {
+  padding-top: 14px;
+}
+
+.editRow textarea {
+  field-sizing: content;
+  min-height: 86px;
+  max-height: 60dvh;
+}
+
+section.bar {
+  flex-direction: row;
+  align-items: center;
+  width: min(344px, calc(100vw - 24px));
+  height: 56px;
+  padding: 9px 11px 9px 16px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.picker {
+  display: flex;
+  align-items: center;
+  width: 112px;
+  min-width: 82px;
+  background: var(--composer-chip);
+  border-radius: 9px;
+}
+
+.picker:focus-within {
+  box-shadow: 0 0 0 1px var(--accent-violet-muted);
+}
+
+.picker input {
+  width: 100%;
+  min-width: 0;
+  padding-left: 10px;
+  outline: none;
+}
+
+.picker > div {
+  flex: 1;
+}
+
+.picker > div > button {
+  font-size: 13px;
+  color: var(--text-primary);
+  border-radius: 9px;
+}
+
+.picker[data-custom="true"] > div {
+  flex: 0 0 32px;
+}
+
+.picker[data-custom="true"] > div > button {
+  justify-content: center;
+  padding-inline: 4px;
+}
+
+.picker[data-custom="true"] > div > button > span {
+  display: none;
+}
+
+.status {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-align: right;
+  color: color-mix(in srgb, var(--text-muted) 65%, var(--text-secondary));
+  font-size: 12px;
+  text-overflow: ellipsis;
+}

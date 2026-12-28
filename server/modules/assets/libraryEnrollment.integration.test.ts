@@ -13,6 +13,7 @@ import {
 } from "../../dist/modules/assets/service.js";
 import { backfillWorkspaceLibrary } from "../../dist/modules/assets/libraryBackfill.js";
 import { createPostgresProjectService } from "../../dist/modules/projects/postgresProjectService.js";
+import { createPostgresProjectGraphService } from "../../dist/modules/project-graph/postgresProjectGraphService.js";
 import { createPostgresWorkspaceUsageService } from "../../dist/modules/workspaces/usage.js";
 import { persistOfficialGenerationSuccess } from "../../dist/modules/official-generation/worker.js";
 import { enrollCompletedLibraryImages } from "../../dist/modules/assets/libraryEnrollment.js";
@@ -106,13 +107,128 @@ test(
       const device2 = createPostgresAssetService(db, {
         objectStorage: storage,
       });
-      const count = async () =>
+      const count = async (workspaceId = actor.workspaceId) =>
         (
           await db.query(
             `SELECT count(*)::int AS count FROM asset_library_items WHERE workspace_id=$1`,
-            [actor.workspaceId],
+            [workspaceId],
           )
         ).rows[0].count as number;
+      await t.test(
+        "deferred panorama uploads are collectible until the graph saves a reference",
+        async () => {
+          const panoramaProject = (
+            await projects.createProject({ name: "Panorama" }, other)
+          ).project;
+          const before = await count(other.workspaceId);
+          const input = {
+            projectId: panoramaProject.id,
+            originalFileName: "preview-panorama.png",
+            mimeType: "image/png",
+            byteSize: 4,
+            assetKind: "upload" as const,
+            purpose: "image" as const,
+            deferLibraryEnrollment: true,
+            idempotencyKey: randomUUID(),
+          };
+          const abandoned = await device1.createUpload(input, other);
+          await assert.rejects(
+            device2.createUpload(
+              { ...input, deferLibraryEnrollment: false },
+              other,
+            ),
+            /different metadata/,
+          );
+          await assert.rejects(
+            device2.completeUpload(abandoned.upload.id, actor),
+            /not found/,
+          );
+          const completions = await Promise.all([
+            device1.completeUpload(abandoned.upload.id, other),
+            device2.completeUpload(abandoned.upload.id, other),
+          ]);
+          assert(
+            completions.every(
+              (response) => response.asset.status === "completed",
+            ),
+          );
+          assert.equal(
+            (await device2.createUpload(input, other)).directUpload,
+            null,
+          );
+          assert.equal(await count(other.workspaceId), before);
+          assert.equal(
+            (
+              await backfillWorkspaceLibrary(db, {
+                workspaceId: other.workspaceId,
+              })
+            ).candidates,
+            0,
+          );
+
+          const attached = await device1.createUpload(
+            { ...input, idempotencyKey: randomUUID() },
+            other,
+          );
+          await device2.completeUpload(attached.upload.id, other);
+          const graph = createPostgresProjectGraphService(db);
+          const saved = await graph.applyOperations(
+            panoramaProject.id,
+            {
+              baseVersion: 0,
+              clientId: "panorama-device-2",
+              batchId: "panorama-upload",
+              idempotencyKey: randomUUID(),
+              operations: [
+                {
+                  type: "upsertNode",
+                  node: {
+                    id: "panorama-regression",
+                    nodeType: "panoramaNode",
+                    dataSchemaVersion: 1,
+                    position: { x: 0, y: 0 },
+                    data: {
+                      imageAsset: {
+                        relativePath: `cloud-assets/${attached.asset.id}`,
+                      },
+                    },
+                  },
+                },
+              ],
+            },
+            other,
+          );
+          assert.equal(saved.version, 1);
+          await device1.completeUpload(attached.upload.id, other);
+          assert.equal(await count(other.workspaceId), before + 1);
+
+          const gc = createPostgresAssetMaintenanceService(db, {
+            ...storage,
+            async objectExists() {
+              return true;
+            },
+            async listObjectsPage() {
+              return { objects: [], nextStartAfter: null };
+            },
+            async deleteObject() {
+              assert.fail("preflight must not delete objects");
+            },
+          });
+          const batch = await gc.maintainAssetBatch({
+            cutoff: new Date(Date.now() + 60_000),
+          });
+          assert.equal(
+            batch.items.find((item) => item.assetId === abandoned.asset.id)
+              ?.action,
+            "would_delete_asset_object",
+          );
+          assert.equal(
+            batch.items.find((item) => item.assetId === attached.asset.id)
+              ?.reason,
+            "current_reference",
+          );
+        },
+      );
       const start = (
         purpose?: AssetPurpose,
         kind: AssetKind = "upload",

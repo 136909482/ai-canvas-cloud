@@ -1,12 +1,7 @@
 import type { Node } from "@xyflow/react";
 import { DEFAULT_IMAGE_MODEL_ID } from "@/config/modelCatalog";
 import { normalizeGenerateRatio } from "@/constants/generateNode";
-import {
-  DEFAULT_IMAGE_CROP_COLUMNS,
-  DEFAULT_IMAGE_CROP_ROWS,
-  clampCropSegmentCount,
-  normalizeCropCuts,
-} from "@/features/imageCrop/runtime";
+import { readCropGrid } from "@/features/imageCrop/grid";
 import type { RichPromptDocument } from "@/features/richPrompt/types";
 import type {
   EntourageNodeData,
@@ -288,28 +283,12 @@ export function createEntourageNodeData(
 export function createImageCropNodeData(
   data?: Node["data"],
 ): ImageCropNodeData {
-  const rowCount = clampCropSegmentCount(
-    typeof data?.rowCount === "number"
-      ? data.rowCount
-      : DEFAULT_IMAGE_CROP_ROWS,
-    DEFAULT_IMAGE_CROP_ROWS,
-  );
-  const columnCount = clampCropSegmentCount(
-    typeof data?.columnCount === "number"
-      ? data.columnCount
-      : DEFAULT_IMAGE_CROP_COLUMNS,
-    DEFAULT_IMAGE_CROP_COLUMNS,
-  );
-
   return {
     sourceImageNodeId:
       typeof data?.sourceImageNodeId === "string"
         ? data.sourceImageNodeId
         : null,
-    rowCount,
-    columnCount,
-    horizontalCuts: normalizeCropCuts(data?.horizontalCuts, rowCount),
-    verticalCuts: normalizeCropCuts(data?.verticalCuts, columnCount),
+    ...readCropGrid(data),
     outputPreviewNodeIds: getOrderedStringIds(data?.outputPreviewNodeIds),
     lastRunAt: typeof data?.lastRunAt === "number" ? data.lastRunAt : null,
     status:

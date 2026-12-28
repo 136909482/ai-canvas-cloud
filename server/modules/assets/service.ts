@@ -210,6 +210,7 @@ interface AssetUploadRow extends AssetRow {
   library_purpose: string;
   thumbnail_parent_asset_id: string | null;
   library_folder_id: string | null;
+  defer_library_enrollment: boolean;
   upload_id: string;
   original_file_name: string;
   expected_mime_type: string;
@@ -388,9 +389,22 @@ export function validateCreateAssetUploadRequest(
     return validationError(
       "Only standalone image uploads accept a library folder",
     );
+  const projectId = normalizeOptionalProjectId(input.projectId);
+  if (
+    input.deferLibraryEnrollment !== undefined &&
+    typeof input.deferLibraryEnrollment !== "boolean"
+  )
+    return validationError("deferLibraryEnrollment must be a boolean");
+  if (
+    input.deferLibraryEnrollment &&
+    (!projectId || purpose !== "image" || !mimeType.startsWith("image/"))
+  )
+    return validationError(
+      "Only project image uploads can defer library enrollment",
+    );
 
   return {
-    projectId: normalizeOptionalProjectId(input.projectId),
+    projectId,
     originalFileName,
     mimeType,
     byteSize: input.byteSize,
@@ -402,6 +416,7 @@ export function validateCreateAssetUploadRequest(
     ...(purpose === undefined ? {} : { purpose }),
     ...(thumbnailParentAssetId ? { thumbnailParentAssetId } : {}),
     ...(libraryFolderId ? { libraryFolderId } : {}),
+    ...(input.deferLibraryEnrollment ? { deferLibraryEnrollment: true } : {}),
     idempotencyKey: requireTrimmedString(
       input.idempotencyKey,
       "idempotencyKey",
@@ -491,7 +506,8 @@ function assertExistingUploadMatchesRequest(
     row.library_purpose !== (request.purpose ?? "legacy") ||
     row.thumbnail_parent_asset_id !==
       (request.thumbnailParentAssetId ?? null) ||
-    (row.library_folder_id ?? null) !== (request.libraryFolderId ?? null);
+    (row.library_folder_id ?? null) !== (request.libraryFolderId ?? null) ||
+    row.defer_library_enrollment !== (request.deferLibraryEnrollment ?? false);
 
   if (mismatched) {
     throw new AuthServiceError({
@@ -674,6 +690,7 @@ async function findUploadByIdempotencyKey(
         a.library_purpose,
         au.thumbnail_parent_asset_id,
         au.library_folder_id,
+        au.defer_library_enrollment,
         au.status AS upload_status,
         au.expires_at,
         au.created_at AS upload_created_at,
@@ -718,6 +735,7 @@ async function findUploadById(
         a.library_purpose,
         au.thumbnail_parent_asset_id,
         au.library_folder_id,
+        au.defer_library_enrollment,
         au.status AS upload_status,
         au.expires_at,
         au.created_at AS upload_created_at,
@@ -823,6 +841,7 @@ async function markUploadCompleted(
         a.library_purpose,
         lu.thumbnail_parent_asset_id,
         lu.library_folder_id,
+        lu.defer_library_enrollment,
         COALESCE(uu.status, lu.status) AS upload_status,
         COALESCE(uu.expires_at, lu.expires_at) AS expires_at,
         COALESCE(uu.created_at, lu.created_at) AS upload_created_at,
@@ -1037,9 +1056,10 @@ export function createPostgresAssetService(
                 status,
                 expires_at,
                 thumbnail_parent_asset_id,
-                library_folder_id
+                library_folder_id,
+                defer_library_enrollment
               ) VALUES (
-                $13, $2, $3, $1, $4, $5, $6, $7, $8, $9, $12, $14, 'pending', $15, $17, $18
+                $13, $2, $3, $1, $4, $5, $6, $7, $8, $9, $12, $14, 'pending', $15, $17, $18, $19
               )
               RETURNING *
             )
@@ -1055,6 +1075,7 @@ export function createPostgresAssetService(
               ia.library_purpose,
               iu.thumbnail_parent_asset_id,
               iu.library_folder_id,
+              iu.defer_library_enrollment,
               iu.status AS upload_status,
               iu.expires_at,
               iu.created_at AS upload_created_at,
@@ -1090,6 +1111,7 @@ export function createPostgresAssetService(
             request.purpose ?? "legacy",
             request.thumbnailParentAssetId ?? null,
             request.libraryFolderId ?? null,
+            request.deferLibraryEnrollment ?? false,
           ],
         );
         const row = result.rows[0];
@@ -1171,12 +1193,16 @@ export function createPostgresAssetService(
             row.thumbnail_parent_asset_id,
           );
         }
-        await enrollCompletedLibraryImages(
-          client,
-          actor.workspaceId,
-          [row.asset_id],
-          { folderId: row.library_folder_id },
-        );
+        if (!row.defer_library_enrollment) {
+          await enrollCompletedLibraryImages(
+            client,
+            actor.workspaceId,
+            [row.asset_id],
+            {
+              folderId: row.library_folder_id,
+            },
+          );
+        }
 
         await client.query("COMMIT");
 

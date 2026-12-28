@@ -622,6 +622,7 @@ async function runCloudE2E() {
         sha256: createHash("sha256").update(png).digest("hex"),
         assetKind: "upload",
         purpose: "image",
+        deferLibraryEnrollment: true,
         idempotencyKey: `asset-${runId}`,
       },
     );
@@ -661,6 +662,7 @@ async function runCloudE2E() {
         sha256: createHash("sha256").update(png).digest("hex"),
         assetKind: "upload",
         purpose: "image",
+        deferLibraryEnrollment: true,
         idempotencyKey: `asset-${runId}`,
       },
     );
@@ -683,6 +685,37 @@ async function runCloudE2E() {
     assert.equal("url" in (assetForbidden.body as object), false);
 
     const libraryPath = "/api/v1/asset-library";
+    const libraryBeforeGraph = await accountA.request(
+      port,
+      "GET",
+      `${libraryPath}/items`,
+    );
+    assert.equal(libraryBeforeGraph.statusCode, 200);
+    assert.deepEqual(
+      (libraryBeforeGraph.body as AssetLibraryItemsResponse).items,
+      [],
+    );
+    const panoramaSaved = await accountA.request(
+      port,
+      "PATCH",
+      graphPath,
+      graphBody(currentVersion, "panorama-upload", [
+        {
+          type: "upsertNode",
+          node: {
+            id: `panorama-${runId}`,
+            nodeType: "panoramaNode",
+            position: { x: 240, y: 240 },
+            dataSchemaVersion: 1,
+            data: {
+              imageAsset: { assetId, relativePath: `cloud-assets/${assetId}` },
+            },
+          },
+        },
+      ]),
+    );
+    assert.equal(panoramaSaved.statusCode, 200);
+    const panoramaVersion = (panoramaSaved.body as { version: number }).version;
     const libraryList = await accountA.request(
       port,
       "GET",
@@ -1066,7 +1099,7 @@ async function runCloudE2E() {
           "PATCH",
           graphPath,
           graphBody(
-            currentVersion,
+            panoramaVersion,
             "library-source-reference",
             reuseBody.operations,
           ),

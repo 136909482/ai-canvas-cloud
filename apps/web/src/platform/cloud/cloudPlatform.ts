@@ -83,15 +83,16 @@ const cloudAssetBlobCache = createCloudAssetBlobCache({
   },
 });
 const cloudAssetUploader = createCloudAssetUploader({
-  createUpload: (input) =>
+  createUpload: (input, signal) =>
     requestCloudJson<AssetUploadResponse>("/assets/uploads", {
       method: "POST",
       body: JSON.stringify(input),
+      signal,
     }),
-  completeUpload: (uploadId) =>
+  completeUpload: (uploadId, signal) =>
     requestCloudJson<CompleteAssetUploadResponse>(
       `/assets/uploads/${encodeURIComponent(uploadId)}/complete`,
-      { method: "POST", body: JSON.stringify({}) },
+      { method: "POST", body: JSON.stringify({}), signal },
     ),
 });
 const knownProjectSummaries = new Map<string, ProjectSummary>();

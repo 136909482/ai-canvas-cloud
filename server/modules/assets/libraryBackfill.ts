@@ -34,6 +34,8 @@ export async function backfillWorkspaceLibrary(
           SELECT 1 FROM official_generation_tasks t WHERE t.workspace_id=a.workspace_id
             AND t.result_asset_id=a.id AND t.status='succeeded'
         )))
+        AND NOT EXISTS (SELECT 1 FROM asset_uploads u
+          WHERE u.workspace_id=a.workspace_id AND u.asset_id=a.id AND u.defer_library_enrollment)
         AND NOT EXISTS (SELECT 1 FROM asset_library_items i WHERE i.workspace_id=a.workspace_id AND i.asset_id=a.id)
       ORDER BY a.id LIMIT $3`,
       [input.workspaceId, input.cursor ?? null, limit + 1],

@@ -931,6 +931,7 @@ export const CreateAssetUploadRequestSchema =
       assetKind: AssetKindSchema,
       referenceRole: { anyOf: [AssetReferenceRoleSchema, { type: "null" }] },
       purpose: { enum: ["image", "mask", "thumbnail", "preview", "video"] },
+      deferLibraryEnrollment: { type: "boolean" },
       thumbnailParentAssetId: { type: ["string", "null"] },
       libraryFolderId: { type: ["string", "null"] },
       idempotencyKey: { type: "string" },

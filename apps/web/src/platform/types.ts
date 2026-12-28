@@ -15,6 +15,8 @@ import type {
 export type ProjectCheckpointRequestType = "manual" | "periodic";
 
 export interface WriteWorkspaceAssetInput {
+  signal?: AbortSignal;
+  deferLibraryEnrollment?: boolean;
   /** Stable within an explicit upload retry; never reuse for a different file. */
   idempotencyKey?: string;
   pathSegments: string[];

@@ -199,8 +199,8 @@ const registrations = {
       order: 10,
       icon: "crop",
       label: "图像裁切",
-      description: "裁切参考图或提取画面区域。",
-      keywords: ["crop", "裁切", "图片处理"],
+      description: "按行列切分图片，拖动切线调整每张图的范围。",
+      keywords: ["crop", "裁切", "图片裁切", "切图", "图片处理"],
     },
   },
   textNode: {

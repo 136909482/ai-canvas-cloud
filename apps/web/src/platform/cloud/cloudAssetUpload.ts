@@ -14,8 +14,12 @@ import { createCloudAssetRelativePath } from "./cloudAssetUrlCache.ts";
 interface CloudAssetUploaderOptions {
   createUpload: (
     input: CreateAssetUploadRequest,
+    signal?: AbortSignal,
   ) => Promise<AssetUploadResponse>;
-  completeUpload: (uploadId: string) => Promise<CompleteAssetUploadResponse>;
+  completeUpload: (
+    uploadId: string,
+    signal?: AbortSignal,
+  ) => Promise<CompleteAssetUploadResponse>;
   fetchDirectUpload?: (
     url: string,
     init: RequestInit,
@@ -32,6 +36,21 @@ interface CloudAssetWriteDescriptor {
 
 const DIRECT_UPLOAD_RETRY_DELAYS_MS = [400, 1_000];
 const RETRYABLE_DIRECT_UPLOAD_STATUSES = new Set([502, 503, 504]);
+
+function waitForDirectUploadRetry(delayMs: number, signal?: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    signal?.throwIfAborted();
+    const timer = globalThis.setTimeout(() => {
+      signal?.removeEventListener("abort", abort);
+      resolve();
+    }, delayMs);
+    function abort() {
+      globalThis.clearTimeout(timer);
+      reject(signal?.reason);
+    }
+    signal?.addEventListener("abort", abort, { once: true });
+  });
+}
 
 const PATH_ASSET_KINDS: Record<string, AssetKind> = {
   uploads: "upload",
@@ -125,38 +144,47 @@ export function createCloudAssetUploader(options: CloudAssetUploaderOptions) {
     async upload(
       input: WriteWorkspaceAssetInput,
     ): Promise<WorkspaceAssetWriteResult> {
+      const { signal } = input;
+      signal?.throwIfAborted();
       if (input.blob.size < 1) {
         throw new Error("不能上传空资产");
       }
 
       const descriptor = describeCloudAssetWrite(input);
       const mimeType = inferMimeType(input.blob, input.fileName);
-      const created = await options.createUpload({
-        projectId: descriptor.projectId,
-        originalFileName: input.fileName,
-        mimeType,
-        byteSize: input.blob.size,
-        ...(input.width ? { width: input.width } : {}),
-        ...(input.height ? { height: input.height } : {}),
-        assetKind: descriptor.assetKind,
-        referenceRole: descriptor.referenceRole,
-        purpose:
-          input.purpose ??
-          (descriptor.referenceRole === "mask"
-            ? "mask"
-            : descriptor.assetKind === "thumbnail" ||
-                descriptor.assetKind === "preview" ||
-                descriptor.assetKind === "video"
-              ? descriptor.assetKind
-              : "image"),
-        ...(input.thumbnailParentAssetId
-          ? { thumbnailParentAssetId: input.thumbnailParentAssetId }
-          : {}),
-        ...(input.libraryFolderId
-          ? { libraryFolderId: input.libraryFolderId }
-          : {}),
-        idempotencyKey: input.idempotencyKey ?? `asset_upload_${createId()}`,
-      });
+      const created = await options.createUpload(
+        {
+          projectId: descriptor.projectId,
+          originalFileName: input.fileName,
+          mimeType,
+          byteSize: input.blob.size,
+          ...(input.width ? { width: input.width } : {}),
+          ...(input.height ? { height: input.height } : {}),
+          assetKind: descriptor.assetKind,
+          referenceRole: descriptor.referenceRole,
+          purpose:
+            input.purpose ??
+            (descriptor.referenceRole === "mask"
+              ? "mask"
+              : descriptor.assetKind === "thumbnail" ||
+                  descriptor.assetKind === "preview" ||
+                  descriptor.assetKind === "video"
+                ? descriptor.assetKind
+                : "image"),
+          ...(input.thumbnailParentAssetId
+            ? { thumbnailParentAssetId: input.thumbnailParentAssetId }
+            : {}),
+          ...(input.libraryFolderId
+            ? { libraryFolderId: input.libraryFolderId }
+            : {}),
+          ...(input.deferLibraryEnrollment
+            ? { deferLibraryEnrollment: true }
+            : {}),
+          idempotencyKey: input.idempotencyKey ?? `asset_upload_${createId()}`,
+        },
+        signal,
+      );
+      signal?.throwIfAborted();
 
       // A lost completion response must not create a second physical asset.
       if (
@@ -195,6 +223,7 @@ export function createCloudAssetUploader(options: CloudAssetUploaderOptions) {
         credentials: "omit",
         cache: "no-store",
         redirect: "error",
+        signal,
       };
       let directResponse = await fetchDirectUpload(
         directUpload.url,
@@ -208,9 +237,8 @@ export function createCloudAssetUploader(options: CloudAssetUploaderOptions) {
           break;
         }
 
-        await new Promise<void>((resolve) =>
-          globalThis.setTimeout(resolve, delayMs),
-        );
+        await waitForDirectUploadRetry(delayMs, signal);
+        signal?.throwIfAborted();
         if (now() >= directUploadExpiresAt) break;
 
         directResponse = await fetchDirectUpload(
@@ -218,11 +246,13 @@ export function createCloudAssetUploader(options: CloudAssetUploaderOptions) {
           directRequest,
         );
       }
+      signal?.throwIfAborted();
       if (!directResponse.ok) {
         throw new Error(`对象存储直传失败（HTTP ${directResponse.status}）`);
       }
 
-      const completed = await options.completeUpload(created.upload.id);
+      const completed = await options.completeUpload(created.upload.id, signal);
+      signal?.throwIfAborted();
       if (
         completed.upload.id !== created.upload.id ||
         completed.upload.assetId !== created.asset.id ||

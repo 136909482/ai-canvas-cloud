@@ -2327,7 +2327,13 @@ body:has(.auth-modal-backdrop) .home-scene-node {
 .react-flow__pane.draggable,
 .react-flow__node,
 .react-flow__node.draggable {
-  cursor: default !important;
+  cursor:
+    url("./styles/canvas-pointer.svg") 2 2,
+    default !important;
+}
+
+.react-flow__node .node-drag-handle:not(:active) {
+  cursor: inherit;
 }
 
 .react-flow__pane.dragging,

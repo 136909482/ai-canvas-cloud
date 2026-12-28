@@ -1,0 +1,8 @@
+<svg width="26" height="26" viewBox="-0.75 -0.75 24 24" xmlns="http://www.w3.org/2000/svg">
+  <!-- Liveblocks cursor adapted with a square viewport, rounded corners and a 15° tilt. -->
+  <path transform="rotate(-15)" fill="black" stroke="white"
+    d="M0.56 3.14 A0.75 0.75 0 0 1 1.84 2.61
+       L11.47 12.14 A1 1 0 0 1 10.77 13.85
+       H6.73 A1.6 1.6 0 0 0 5.66 14.27
+       L2.23 17.39 A1 1 0 0 1 0.56 16.65Z"/>
+</svg>

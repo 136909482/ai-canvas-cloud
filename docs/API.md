@@ -230,6 +230,8 @@ GET  /api/v1/assets/:assetId/url
 
 浏览器直传使用 `credentials: omit`。complete 请求体为空，服务端重新读取对象 metadata 并验证大小、MIME 和可选 hash。对象缺失返回 `ASSET_NOT_READY`，会话过期返回 `ASSET_UPLOAD_EXPIRED`，metadata 不符返回 `ASSET_VALIDATION_FAILED`。
 
+项目内的图片可在创建上传时设置 `deferLibraryEnrollment: true`。此时完成上传只确认资产可读，个人素材库在项目图首次成功写入该图片引用时收录。该字段属于幂等元数据，省略等同于 `false`。独立素材上传和非图片用途不允许启用。
+
 创建上传时，同 workspace 内相同幂等键及元数据复用原会话。pending 会话返回 `directUpload` 对象；upload 和 asset 均 completed 且原资产未删除时，即使原上传期限已过，也返回原会话与原资产，`directUpload: null`，禁止再次直传或签发覆盖地址。完成态重试不重新收录或改写个人库整理、回收站状态。元数据不一致返回 `409 VALIDATION_FAILED`；已删除资产返回 `404 RESOURCE_NOT_FOUND`；未完成会话过期返回 `409 ASSET_UPLOAD_EXPIRED`。客户端只在明确会话过期后为下一次手动重试更换幂等键，网络失败和完成结果不明时保持原键。
 
 上传描述支持可选 `purpose=image|mask|thumbnail|preview|video` 和 `thumbnailParentAssetId`（UUID 或 null）。新浏览器显式传递用途，编辑器蒙版另存及官方蒙版输入传递 mask；旧请求缺少用途时，明确的辅助 kind/role 可确定用途，其余保持 legacy，不自动收录。用途与 MIME、辅助 kind/role 冲突，或非缩略图携带父资产时返回 `400 VALIDATION_FAILED`；幂等键已绑定其他用途或父资产时返回 `409 VALIDATION_FAILED`。缩略图父图须为同 workspace 已完成的可用原图，跨 workspace、已删除或辅助父图统一 `404 RESOURCE_NOT_FOUND`。

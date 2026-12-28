@@ -144,6 +144,39 @@ test("asset upload request validation rejects unsafe or oversized inputs", () =>
   );
 });
 
+test("only an explicitly identified project image can defer library enrollment", () => {
+  const base = {
+    projectId: "11111111-1111-4111-8111-111111111111",
+    originalFileName: "panorama.png",
+    mimeType: "image/png",
+    byteSize: 4,
+    assetKind: "upload",
+    purpose: "image",
+    idempotencyKey: "panorama",
+    deferLibraryEnrollment: true,
+  };
+  assert.equal(
+    validateCreateAssetUploadRequest(base).deferLibraryEnrollment,
+    true,
+  );
+  assert.throws(
+    () => validateCreateAssetUploadRequest({ ...base, projectId: null }),
+    /Only project image uploads/,
+  );
+  assert.throws(
+    () => validateCreateAssetUploadRequest({ ...base, purpose: "mask" }),
+    /Only project image uploads/,
+  );
+  assert.throws(
+    () =>
+      validateCreateAssetUploadRequest({
+        ...base,
+        deferLibraryEnrollment: "true",
+      }),
+    /must be a boolean/,
+  );
+});
+
 test("unavailable asset service reports service unavailable", async () => {
   const service = createUnavailableAssetService();
 

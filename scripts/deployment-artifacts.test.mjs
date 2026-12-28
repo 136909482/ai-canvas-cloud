@@ -444,6 +444,7 @@ test("migration release metadata is enforced by the one-shot migration command",
       "0055",
       "0056",
       "0057",
+      "0058",
     ],
   );
   assert.match(applyMigrations, /SET LOCAL lock_timeout/);

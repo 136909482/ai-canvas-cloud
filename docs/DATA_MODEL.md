@@ -114,6 +114,8 @@
 
 `assets.library_purpose` 持久化用途，允许 `legacy|image|mask|thumbnail|preview|video`，默认 `legacy`。本迁移不推断旧用途、不自动收录、不重置历史额度释放时间。
 
+`0058` 在 `asset_uploads` 增加 `defer_library_enrollment`，默认 `false`，历史上传行为保持不变。启用时，上传完成事务保留正常校验，但暂不创建库条目。项目图写入首次引用时仍在同一事务内收录，素材库回填会跳过这类上传。没有引用的原图及衍生图继续适用现有延迟回收规则。
+
 `asset_library_folders` 保存 UUID、workspace、名称与时间；无父文件夹字段，只支持一层。名称去首尾空白后 1–80 字符。`0050` 增加 `creation_key`、原始请求名 `creation_name` 和 `deleted_at`；创建键按 workspace 唯一，未删除文件夹的名称按小写唯一。删除保留创建身份，清空库条目 folder 后软删除，支持名称复用，旧键不得复建。
 
 `asset_library_items` 保存 UUID、workspace、asset、库内名称、folder、favorite、`state=active|trash|expired`、collected/trashed/trash_expires/updated 时间。`(workspace_id, asset_id)` 唯一；名称 1–255 字符。正常状态不带回收站时间；回收站和过期状态必须带时间，到期固定为移入时间后 720 小时。复合外键禁止跨 workspace 关联资产和文件夹。GC 只软删除资产，所以库 tombstone 仍保留；账号最终清理可级联删除。

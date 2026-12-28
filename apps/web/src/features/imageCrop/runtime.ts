@@ -3,12 +3,7 @@ import { writeWorkspaceImageAsset } from "@/features/imageAssets/runtime";
 import { buildProjectAssetPath } from "@/features/projectManager/projectAssetPaths";
 import type { WorkspaceImageAsset } from "@/types";
 import { useSettingsStore } from "@/store/useSettingsStore";
-
-export const DEFAULT_IMAGE_CROP_ROWS = 2;
-export const DEFAULT_IMAGE_CROP_COLUMNS = 2;
-export const MIN_IMAGE_CROP_SEGMENTS = 1;
-export const MAX_IMAGE_CROP_SEGMENTS = 6;
-const MIN_CUT_GAP = 0.04;
+import { readCropGrid, type CropGrid } from "./grid";
 
 export interface CropTileResult {
   row: number;
@@ -18,10 +13,6 @@ export interface CropTileResult {
   ratio: string;
   imageUrl: string;
   imageAsset: WorkspaceImageAsset | null;
-}
-
-function clamp(value: number, min: number, max: number) {
-  return Math.min(max, Math.max(min, value));
 }
 
 function greatestCommonDivisor(left: number, right: number): number {
@@ -45,14 +36,40 @@ function blobToDataUrl(blob: Blob) {
   });
 }
 
-function loadImageElement(imageUrl: string) {
-  return new Promise<HTMLImageElement>((resolve, reject) => {
-    const image = new Image();
-    image.onload = () => resolve(image);
-    image.onerror = () =>
-      reject(new Error("图片加载失败，请检查输入图片是否可用"));
-    image.src = imageUrl;
-  });
+async function loadCropImage(imageUrl: string, assetPath?: string) {
+  // The preview URL can be a thumbnail or a stale signed URL. Read the original
+  // through the same cache and signed URL refresh path as the image preview.
+  let objectUrl: string | undefined;
+  if (assetPath) {
+    try {
+      const blob = await platformBridge.loadWorkspaceAssetBlob(assetPath);
+      objectUrl = URL.createObjectURL(blob);
+    } catch {
+      throw new Error("无法读取云端原图，请检查网络或重新加载图片后再裁切。");
+    }
+  }
+
+  const src = objectUrl ?? imageUrl;
+  const local = src.startsWith("data:") || src.startsWith("blob:");
+  try {
+    return await new Promise<HTMLImageElement>((resolve, reject) => {
+      const image = new Image();
+      // Request CORS before assigning src so drawImage keeps the canvas exportable.
+      if (!local) image.crossOrigin = "anonymous";
+      image.onload = () => resolve(image);
+      image.onerror = () =>
+        reject(
+          new Error(
+            local
+              ? "原图加载失败，请检查图片文件是否有效。"
+              : "无法读取原图，请检查图片链接或将图片上传到画布后再裁切。",
+          ),
+        );
+      image.src = src;
+    });
+  } finally {
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+  }
 }
 
 function canvasToBlob(canvas: HTMLCanvasElement, mimeType = "image/png") {
@@ -90,10 +107,6 @@ function buildCropOutputFileName(row: number, column: number, blob: Blob) {
   return `crop-r${row + 1}-c${column + 1}.${extension}`;
 }
 
-function buildCropBoundaries(segmentCount: number, cuts: number[]) {
-  return [0, ...normalizeCropCuts(cuts, segmentCount), 1];
-}
-
 async function persistCropTile(
   blob: Blob,
   projectId: string | null,
@@ -122,90 +135,19 @@ async function persistCropTile(
   };
 }
 
-export function clampCropSegmentCount(
-  value: number | undefined,
-  fallback = DEFAULT_IMAGE_CROP_ROWS,
+export async function cropImageIntoTiles(
+  input: CropGrid & {
+    projectId: string | null;
+    cropNodeId: string;
+    imageUrl: string;
+    imageAssetPath?: string;
+  },
 ) {
-  if (!Number.isFinite(value)) {
-    return fallback;
-  }
-
-  return clamp(
-    Math.round(value as number),
-    MIN_IMAGE_CROP_SEGMENTS,
-    MAX_IMAGE_CROP_SEGMENTS,
-  );
-}
-
-export function buildEvenlyDistributedCuts(segmentCount: number) {
-  const safeSegmentCount = clampCropSegmentCount(segmentCount);
-  return Array.from(
-    { length: Math.max(0, safeSegmentCount - 1) },
-    (_, index) => (index + 1) / safeSegmentCount,
-  );
-}
-
-export function normalizeCropCuts(cuts: unknown, segmentCount: number) {
-  const safeSegmentCount = clampCropSegmentCount(segmentCount);
-  const targetLength = Math.max(0, safeSegmentCount - 1);
-  const fallback = buildEvenlyDistributedCuts(safeSegmentCount);
-
-  const numericCuts = Array.isArray(cuts)
-    ? cuts.filter(
-        (value): value is number =>
-          typeof value === "number" && Number.isFinite(value),
-      )
-    : [];
-
-  if (numericCuts.length !== targetLength) {
-    return fallback;
-  }
-
-  const sortedCuts = [...numericCuts].sort((left, right) => left - right);
-  const normalized: number[] = [];
-
-  for (let index = 0; index < targetLength; index += 1) {
-    const previous = normalized[index - 1] ?? 0;
-    const remainingCuts = targetLength - index - 1;
-    const lowerBound = previous + MIN_CUT_GAP;
-    const upperBound = 1 - MIN_CUT_GAP * (remainingCuts + 1);
-    const nextValue = clamp(
-      sortedCuts[index] ?? fallback[index] ?? lowerBound,
-      lowerBound,
-      upperBound,
-    );
-    normalized.push(nextValue);
-  }
-
-  return normalized;
-}
-
-export async function cropImageIntoTiles(input: {
-  projectId: string | null;
-  cropNodeId: string;
-  imageUrl: string;
-  rowCount: number;
-  columnCount: number;
-  horizontalCuts: number[];
-  verticalCuts: number[];
-}) {
-  const image = await loadImageElement(input.imageUrl);
-  const rowCount = clampCropSegmentCount(
-    input.rowCount,
-    DEFAULT_IMAGE_CROP_ROWS,
-  );
-  const columnCount = clampCropSegmentCount(
-    input.columnCount,
-    DEFAULT_IMAGE_CROP_COLUMNS,
-  );
-  const horizontalBoundaries = buildCropBoundaries(
-    rowCount,
-    input.horizontalCuts,
-  );
-  const verticalBoundaries = buildCropBoundaries(
-    columnCount,
-    input.verticalCuts,
-  );
+  const image = await loadCropImage(input.imageUrl, input.imageAssetPath);
+  const { rowCount, columnCount, horizontalCuts, verticalCuts } =
+    readCropGrid(input);
+  const horizontalBoundaries = [0, ...horizontalCuts, 1];
+  const verticalBoundaries = [0, ...verticalCuts, 1];
   const results: CropTileResult[] = [];
 
   for (let row = 0; row < rowCount; row += 1) {

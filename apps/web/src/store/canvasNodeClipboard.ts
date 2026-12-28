@@ -1,6 +1,7 @@
 import type { Node } from "@xyflow/react";
 import { DEFAULT_IMAGE_MODEL_ID } from "@/config/modelCatalog";
 import { generatedImageName } from "@/features/canvasGeneration/generatedImageTitle";
+import { getDuplicatedGeneratePrompt } from "@/features/canvasGeneration/generatePrompt";
 import {
   normalizeGenerateOutputCount,
   normalizeGenerateRatio,
@@ -36,7 +37,10 @@ import {
   sanitizeRichPrompt,
 } from "./canvasNodeData";
 import { DEFAULT_TEXT_NODE_LABEL } from "./canvasNodeCreation";
-import { getAbsoluteNodePosition } from "./canvasLayoutGeometry";
+import {
+  DEFAULT_INLINE_TEXT_SPLITTER_NODE_HEIGHT,
+  getAbsoluteNodePosition,
+} from "./canvasLayoutGeometry";
 
 export function canDuplicateNode(node: Node) {
   if (node.type === "generatedPreviewNode")
@@ -129,10 +133,14 @@ export function cloneNodeForDuplicate(
   }
 
   if (node.type === "inlineTextSplitterNode") {
+    const hadParts =
+      Array.isArray(node.data.parts) && node.data.parts.length > 0;
     return {
       ...node,
       id: nextId,
       position: duplicatedPosition,
+      height: hadParts ? DEFAULT_INLINE_TEXT_SPLITTER_NODE_HEIGHT : node.height,
+      measured: undefined,
       parentId: undefined,
       extent: undefined,
       selected: true,
@@ -140,9 +148,7 @@ export function cloneNodeForDuplicate(
         inputText: "",
         connectedTextNode: null,
         separator:
-          typeof node.data?.separator === "string"
-            ? node.data.separator
-            : "\\n\\n",
+          typeof node.data?.separator === "string" ? node.data.separator : "*",
         parts: [],
         lastRunAt: null,
         errorMsg: "",
@@ -227,6 +233,7 @@ export function cloneNodeForDuplicate(
 
   if (node.type === "generateNode") {
     const { imageUrl, imageAsset } = createImageNodeData(node.data);
+    const { prompt, richPrompt } = getDuplicatedGeneratePrompt(node.data);
     return {
       ...node,
       id: nextId,
@@ -235,8 +242,8 @@ export function cloneNodeForDuplicate(
       extent: undefined,
       selected: true,
       data: {
-        prompt: typeof node.data?.prompt === "string" ? node.data.prompt : "",
-        richPrompt: sanitizeRichPrompt(node.data),
+        prompt,
+        richPrompt,
         negativePrompt:
           typeof node.data?.negativePrompt === "string"
             ? node.data.negativePrompt

@@ -46,7 +46,21 @@ function sanitizeNodeWithVideoAsset(node: Node): Node {
   };
 }
 
+function sanitizeCropNode(node: Node): Node {
+  // The browser cannot resume an in-flight crop from a saved snapshot.
+  return {
+    ...node,
+    selected: false,
+    data:
+      node.data.status === "running"
+        ? { ...node.data, status: "idle" }
+        : node.data,
+  };
+}
+
 export function sanitizeNodeForPersistence(node: Node): Node {
+  if (node.type === "imageCropNode") return sanitizeCropNode(node);
+
   if (node.type === "videoNode") {
     return sanitizeNodeWithVideoAsset(node);
   }
@@ -114,6 +128,14 @@ export function sanitizeNodeForPersistence(node: Node): Node {
 }
 
 export function sanitizeNodeForHistory(node: Node): Node {
+  if (node.type === "imageCropNode") return sanitizeCropNode(node);
+
+  // Restoring a different row count must remeasure the output ports before
+  // drawing restored edges. The explicit card width and height are retained.
+  if (node.type === "inlineTextSplitterNode") {
+    return { ...node, selected: false, measured: undefined };
+  }
+
   if (node.type === "interiorRefurnishNode") {
     return {
       ...node,

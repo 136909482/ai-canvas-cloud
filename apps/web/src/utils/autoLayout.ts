@@ -1,4 +1,8 @@
 import type { Node, Edge } from "@xyflow/react";
+import {
+  DEFAULT_INLINE_TEXT_SPLITTER_NODE_HEIGHT,
+  DEFAULT_INLINE_TEXT_SPLITTER_NODE_WIDTH,
+} from "@/store/canvasLayoutGeometry";
 
 export type LayoutDirection = "horizontal" | "vertical";
 
@@ -36,7 +40,7 @@ function getSize(node: Node): { width: number; height: number } {
                         : node.type === "textSplitterNode"
                           ? 360
                           : node.type === "inlineTextSplitterNode"
-                            ? 420
+                            ? DEFAULT_INLINE_TEXT_SPLITTER_NODE_WIDTH
                             : node.type === "groupNode"
                               ? 520
                               : node.type === "imageNode"
@@ -75,7 +79,7 @@ function getSize(node: Node): { width: number; height: number } {
                         : node.type === "textSplitterNode"
                           ? 240
                           : node.type === "inlineTextSplitterNode"
-                            ? 420
+                            ? DEFAULT_INLINE_TEXT_SPLITTER_NODE_HEIGHT
                             : node.type === "groupNode"
                               ? 420
                               : node.type === "imageNode"

@@ -42,12 +42,15 @@ export async function importImageFile(
   file: File,
   workspaceConfigured: boolean,
   projectId: string | null,
+  options?: { signal: AbortSignal; deferLibraryEnrollment: boolean },
 ): Promise<ImportedImageResult> {
+  options?.signal.throwIfAborted();
   const tempImageUrl = URL.createObjectURL(file);
 
   try {
     const { width: naturalWidth, height: naturalHeight } =
       await loadImageDimensions(tempImageUrl);
+    options?.signal.throwIfAborted();
     const imageAsset = workspaceConfigured
       ? await writeWorkspaceImageAsset({
           pathSegments: buildProjectAssetPath(projectId, "uploads"),
@@ -55,11 +58,14 @@ export async function importImageFile(
           blob: file,
           originalWidth: naturalWidth,
           originalHeight: naturalHeight,
+          ...options,
         })
       : null;
+    options?.signal.throwIfAborted();
     const imageUrl = imageAsset
       ? await platformBridge.resolveWorkspaceAssetUrl(imageAsset.relativePath)
       : await readFileAsDataUrl(file);
+    options?.signal.throwIfAborted();
     const size = getImportedImageNodeSize(naturalWidth, naturalHeight);
 
     return {

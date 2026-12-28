@@ -42,7 +42,9 @@ export function buildImageCropOutputState({
       .map((previewId) =>
         nodes.find(
           (node) =>
-            node.id === previewId && node.type === "generatedPreviewNode",
+            node.id === previewId &&
+            node.type === "generatedPreviewNode" &&
+            node.data.sourceGenerateNodeId === cropNodeId,
         ),
       )
       .filter((node): node is Node<GeneratedPreviewNodeData> => Boolean(node))
@@ -114,7 +116,7 @@ export function buildImageCropOutputState({
   }
 
   const removedPreviewIds = new Set(
-    existingPreviewIds.filter(
+    Array.from(existingPreviewById.keys()).filter(
       (previewId) => !nextPreviewIds.includes(previewId),
     ),
   );

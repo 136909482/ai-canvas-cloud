@@ -295,6 +295,20 @@
       "rollback": "Retain both partial indexes when switching back to the previous API. No task or billing rows are changed.",
       "forwardRepair": "Retry the idempotent index creation during a quiet period. The query remains correct while the indexes are unavailable.",
       "backupRequired": true
+    },
+    {
+      "version": "0058",
+      "name": "defer_asset_library_enrollment",
+      "releaseTrain": "deferred-library-enrollment",
+      "phase": "expand",
+      "oldAppReadable": true,
+      "newAppReadable": true,
+      "oldAppWithNewSchema": true,
+      "lockRisk": "low",
+      "statementTimeoutMs": 30000,
+      "rollback": "Retain the column. Roll back the Web first and drain in-flight uploads before rolling back the API. Older API builds enroll images at completion.",
+      "forwardRepair": "Rerun the additive migration and deploy the API before the Web. Leave existing asset references and library items intact.",
+      "backupRequired": true
     }
   ]
 }

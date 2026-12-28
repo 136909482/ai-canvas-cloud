@@ -38,8 +38,8 @@ export const DEFAULT_LLM_OUTPUT_TEXT_NODE_WIDTH = 320;
 export const DEFAULT_LLM_OUTPUT_TEXT_NODE_HEIGHT = 240;
 export const DEFAULT_TEXT_SPLITTER_NODE_WIDTH = 360;
 export const DEFAULT_TEXT_SPLITTER_NODE_HEIGHT = 240;
-export const DEFAULT_INLINE_TEXT_SPLITTER_NODE_WIDTH = 420;
-export const DEFAULT_INLINE_TEXT_SPLITTER_NODE_HEIGHT = 420;
+export const DEFAULT_INLINE_TEXT_SPLITTER_NODE_WIDTH = 360;
+export const DEFAULT_INLINE_TEXT_SPLITTER_NODE_HEIGHT = 204;
 export const DEFAULT_TEXT_NODE_WIDTH = 280;
 export const DEFAULT_TEXT_NODE_HEIGHT = 220;
 export const DEFAULT_GROUP_NODE_WIDTH = 520;
@@ -56,6 +56,11 @@ const MANUAL_NODE_SPAWN_SEARCH_COLUMNS = 6;
 const MANUAL_NODE_SPAWN_SEARCH_ROWS = 6;
 
 const activeGroupDragMemberIdsByGroupId = new Map<string, Set<string>>();
+
+export function getSplitterPartsHeight(count: number) {
+  // Two lines per row, with room for the output port and card padding.
+  return Math.max(96, 14 + count * 54);
+}
 
 function getFixedGenerateAspectRatio(value: unknown) {
   const ratio = normalizeGenerateRatio(value);

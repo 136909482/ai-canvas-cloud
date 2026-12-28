@@ -4,7 +4,6 @@ import { VideoNode } from "./VideoNode";
 import { VideoGenerateNode } from "./VideoGenerateNode";
 import { ImageCropNode } from "./ImageCropNode";
 import { TextNode } from "./TextNode";
-import { InlineTextSplitterNode } from "./InlineTextSplitterNode";
 import { TextSplitterNode } from "./TextSplitterNode";
 import { GenerateNode } from "./GenerateNode";
 import { InteriorDesignNode } from "./InteriorDesignNode";
@@ -26,7 +25,7 @@ const nodeComponents = {
   videoGenerateNode: VideoGenerateNode,
   imageCropNode: ImageCropNode,
   textNode: TextNode,
-  inlineTextSplitterNode: InlineTextSplitterNode,
+  inlineTextSplitterNode: TextSplitterNode,
   textSplitterNode: TextSplitterNode,
   generateNode: GenerateNode,
   interiorDesignNode: InteriorDesignNode,

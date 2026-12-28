@@ -27,13 +27,9 @@ import {
   getManualNodeRegistration,
   type ManualCanvasNodeType,
 } from "@/features/nodeRegistry/protocol";
-import {
-  DEFAULT_IMAGE_CROP_COLUMNS,
-  DEFAULT_IMAGE_CROP_ROWS,
-  clampCropSegmentCount,
-  cropImageIntoTiles,
-  normalizeCropCuts,
-} from "@/features/imageCrop/runtime";
+import { readCropGrid } from "@/features/imageCrop/grid";
+import { getWorkspaceAssetRelativePath } from "@/utils/workspaceImageAsset";
+import { cropImageIntoTiles } from "@/features/imageCrop/runtime";
 import { getOrderedStringIds } from "./canvasNodeData";
 import {
   buildGeneratedPreviewNode,
@@ -48,14 +44,18 @@ import {
 } from "./canvasSnapshotSanitizers";
 import { buildImageCropOutputState } from "./canvasImageCropRuntime";
 import { buildImageEditorOutputState } from "./canvasImageEditorOutput";
-import { buildTextSplitterOutputState } from "./canvasTextSplitterRuntime";
+import {
+  buildTextSplitterOutputState,
+  isRemovedSplitterOutput,
+  parseSplitterSeparator,
+  splitText,
+} from "./canvasTextSplitterRuntime";
 import { getCanvasNodeById, isTextSourceNode } from "./canvasConnectionSources";
 import {
   buildSyncedGraphState,
   syncConnectionDerivedNodeData,
 } from "./canvasConnectionDerivedData";
 import {
-  DEFAULT_INLINE_TEXT_SPLITTER_NODE_HEIGHT,
   DEFAULT_LLM_OUTPUT_TEXT_NODE_HEIGHT,
   DEFAULT_LLM_OUTPUT_TEXT_NODE_WIDTH,
   DEFAULT_PREVIEW_NODE_HEIGHT,
@@ -69,6 +69,7 @@ import {
   buildGroupAwareLayoutTargets,
   findManualSpawnPosition,
   getAbsoluteNodePosition,
+  getSplitterPartsHeight,
   normalizeVisualGroupNodes,
 } from "./canvasLayoutGeometry";
 import {
@@ -916,10 +917,8 @@ export const useCanvasStore = create<CanvasStore>((set, get) => ({
       const rawSeparator =
         typeof splitterNode.data?.separator === "string"
           ? splitterNode.data.separator
-          : "";
-      const separator = rawSeparator
-        .replaceAll("\\n", "\n")
-        .replaceAll("\\t", "\t");
+          : "\\n\\n";
+      const separator = parseSplitterSeparator(rawSeparator);
       const outputNodeIds = getOrderedStringIds(
         splitterNode.data?.outputNodeIds,
       );
@@ -959,13 +958,8 @@ export const useCanvasStore = create<CanvasStore>((set, get) => ({
       const rawSeparator =
         typeof splitterNode.data?.separator === "string"
           ? splitterNode.data.separator
-          : "";
-      const separator = rawSeparator
-        .replaceAll("\\n", "\n")
-        .replaceAll("\\t", "\t");
-      const parts = (
-        separator ? inputText.split(separator) : [inputText]
-      ).filter((part) => Boolean(part.trim()));
+          : "*";
+      const parts = splitText(inputText, parseSplitterSeparator(rawSeparator));
 
       if (!inputText.trim()) {
         return {
@@ -1005,28 +999,25 @@ export const useCanvasStore = create<CanvasStore>((set, get) => ({
         };
       }
 
-      return {
-        nodes: syncConnectionDerivedNodeData(
-          s.nodes.map((node) =>
-            node.id === id
-              ? {
-                  ...node,
-                  height: Math.max(
-                    DEFAULT_INLINE_TEXT_SPLITTER_NODE_HEIGHT,
-                    160 + parts.length * 52,
-                  ),
-                  data: {
-                    ...node.data,
-                    parts,
-                    lastRunAt: Date.now(),
-                    errorMsg: "",
-                  },
-                }
-              : node,
-          ),
-          s.edges,
+      return buildSyncedGraphState(
+        s.nodes.map((node) =>
+          node.id === id
+            ? {
+                ...node,
+                height: getSplitterPartsHeight(parts.length),
+                data: {
+                  ...node.data,
+                  parts,
+                  lastRunAt: Date.now(),
+                  errorMsg: "",
+                },
+              }
+            : node,
         ),
-      };
+        s.edges.filter(
+          (edge) => !isRemovedSplitterOutput(edge, id, parts.length),
+        ),
+      );
     }),
 
   createGeneratedPreviewNode: (sourceGenerateNodeId, preview) => {
@@ -1237,127 +1228,70 @@ export const useCanvasStore = create<CanvasStore>((set, get) => ({
   },
 
   runImageCropNode: async (id, projectId) => {
-    const cropNode = get().nodes.find(
-      (node) => node.id === id && node.type === "imageCropNode",
-    );
-    if (!cropNode) {
+    const { nodes, updateNodeData } = get();
+    const cropNode = getCanvasNodeById(nodes, id);
+    if (
+      cropNode?.type !== "imageCropNode" ||
+      cropNode.data.status === "running"
+    )
       return;
-    }
-
-    const sourceImageNodeId =
-      typeof cropNode.data?.sourceImageNodeId === "string"
+    const sourceId =
+      typeof cropNode.data.sourceImageNodeId === "string"
         ? cropNode.data.sourceImageNodeId
         : null;
-    if (!sourceImageNodeId) {
-      set((s) => ({
-        nodes: s.nodes.map((node) =>
-          node.id === id && node.type === "imageCropNode"
-            ? {
-                ...node,
-                data: {
-                  ...node.data,
-                  status: "error",
-                  errorMsg: "请先连接一张图片。",
-                },
-              }
-            : node,
-        ),
-      }));
+    const source = getCanvasNodeById(nodes, sourceId)?.data;
+    const imageUrl = source?.imageUrl;
+    const imageAssetPath = getWorkspaceAssetRelativePath(source?.imageAsset);
+    if (typeof imageUrl !== "string" || !imageUrl) {
+      updateNodeData(id, {
+        status: "error",
+        errorMsg: sourceId ? "输入图片还没有可用内容。" : "请先连接一张图片。",
+      });
       return;
     }
 
-    const sourceNode = get().nodes.find(
-      (node) => node.id === sourceImageNodeId,
-    );
-    const sourceImageUrl =
-      typeof sourceNode?.data?.imageUrl === "string"
-        ? sourceNode.data.imageUrl
-        : "";
-
-    if (!sourceImageUrl) {
-      set((s) => ({
-        nodes: s.nodes.map((node) =>
-          node.id === id && node.type === "imageCropNode"
-            ? {
-                ...node,
-                data: {
-                  ...node.data,
-                  status: "error",
-                  errorMsg: "输入图片还没有可用内容。",
-                },
-              }
-            : node,
-        ),
-      }));
-      return;
-    }
-
-    set((s) => ({
-      nodes: s.nodes.map((node) =>
-        node.id === id && node.type === "imageCropNode"
-          ? {
-              ...node,
-              data: {
-                ...node.data,
-                status: "running",
-                errorMsg: "",
-              },
-            }
-          : node,
-      ),
-    }));
-
+    const grid = readCropGrid(cropNode.data);
+    updateNodeData(id, { status: "running", errorMsg: "" });
+    // A different image may be connected while tiles are being encoded.
+    const isCurrent = () => {
+      const latest = get().nodes;
+      const current = getCanvasNodeById(latest, id);
+      if (
+        current?.type !== "imageCropNode" ||
+        current.data.status !== "running"
+      )
+        return false;
+      const latestSource = getCanvasNodeById(latest, sourceId)?.data;
+      if (
+        current.data.sourceImageNodeId !== sourceId ||
+        latestSource?.imageUrl !== imageUrl ||
+        getWorkspaceAssetRelativePath(latestSource.imageAsset) !==
+          imageAssetPath
+      ) {
+        updateNodeData(id, { status: "idle", errorMsg: "" });
+        return false;
+      }
+      return true;
+    };
     try {
-      const rowCount = clampCropSegmentCount(
-        typeof cropNode.data?.rowCount === "number"
-          ? cropNode.data.rowCount
-          : DEFAULT_IMAGE_CROP_ROWS,
-        DEFAULT_IMAGE_CROP_ROWS,
-      );
-      const columnCount = clampCropSegmentCount(
-        typeof cropNode.data?.columnCount === "number"
-          ? cropNode.data.columnCount
-          : DEFAULT_IMAGE_CROP_COLUMNS,
-        DEFAULT_IMAGE_CROP_COLUMNS,
-      );
-      const horizontalCuts = normalizeCropCuts(
-        cropNode.data?.horizontalCuts,
-        rowCount,
-      );
-      const verticalCuts = normalizeCropCuts(
-        cropNode.data?.verticalCuts,
-        columnCount,
-      );
       const previewResults = await cropImageIntoTiles({
         projectId,
         cropNodeId: id,
-        imageUrl: sourceImageUrl,
-        rowCount,
-        columnCount,
-        horizontalCuts,
-        verticalCuts,
+        imageUrl,
+        imageAssetPath,
+        ...grid,
       });
-
+      if (!isCurrent()) return;
       set((s) => {
-        const latestCropNode = s.nodes.find(
-          (node) => node.id === id && node.type === "imageCropNode",
-        );
-        if (!latestCropNode) {
-          return s;
-        }
-
         const outputState = buildImageCropOutputState({
           nodes: s.nodes,
           edges: s.edges,
           cropNodeId: id,
           existingPreviewIds: getOrderedStringIds(
-            latestCropNode.data?.outputPreviewNodeIds,
+            getCanvasNodeById(s.nodes, id)?.data.outputPreviewNodeIds,
           ),
           previewResults,
-          rowCount,
-          columnCount,
-          horizontalCuts,
-          verticalCuts,
+          ...grid,
           nextPreviewId: () => takeNextNodeId("generatedPreviewNode"),
         });
         const nextNodes = layoutGeneratedPreviewNodesInContext(
@@ -1368,22 +1302,12 @@ export const useCanvasStore = create<CanvasStore>((set, get) => ({
         return buildSyncedGraphState(nextNodes, outputState.edges);
       });
     } catch (error) {
-      const errorMessage =
-        error instanceof Error ? error.message : "图片裁切失败，请稍后重试";
-      set((s) => ({
-        nodes: s.nodes.map((node) =>
-          node.id === id && node.type === "imageCropNode"
-            ? {
-                ...node,
-                data: {
-                  ...node.data,
-                  status: "error",
-                  errorMsg: errorMessage,
-                },
-              }
-            : node,
-        ),
-      }));
+      if (!isCurrent()) return;
+      updateNodeData(id, {
+        status: "error",
+        errorMsg:
+          error instanceof Error ? error.message : "图片裁切失败，请稍后重试",
+      });
     }
   },
 

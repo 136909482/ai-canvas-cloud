@@ -26,3 +26,13 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## Liveblocks cursor
+
+`apps/web/src/styles/canvas-pointer.svg` uses the
+[Liveblocks arrow](https://github.com/liveblocks/liveblocks/blob/b5d656fbfcce0f2d3d3bb3bf4dec20189c5ea808/assets/cursor.svg)
+with a square viewport, adjusted scale, rounded corners and a 15° counterclockwise rotation.
+
+Copyright 2021-present Liveblocks
+
+Licensed under the [Apache License, Version 2.0](LICENSE).

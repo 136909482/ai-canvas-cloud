@@ -207,6 +207,41 @@ test("cloud asset uploader does not confirm a failed direct upload", async () =>
   assert.equal(directWrites, 1);
 });
 
+test("canceling after the signed PUT begins stops completion and retries", async () => {
+  for (const status of [200, 503]) {
+    const controller = new AbortController();
+    let puts = 0;
+    const uploader = createCloudAssetUploader({
+      now: () => NOW,
+      async createUpload(input, signal) {
+        assert.equal(signal, controller.signal);
+        assert.equal(input.deferLibraryEnrollment, true);
+        return createUploadResponse(input);
+      },
+      async fetchDirectUpload(_url, init) {
+        assert.equal(init.signal, controller.signal);
+        puts++;
+        controller.abort();
+        return { ok: status === 200, status };
+      },
+      async completeUpload() {
+        assert.fail("canceled uploads must not be completed");
+      },
+    });
+    await assert.rejects(
+      uploader.upload({
+        pathSegments: ["projects", PROJECT_ID, "uploads"],
+        fileName: "panorama.png",
+        blob: new Blob(["image"], { type: "image/png" }),
+        signal: controller.signal,
+        deferLibraryEnrollment: true,
+      }),
+      { name: "AbortError" },
+    );
+    assert.equal(puts, 1);
+  }
+});
+
 test("cloud asset uploader retries a 503 with the same signed PUT before confirming", async () => {
   const steps: string[] = [];
   const blob = new Blob(["image"], { type: "image/png" });

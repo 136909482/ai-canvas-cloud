@@ -48,6 +48,7 @@ function loadMigrations() {
     "0055_add_official_image_channels.sql",
     "0056_add_image_request_fingerprint.sql",
     "0057_add_model_health_indexes.sql",
+    "0058_defer_asset_library_enrollment.sql",
   ]);
   return files.map((fileName) => {
     const match = migrationPattern.exec(fileName);
@@ -129,6 +130,7 @@ const [
   imageChannelsMigration,
   imageFingerprintMigration,
   modelHealthMigration,
+  deferredAssetEnrollmentMigration,
 ] = loadMigrations();
 const databaseUrl =
   process.env.MIGRATION_DATABASE_URL || process.env.DATABASE_URL;
@@ -672,6 +674,34 @@ try {
     (await columnNames(client, publicSchema, "asset_uploads")).has(
       "library_folder_id",
     ),
+  );
+  const existingAssetId = randomUUID();
+  const existingObjectKey = `workspaces/${upgradeWorkspace}/uploads/${existingAssetId}.png`;
+  await client.query(
+    `INSERT INTO "${publicSchema}".assets(id,workspace_id,created_by_user_id,object_key,mime_type,byte_size,asset_kind)
+     VALUES ($1,$2,'library-upgrade',$3,'image/png',4,'upload')`,
+    [existingAssetId, upgradeWorkspace, existingObjectKey],
+  );
+  await client.query(
+    `INSERT INTO "${publicSchema}".asset_uploads(workspace_id,asset_id,created_by_user_id,object_key,original_file_name,expected_mime_type,expected_byte_size,asset_kind,idempotency_key,expires_at)
+     VALUES ($1,$2,'library-upgrade',$3,'existing.png','image/png',4,'upload','existing-upload',now()+interval '1 hour')`,
+    [upgradeWorkspace, existingAssetId, existingObjectKey],
+  );
+  const deferredEnrollmentSql = isolatedBaselineSql(
+    deferredAssetEnrollmentMigration.sql,
+    publicSchema,
+    adminSchema,
+  );
+  await client.query(deferredEnrollmentSql);
+  await client.query(deferredEnrollmentSql);
+  assert.deepEqual(
+    (
+      await client.query(
+        `SELECT defer_library_enrollment FROM "${publicSchema}".asset_uploads WHERE asset_id=$1`,
+        [existingAssetId],
+      )
+    ).rows,
+    [{ defer_library_enrollment: false }],
   );
   await client.query("ROLLBACK");
   console.log(`Checked current database baseline ${baseline.fileName}.`);

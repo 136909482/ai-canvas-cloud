@@ -33,6 +33,25 @@ export function getGenerateEditablePrompt(
   );
 }
 
+export function getDuplicatedGeneratePrompt(
+  data: Record<string, unknown>,
+): PromptContent {
+  const copy = structuredClone(getGenerateEditablePrompt(data));
+  // Mentions can resolve images by node ID even without an incoming edge.
+  let removedMention = false;
+  for (const paragraph of copy.richPrompt?.content ?? []) {
+    if (!paragraph.content) continue;
+    const kept = paragraph.content.filter(
+      (node) => node.type !== "imageMention",
+    );
+    if (kept.length === paragraph.content.length) continue;
+    paragraph.content = kept;
+    removedMention = true;
+  }
+  if (removedMention) copy.prompt = richPromptToPlainText(copy.richPrompt);
+  return copy;
+}
+
 export function getConnectedGeneratePromptPatch(
   data: Record<string, unknown>,
   source: {

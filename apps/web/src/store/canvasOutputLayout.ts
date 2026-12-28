@@ -7,7 +7,7 @@ import type {
 import {
   DEFAULT_IMAGE_CROP_COLUMNS,
   clampCropSegmentCount,
-} from "@/features/imageCrop/runtime";
+} from "@/features/imageCrop/grid";
 import { getOrderedStringIds } from "./canvasNodeData";
 import {
   DEFAULT_ENTOURAGE_NODE_HEIGHT,

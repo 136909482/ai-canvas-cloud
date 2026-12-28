@@ -16,6 +16,8 @@ type ImageDimensions = {
 
 type WorkspaceImageAssetInput = {
   assertActive?: () => void;
+  signal?: AbortSignal;
+  deferLibraryEnrollment?: boolean;
   idempotencyKey?: string;
   pathSegments: string[];
   fileName: string;
@@ -141,6 +143,7 @@ async function createThumbnail(
 export async function writeWorkspaceImageAsset(
   input: WorkspaceImageAssetInput,
 ): Promise<WorkspaceImageAsset> {
+  input.signal?.throwIfAborted();
   const originalWidth = getSafeDimension(input.originalWidth);
   const originalHeight = getSafeDimension(input.originalHeight);
   const original =
@@ -150,6 +153,8 @@ export async function writeWorkspaceImageAsset(
 
   input.assertActive?.();
   const asset = await platformBridge.writeWorkspaceAsset({
+    signal: input.signal,
+    deferLibraryEnrollment: input.deferLibraryEnrollment,
     idempotencyKey: input.idempotencyKey,
     pathSegments: input.pathSegments,
     fileName: input.fileName,
@@ -172,6 +177,7 @@ export async function writeWorkspaceImageAsset(
   };
 
   try {
+    input.signal?.throwIfAborted();
     input.assertActive?.();
     const thumbnailMeta = await writeWorkspaceImageThumbnailAsset({
       ...input,
@@ -185,6 +191,7 @@ export async function writeWorkspaceImageAsset(
       ...thumbnailMeta,
     };
   } catch {
+    input.signal?.throwIfAborted();
     return enrichedAsset;
   }
 }
@@ -192,6 +199,7 @@ export async function writeWorkspaceImageAsset(
 export async function writeWorkspaceImageThumbnailAsset(
   input: WorkspaceImageThumbnailInput,
 ): Promise<Partial<WorkspaceImageAsset>> {
+  input.signal?.throwIfAborted();
   const originalWidth = getSafeDimension(input.originalWidth);
   const originalHeight = getSafeDimension(input.originalHeight);
   const original =
@@ -199,6 +207,7 @@ export async function writeWorkspaceImageThumbnailAsset(
       ? { width: originalWidth, height: originalHeight }
       : await readBlobImageDimensions(input.blob);
   const thumbnail = await createThumbnail(input.blob, original);
+  input.signal?.throwIfAborted();
 
   if (!thumbnail) {
     return {
@@ -211,6 +220,7 @@ export async function writeWorkspaceImageThumbnailAsset(
 
   input.assertActive?.();
   const thumbnailAsset = await platformBridge.writeWorkspaceAsset({
+    signal: input.signal,
     pathSegments: buildWorkspaceThumbnailPath(input.pathSegments),
     fileName: buildThumbnailFileName(input.fileName),
     blob: thumbnail.blob,

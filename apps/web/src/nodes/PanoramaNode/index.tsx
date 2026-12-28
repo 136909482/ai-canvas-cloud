@@ -1,344 +1,217 @@
-import {
-  lazy,
-  memo,
-  Suspense,
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-} from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { Handle, Position } from "@xyflow/react";
-import { Globe, Maximize, RotateCw, Upload } from "lucide-react";
+import { Globe, Upload } from "lucide-react";
+import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
-import { importImageFile } from "@/features/imageImport/runtime";
 import { getClipboardImageFiles } from "@/components/canvas/canvasClipboard";
 import { shouldIgnoreCanvasPaste } from "@/components/canvas/canvasDomUtils";
-import { StableNodeToolbar } from "@/components/StableNodeToolbar";
-import { getCanvasNodeById } from "@/store/canvasConnectionSources";
+import { importImageFile } from "@/features/imageImport/runtime";
 import { useCanvasStore } from "@/store/useCanvasStore";
 import { useFeedbackStore } from "@/store/useFeedbackStore";
 import { useHistoryStore } from "@/store/useHistoryStore";
 import { useProjectStore } from "@/store/useProjectStore";
 import { useSettingsStore } from "@/store/useSettingsStore";
-import { themeClasses } from "@/styles/themeClasses";
-import { isImageSourceNodeType, type AppNodeProps } from "@/types";
+import type { AppNodeProps } from "@/types";
 import { recordComponentRender } from "@/utils/performanceDiagnostics";
-import { NodeEmptyState, NodeResizerPreset } from "../nodeShell";
-import { getNodeShellClassName } from "../nodeShellClassName";
+import emptyStyles from "../GenerateNode/ImageNodeEmptyState.module.css";
 import { areNodeContentPropsEqual } from "../nodePropComparators";
-import type { PanoramaViewerHandle } from "./PanoramaViewer";
+import { NodeHeader, NodeResizerPreset } from "../nodeShell";
+import {
+  getNodeShellClassName,
+  IMAGE_CARD_CONTENT_CLASS,
+} from "../nodeShellClassName";
+import { PanoramaPreview } from "./PanoramaPreview";
+import { createPanoramaImportStore } from "./panoramaImport";
+import { selectPanoramaSource } from "./panoramaSource";
+import styles from "./PanoramaNode.module.css";
 
-type PanoramaNodeProps = AppNodeProps<"panoramaNode">;
-
-const UI_TEXT = {
-  title: "全景图片",
-  emptyTitle: "上传 360° 全景图",
-  emptyDescription: "拖入或点击上传 360° 全景图（建议 2:1 等距矩形）",
-  selectFile: "选择文件",
-  uploadFailed: "图片上传失败，请稍后重试",
-  invalidImage: "请上传图片文件",
-  replace: "替换图片",
-  toggleAutoRotate: "自动旋转",
-  fullscreen: "全屏查看",
-  pasteHint: "或 Ctrl+V 粘贴",
-} as const;
-
-const NODE_TOOLBAR_CLASS_NAME = `nodrag nopan flex items-center gap-1 p-[5px] ${themeClasses.nodeToolbarPanel}`;
-const NODE_TOOLBAR_BUTTON_CLASS_NAME = `${themeClasses.nodeToolbarButton} h-7 w-7`;
-const PanoramaViewer = lazy(() =>
-  import("./PanoramaViewer").then((module) => ({
-    default: module.PanoramaViewer,
-  })),
-);
+const panoramaImports = createPanoramaImportStore({
+  projectStore: useProjectStore,
+  canvasStore: useCanvasStore,
+  isWorkspaceConfigured: () =>
+    useSettingsStore.getState().runtime.workspaceConfigured,
+  importImage: importImageFile,
+  commitImage: (id, { imageUrl, imageAsset, name }) => {
+    useHistoryStore.getState().runTracked(() => {
+      useCanvasStore
+        .getState()
+        .updateNodeData(id, { imageUrl, imageAsset, name });
+    });
+  },
+});
 
 export const PanoramaNode = memo(function PanoramaNode({
   id,
   data,
   selected,
-  dragging,
-}: PanoramaNodeProps) {
+}: AppNodeProps<"panoramaNode">) {
   recordComponentRender("PanoramaNode");
-  const sourceImage = useCanvasStore(
-    useShallow((state) => {
-      const sourceImageNodeId =
-        typeof data.sourceImageNodeId === "string"
-          ? data.sourceImageNodeId
-          : null;
-      const candidate = getCanvasNodeById(state.nodes, sourceImageNodeId);
-      const node =
-        candidate && isImageSourceNodeType(candidate.type) ? candidate : null;
-
-      return {
-        connected: Boolean(node),
-        imageUrl:
-          typeof node?.data?.imageUrl === "string" ? node.data.imageUrl : "",
-      };
-    }),
+  const { assetPath, imageUrl, name, connected } = useCanvasStore(
+    useShallow((state) =>
+      selectPanoramaSource(state.nodes, state.edges, id, data),
+    ),
   );
-  const { updateNodeData } = useCanvasStore(
-    useShallow((state) => ({
-      updateNodeData: state.updateNodeData,
-    })),
-  );
-  const runTracked = useHistoryStore((s) => s.runTracked);
-  const workspaceConfigured = useSettingsStore(
-    (s) => s.runtime.workspaceConfigured,
-  );
-  const activeProjectId = useProjectStore((s) => s.activeProjectId);
-  const notify = useFeedbackStore((s) => s.notify);
+  const hasImage = Boolean(assetPath || imageUrl);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const viewerRef = useRef<PanoramaViewerHandle | null>(null);
-  const [isDragging, setIsDragging] = useState(false);
-
-  const effectiveImageUrl = sourceImage.imageUrl || data.imageUrl || "";
-  const hasSourceImage = sourceImage.connected;
-  const autoRotate = data.autoRotate === true;
+  const isImporting = useStore(panoramaImports, (state) =>
+    state.pendingNodeIds.has(id),
+  );
+  const [isDropTarget, setIsDropTarget] = useState(false);
 
   const handleFile = useCallback(
     async (file: File) => {
+      if (connected || panoramaImports.getState().pendingNodeIds.has(id))
+        return;
+      const notify = useFeedbackStore.getState().notify;
       if (!file.type.startsWith("image/")) {
-        notify({
-          tone: "warning",
-          title: "无法上传文件",
-          message: UI_TEXT.invalidImage,
-        });
+        notify({ tone: "warning", title: "请选择图片文件" });
         return;
       }
 
       try {
-        const importedImage = await importImageFile(
-          file,
-          workspaceConfigured,
-          activeProjectId,
-        );
-
-        runTracked(() => {
-          updateNodeData(id, {
-            imageUrl: importedImage.imageUrl,
-            imageAsset: importedImage.imageAsset,
-            name: importedImage.name,
-          });
-        });
+        await panoramaImports.getState().importFile(id, file);
       } catch (error) {
         notify({
           tone: "error",
-          title: "图片上传失败",
-          message:
-            error instanceof Error ? error.message : UI_TEXT.uploadFailed,
+          title: "全景图上传失败",
+          message: error instanceof Error ? error.message : "请稍后重试",
         });
       }
     },
-    [
-      activeProjectId,
-      id,
-      notify,
-      runTracked,
-      updateNodeData,
-      workspaceConfigured,
-    ],
+    [id, connected],
   );
 
-  const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (file) {
-      void handleFile(file);
-    }
-    event.target.value = "";
-  };
-
-  const handleDragOver = (event: React.DragEvent) => {
-    if (hasSourceImage) {
-      return;
-    }
-    event.preventDefault();
-    event.stopPropagation();
-    setIsDragging(true);
-  };
-
-  const handleDragLeave = (event: React.DragEvent) => {
-    event.preventDefault();
-    event.stopPropagation();
-    setIsDragging(false);
-  };
-
-  const handleDrop = (event: React.DragEvent) => {
-    if (hasSourceImage) {
-      return;
-    }
-    event.preventDefault();
-    event.stopPropagation();
-    setIsDragging(false);
-    const file = event.dataTransfer.files?.[0];
-    if (file) {
-      void handleFile(file);
-    }
-  };
-
   useEffect(() => {
-    if (!selected || effectiveImageUrl || hasSourceImage) {
-      return;
-    }
-
-    const handlePaste = (event: ClipboardEvent) => {
+    if (!selected || hasImage || isImporting) return;
+    const paste = (event: ClipboardEvent) => {
       if (shouldIgnoreCanvasPaste(event)) return;
       const file = getClipboardImageFiles(event.clipboardData)[0];
-      if (file) {
-        event.preventDefault();
-        void handleFile(file);
-      }
+      if (!file) return;
+      event.preventDefault();
+      void handleFile(file);
     };
+    document.addEventListener("paste", paste);
+    return () => document.removeEventListener("paste", paste);
+  }, [handleFile, hasImage, isImporting, selected]);
 
-    document.addEventListener("paste", handlePaste);
-    return () => document.removeEventListener("paste", handlePaste);
-  }, [effectiveImageUrl, handleFile, hasSourceImage, selected]);
-
-  const handleToggleAutoRotate = useCallback(() => {
-    runTracked(() => {
-      updateNodeData(id, { autoRotate: !autoRotate });
-    });
-  }, [autoRotate, id, runTracked, updateNodeData]);
-
-  const handleEnterFullscreen = useCallback(() => {
-    viewerRef.current?.enterFullscreen();
-  }, []);
-
-  const handleOpenFilePicker = useCallback(() => {
+  const openFilePicker = useCallback(() => {
     fileInputRef.current?.click();
   }, []);
 
-  const labelText = hasSourceImage
-    ? `${UI_TEXT.title} · 已连接`
-    : UI_TEXT.title;
+  const autoRotate = data.autoRotate === true;
 
   return (
-    <>
-      {selected ? (
-        <StableNodeToolbar
-          isVisible={
-            !dragging && Boolean(effectiveImageUrl) ? undefined : false
-          }
-          position={Position.Top}
-          offset={10}
-        >
-          <div className={NODE_TOOLBAR_CLASS_NAME}>
-            {!hasSourceImage ? (
-              <button
-                type="button"
-                onClick={handleOpenFilePicker}
-                className={NODE_TOOLBAR_BUTTON_CLASS_NAME}
-                aria-label={UI_TEXT.replace}
-                title={UI_TEXT.replace}
-              >
-                <Upload className="h-3.5 w-3.5" />
-              </button>
-            ) : null}
-            <button
-              type="button"
-              onClick={handleToggleAutoRotate}
-              className={`${NODE_TOOLBAR_BUTTON_CLASS_NAME} ${autoRotate ? "border-[var(--accent-violet-muted)] bg-[var(--accent-violet-soft)] text-[var(--accent-violet-strong)]" : ""}`}
-              aria-label={UI_TEXT.toggleAutoRotate}
-              aria-pressed={autoRotate}
-              title={UI_TEXT.toggleAutoRotate}
-            >
-              <RotateCw className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={handleEnterFullscreen}
-              className={NODE_TOOLBAR_BUTTON_CLASS_NAME}
-              aria-label={UI_TEXT.fullscreen}
-              title={UI_TEXT.fullscreen}
-            >
-              <Maximize className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        </StableNodeToolbar>
-      ) : null}
-
-      <div
-        data-testid={`node-${id}`}
-        className={getNodeShellClassName({
-          selected,
-          className: isDragging ? "border-violet-400 bg-violet-400/5" : "",
-        })}
-        onDragOver={handleDragOver}
-        onDragLeave={handleDragLeave}
-        onDrop={handleDrop}
+    <div
+      data-testid={`node-${id}`}
+      className={getNodeShellClassName({ selected })}
+      data-panorama-drop-target={
+        !connected && isDropTarget ? "true" : undefined
+      }
+      onDragOver={(event) => {
+        if (connected || !event.dataTransfer.types.includes("Files")) return;
+        event.preventDefault();
+        event.stopPropagation();
+        event.dataTransfer.dropEffect = isImporting ? "none" : "copy";
+        setIsDropTarget(!isImporting);
+      }}
+      onDragLeave={(event) => {
+        if (
+          !(event.relatedTarget instanceof Node) ||
+          !event.currentTarget.contains(event.relatedTarget)
+        ) {
+          setIsDropTarget(false);
+        }
+      }}
+      onDrop={(event) => {
+        setIsDropTarget(false);
+        const file = event.dataTransfer.files[0];
+        if (connected || !file) return;
+        event.preventDefault();
+        event.stopPropagation();
+        void handleFile(file);
+      }}
+    >
+      <NodeHeader
+        variant="floating"
+        constrainToNode
+        icon={<Globe />}
+        title={name || "全景图片"}
+        titleClassName="text-xs font-medium leading-5"
+        right={<span className={styles.badge}>360°</span>}
+      />
+      <NodeResizerPreset
+        selected={selected}
+        minWidth={200}
+        minHeight={140}
+        maxWidth={1200}
+        maxHeight={800}
+        hideVisuals
+      />
+      <Handle
+        type="target"
+        position={Position.Left}
+        id="input"
+        aria-label="图片输入"
+        className="handle-orb-anchor !w-[18px] !h-[18px] !rounded-full !border-0 !bg-transparent !p-0 !z-30"
       >
-        <NodeResizerPreset
-          selected={selected}
-          minWidth={200}
-          minHeight={140}
-          maxWidth={1200}
-          maxHeight={800}
-          hideVisuals
-        />
-
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept="image/*"
-          onChange={handleFileChange}
-          className="hidden"
-        />
-
-        <Handle
-          type="target"
-          position={Position.Left}
-          id="input"
-          className="handle-orb-anchor !w-[18px] !h-[18px] !rounded-full !border-0 !bg-transparent !p-0"
-        >
-          <span className="handle-orb handle-orb--target">
-            <span className="handle-orb__glow" />
-            <span className="handle-orb__ring" />
-            <span className="handle-orb__dot" />
-          </span>
-        </Handle>
-
-        {effectiveImageUrl ? (
-          <div className="relative flex flex-1 flex-col">
-            <div className="node-drag-handle flex h-6 shrink-0 cursor-grab items-center gap-1.5 px-2 text-[11px] font-medium text-[var(--text-secondary)] select-none active:cursor-grabbing">
-              <Globe className="h-3 w-3 text-violet-500" aria-hidden="true" />
-              <span className="truncate">{labelText}</span>
-            </div>
-            <div className="relative mx-[3px] mb-[3px] flex-1 overflow-hidden rounded-[9px] bg-black [backface-visibility:hidden] [clip-path:inset(0_round_9px)] [transform:translateZ(0)]">
-              <div className="nodrag nopan absolute inset-0">
-                <Suspense fallback={<div className="h-full w-full bg-black" />}>
-                  <PanoramaViewer
-                    ref={viewerRef}
-                    imageUrl={effectiveImageUrl}
-                    autoRotate={autoRotate}
-                  />
-                </Suspense>
-              </div>
-            </div>
-          </div>
-        ) : (
-          <NodeEmptyState
-            tone="violet"
-            className="!border-transparent !bg-transparent"
-            icon={<Upload className="h-5 w-5" />}
-            title={UI_TEXT.emptyTitle}
-            description={
-              <>
-                {UI_TEXT.emptyDescription}
-                <br />
-                {UI_TEXT.pasteHint}
-              </>
-            }
-            action={
-              <button
-                type="button"
-                onClick={handleOpenFilePicker}
-                className="flex h-9 cursor-pointer items-center gap-2 rounded-lg border border-violet-400/25 bg-violet-400/10 px-3 text-sm font-medium text-violet-500 transition hover:border-violet-400/40 hover:bg-violet-400/14 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400/25"
-              >
-                <Upload className="h-4 w-4" />
-                {UI_TEXT.selectFile}
-              </button>
-            }
+        <span className="handle-orb handle-orb--target">
+          <span className="handle-orb__glow" />
+          <span className="handle-orb__ring" />
+          <span className="handle-orb__dot" />
+        </span>
+      </Handle>
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        aria-label="选择全景图片文件"
+        hidden
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          event.target.value = "";
+          if (file) void handleFile(file);
+        }}
+      />
+      <div className={IMAGE_CARD_CONTENT_CLASS}>
+        {hasImage ? (
+          <PanoramaPreview
+            key={assetPath ? `asset:${assetPath}` : imageUrl}
+            assetPath={assetPath}
+            imageUrl={imageUrl}
+            selected={selected}
+            autoRotate={autoRotate}
+            onToggleAutoRotate={() => {
+              useHistoryStore.getState().runTracked(() => {
+                useCanvasStore
+                  .getState()
+                  .updateNodeData(id, { autoRotate: !autoRotate });
+              });
+            }}
+            onReplace={connected ? undefined : openFilePicker}
+            isImporting={isImporting}
           />
+        ) : (
+          <div className={`${emptyStyles.emptyState} ${styles.empty}`}>
+            <Globe className={emptyStyles.icon} aria-hidden="true" />
+            <span className={emptyStyles.hint}>拖入或连接 360° 全景图</span>
+            <button
+              type="button"
+              className={`nodrag nopan ${emptyStyles.uploadButton}`}
+              onClick={openFilePicker}
+              disabled={isImporting}
+            >
+              <Upload className="size-3.5" aria-hidden="true" />
+              {isImporting ? "正在上传…" : "上传图片"}
+            </button>
+            <span className={styles.emptyHint}>
+              建议使用 2:1 图片，也可直接粘贴
+            </span>
+          </div>
+        )}
+        {!connected && isDropTarget && (
+          <div className={styles.dropOverlay}>松开以上传全景图</div>
         )}
       </div>
-    </>
+    </div>
   );
 }, areNodeContentPropsEqual);

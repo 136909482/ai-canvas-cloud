@@ -6,7 +6,10 @@ import {
   createRichPromptDocumentFromText,
   richPromptToPlainText,
 } from "@/features/richPrompt/promptCompiler";
-import type { RichPromptDocument } from "@/features/richPrompt/types";
+import type {
+  RichPromptDocument,
+  RichPromptImageMentionNode,
+} from "@/features/richPrompt/types";
 import {
   canvasNodeToProjectGraphNode,
   projectGraphNodeToCanvasNode,
@@ -65,13 +68,94 @@ const edit = (
       getGeneratePromptPatch(targetData(), richPrompt, prompt),
     );
 
+const imageMention = (sourceNodeId: string): RichPromptImageMentionNode => ({
+  type: "imageMention",
+  attrs: {
+    sourceNodeId,
+    label: sourceNodeId,
+    imageUrl: `https://assets.example/${sourceNodeId}.png`,
+  },
+});
+
 beforeEach(() => {
   useCanvasStore.setState({ nodes: [source, createTarget()], edges: [] });
   useHistoryStore.getState().clearHistory();
 });
 afterEach(() => {
   useHistoryStore.getState().clearHistory();
-  useCanvasStore.setState({ nodes: [], edges: [] });
+  useCanvasStore.setState({ nodes: [], edges: [], copiedNode: null });
+});
+
+test("pasting and duplicating an image node remove reference cards and mentions without changing the original", () => {
+  const images = ["图片1", "图片2"].map((id) => ({
+    id,
+    type: "imageNode",
+    position: { x: -400, y: 0 },
+    data: { imageUrl: imageMention(id).attrs.imageUrl },
+  }));
+  useCanvasStore.setState({ nodes: [...images, createTarget()] });
+  for (const image of images) connect(image.id);
+  const richPrompt: RichPromptDocument = {
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: [
+          { type: "text", text: "参考" },
+          imageMention("图片1"),
+          { type: "text", text: "的风格绘制" },
+          imageMention("图片2"),
+        ],
+      },
+      {
+        type: "paragraph",
+        content: [{ type: "text", text: "保留手写 @图片1" }],
+      },
+    ],
+  };
+  const original = richPromptToPlainText(richPrompt);
+  edit(original, richPrompt);
+  const store = useCanvasStore.getState();
+  store.selectNode(edge.target);
+  store.copySelectedNode();
+  const duplicateId = store.duplicateSelectedNode();
+  const pastedId = store.pasteCopiedNode();
+  const { nodes, edges } = useCanvasStore.getState();
+  for (const id of [duplicateId, pastedId]) {
+    assert.ok(id);
+    assert.equal(
+      edges.some((item) => item.target === id),
+      false,
+    );
+    assert.deepEqual(getGenerateReferenceSourceNodes(nodes, id), []);
+    const copy = getGenerateEditablePrompt(
+      nodes.find((node) => node.id === id)!.data,
+    );
+    assert.equal(copy.prompt, "参考的风格绘制\n保留手写 @图片1");
+    assert.equal(richPromptToPlainText(copy.richPrompt), copy.prompt);
+  }
+  assert.deepEqual(
+    getGenerateReferenceSourceNodes(nodes, edge.target).map((node) => node.id),
+    ["图片1", "图片2"],
+  );
+  assert.equal(richPromptToPlainText(targetData().richPrompt), original);
+});
+
+test("a disconnected copy keeps only manual additions and never falls back to a mention-only prompt", () => {
+  connect();
+  const store = useCanvasStore.getState();
+  for (const text of ["柔和光影", ""]) {
+    const richPrompt = createRichPromptDocumentFromText(text);
+    richPrompt.content![0].content!.push(imageMention("图片1"));
+    edit(richPromptToPlainText(richPrompt), richPrompt);
+    store.selectNode(edge.target);
+    const id = store.duplicateSelectedNode();
+    const copy = useCanvasStore.getState().nodes.find((node) => node.id === id)!
+      .data as GenerateNodeData;
+    assert.equal(copy.connectedTextNode, null);
+    assert.equal(copy.prompt, text);
+    assert.equal(richPromptToPlainText(copy.richPrompt), text);
+  }
 });
 
 test("connected text stays in its source card while the editor only holds the addition", () => {
@@ -198,16 +282,7 @@ test("upstream and supplemental image mentions survive composition and collect b
     content: [
       {
         type: "paragraph",
-        content: [
-          {
-            type: "imageMention",
-            attrs: {
-              sourceNodeId: sourceId,
-              label: sourceId,
-              imageUrl: `https://assets.example/${sourceId}.png`,
-            },
-          },
-        ],
+        content: [imageMention(sourceId)],
       },
     ],
   });

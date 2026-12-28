@@ -44,6 +44,7 @@ import type {
   RichPromptDocument,
   RichPromptReferenceItem,
 } from "@/features/richPrompt/types";
+import { copyTextToClipboard } from "@/utils/copyTextToClipboard";
 import { recordComponentRender } from "@/utils/performanceDiagnostics";
 import { getWorkspaceAssetThumbnailRelativePath } from "@/utils/workspaceImageAsset";
 import { NodeHeader, NodeResizerPreset } from "../nodeShell";
@@ -61,7 +62,6 @@ const UI_TEXT = {
   titlePlaceholder: "标题",
   copyText: "复制文本",
   copied: "已复制",
-  copyFailed: "复制失败",
   inputPlaceholder: "输入提示词...",
 } as const;
 
@@ -244,28 +244,6 @@ function buildTextNodeRichPromptReferences({
     .filter((reference): reference is RichPromptReferenceItem =>
       Boolean(reference),
     );
-}
-
-async function copyTextToClipboard(text: string) {
-  if (navigator.clipboard?.writeText) {
-    await navigator.clipboard.writeText(text);
-    return;
-  }
-
-  const textarea = document.createElement("textarea");
-  textarea.value = text;
-  textarea.style.position = "fixed";
-  textarea.style.left = "-9999px";
-  textarea.style.top = "0";
-  document.body.appendChild(textarea);
-  textarea.focus();
-  textarea.select();
-  const copied = document.execCommand("copy");
-  textarea.remove();
-
-  if (!copied) {
-    throw new Error(UI_TEXT.copyFailed);
-  }
 }
 
 export const TextNode = memo(function TextNode({

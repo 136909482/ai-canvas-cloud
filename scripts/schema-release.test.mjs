@@ -32,6 +32,7 @@ test("schema release manifest describes the current baseline and repair", () => 
     "0055_add_official_image_channels.sql",
     "0056_add_image_request_fingerprint.sql",
     "0057_add_model_health_indexes.sql",
+    "0058_defer_asset_library_enrollment.sql",
   ]);
   assert.equal(result.manifest.migrations.length, result.files.length);
   assert.deepEqual(result.manifest.migrations[0], {
@@ -170,10 +171,11 @@ test("role isolation accepts current and legacy migration histories", () => {
     "0055",
     "0056",
     "0057",
+    "0058",
   ]);
   assert.deepEqual(
     histories.legacyUpgrade,
-    Array.from({ length: 57 }, (_, index) =>
+    Array.from({ length: 58 }, (_, index) =>
       String(index + 1).padStart(4, "0"),
     ),
   );

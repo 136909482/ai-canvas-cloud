@@ -22,6 +22,26 @@ export interface TextSplitterRuntimeResult {
 const EMPTY_INPUT_ERROR = "请先连接或输入需要分割的文本。";
 const EMPTY_OUTPUT_ERROR = "没有得到可输出的文本片段。";
 
+export function parseSplitterSeparator(value: string) {
+  return value.replaceAll("\\n", "\n").replaceAll("\\t", "\t");
+}
+
+export function splitText(inputText: string, separator: string) {
+  return (separator ? inputText.split(separator) : [inputText]).filter((part) =>
+    Boolean(part.trim()),
+  );
+}
+
+export function isRemovedSplitterOutput(
+  edge: Edge,
+  nodeId: string,
+  count: number,
+) {
+  if (edge.source !== nodeId) return false;
+  const match = /^part-(\d+)$/.exec(edge.sourceHandle ?? "");
+  return Boolean(match && Number(match[1]) >= count);
+}
+
 export function buildTextSplitterOutputState({
   nodes,
   edges,
@@ -31,9 +51,7 @@ export function buildTextSplitterOutputState({
   outputNodeIds,
   nextTextNodeId,
 }: TextSplitterRuntimeInput): TextSplitterRuntimeResult {
-  const parts = (separator ? inputText.split(separator) : [inputText]).filter(
-    (part) => Boolean(part.trim()),
-  );
+  const parts = splitText(inputText, separator);
 
   if (!inputText.trim()) {
     return {
