@@ -49,6 +49,8 @@ Admin Browser -> Admin Web -> Admin API -> PostgreSQL admin schema
 
 Web 生产构建保留 React、React Flow、编辑器、Three.js、全景、图标、状态库和工具栏分组，分组不得递归吞并公开入口依赖。`npm run build -w @ai-canvas-cloud/web` 在 Vite 输出后自动检查 `dist/index.html`：禁止 modulepreload `AuthenticatedApp`、`app-toolbar`、`vendor-flow`、`vendor-editor`、`vendor-three` 和 `vendor-panorama`，并按 `index.html` 实际引用的模块脚本、modulepreload 和样式计算 Gzip 总量，匿名入口上限固定为 200 KiB。普通 Web 使用系统无衬线与等宽字体栈，不下载首屏 Web 字体；构建产物中的全部 Web 字体原始总量上限固定为 256 KiB，超过即阻止发布。需要恢复品牌字体时必须使用子集化 WOFF2 并继续满足该门禁，不得把完整 CJK TTF/OTF 放入 `public`。站点配置与 HTTP 常量使用 contracts 轻量子路径，禁止为单个公开常量重新引入 contracts 根 Barrel。
 
+管理后台登录页使用 Ant Design 基础表单。Refine、后台布局、图表和 ProTable 随通过会话检查后的管理入口及各路由按需加载。管理站点与普通站点共享 `apps/web/public/brand` 中的运行时品牌资源。Logo 设计原图保存在 `design/brand`，两个站点均不发布该目录。
+
 Node 静态站点对 `index.html`、`/` 和所有 SPA 回退 HTML 返回 `Cache-Control: no-store`；`/assets/*` 返回 `Cache-Control: public, max-age=31536000, immutable`，其他静态文件使用 `no-cache`。Hash 文件名变化即创建新 URL，新旧资源可同时缓存一年。EdgeOne 必须使用源站缓存头，不得配置覆盖 `/assets/*` 的短 TTL；HTML 不得在 EdgeOne 缓存。
 
 ## 版本与更新日志

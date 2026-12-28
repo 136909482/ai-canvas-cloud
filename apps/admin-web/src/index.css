@@ -75,10 +75,31 @@ code {
     0 2px 5px #223f7105;
 }
 
-.login-panel h1 {
+.login-header {
+  margin-bottom: 40px;
+  text-align: center;
+}
+
+.login-brand {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  line-height: 44px;
+  font-size: 33px;
+  font-weight: 600;
+}
+
+.login-brand span {
+  position: relative;
+  top: 2px;
+}
+
+.login-header h1 {
+  margin: 12px 0 0;
+  color: rgb(0 0 0 / 65%);
   font-size: 16px;
   font-weight: 400;
-  margin: 0;
 }
 .login-panel .ant-input-prefix {
   color: #8c8c8c;

@@ -2,7 +2,6 @@ import { useCallback, useEffect, useState } from "react";
 import type { AdminLoginResponse } from "@ai-canvas-cloud/contracts";
 import { Alert, Button, Form, Input, Tooltip } from "antd";
 import { LockOutlined, UserOutlined, ReloadOutlined } from "@ant-design/icons";
-import { LoginForm } from "@ant-design/pro-components";
 import { adminApi, AdminApiError } from "./api";
 
 type LoginFields = {
@@ -79,48 +78,46 @@ export function LoginScreen({
   return (
     <main className="login-page">
       <section className="login-panel" aria-labelledby="admin-login-title">
-        <LoginForm<LoginFields>
-          logo={<img src="/brand/ai-canvas-mark.png" alt="" />}
-          title="AI Canvas"
-          subTitle={<h1 id="admin-login-title">管理员登录</h1>}
-          containerStyle={{ padding: 0, height: "auto", overflow: "visible" }}
-          contentStyle={{ width: "100%", minWidth: 0 }}
+        <header className="login-header">
+          <div className="login-brand">
+            <img
+              src="/brand/ai-canvas-mark.png"
+              alt=""
+              width={44}
+              height={44}
+            />
+            <span>AI Canvas</span>
+          </div>
+          <h1 id="admin-login-title">管理员登录</h1>
+        </header>
+        <Form<LoginFields>
           form={form}
           layout="vertical"
           size="large"
           requiredMark={false}
           onFinish={submit}
-          submitter={{
-            searchConfig: { submitText: "登录" },
-            submitButtonProps: {
-              loading: busy,
-              disabled: captchaLoading || !captchaReady,
-            },
-          }}
-          message={
-            error && (
-              <Alert
-                type="error"
-                className="page-feedback"
-                showIcon
-                message={error}
-                role="alert"
-                action={
-                  !captchaReady && !captchaLoading ? (
-                    <Button
-                      onClick={() => {
-                        setError(null);
-                        void refreshCaptcha();
-                      }}
-                    >
-                      重试
-                    </Button>
-                  ) : undefined
-                }
-              />
-            )
-          }
         >
+          {error && (
+            <Alert
+              type="error"
+              className="page-feedback"
+              showIcon
+              message={error}
+              role="alert"
+              action={
+                !captchaReady && !captchaLoading ? (
+                  <Button
+                    onClick={() => {
+                      setError(null);
+                      void refreshCaptcha();
+                    }}
+                  >
+                    重试
+                  </Button>
+                ) : undefined
+              }
+            />
+          )}
           <Form.Item
             label="管理员账号"
             name="username"
@@ -183,7 +180,16 @@ export function LoginScreen({
               />
             </Form.Item>
           ) : null}
-        </LoginForm>
+          <Button
+            type="primary"
+            htmlType="submit"
+            block
+            loading={busy}
+            disabled={captchaLoading || !captchaReady}
+          >
+            登录
+          </Button>
+        </Form>
       </section>
     </main>
   );

@@ -1,9 +1,15 @@
 import { lazy, Suspense } from "react";
 import type { AdminSessionResponse } from "@ai-canvas-cloud/contracts";
+import { Refine } from "@refinedev/core";
 import { HashRouter, Navigate, Route, Routes } from "react-router";
 import { AdminShell } from "./AdminShell";
 import { ViewSkeleton } from "./components";
 import { navigationForRole, type AdminView } from "./navigation";
+import {
+  adminAccessControlProvider,
+  adminAuthProvider,
+  adminDataProvider,
+} from "./refine";
 
 const DashboardView = lazy(() =>
   import("./DashboardView").then((module) => ({
@@ -88,21 +94,38 @@ export default function AdminConsole({
   } satisfies Record<AdminView, React.ReactNode>;
 
   return (
-    <HashRouter>
-      <AdminShell session={session} onLogout={onLogout}>
-        <Suspense fallback={<ViewSkeleton />}>
-          <Routes>
-            {navigationForRole(session.admin.role).map(({ key, path }) => (
-              <Route
-                key={key}
-                path={key === "users" ? `${path}/:userId?` : path}
-                element={pages[key]}
-              />
-            ))}
-            <Route path="*" element={<Navigate to="/dashboard" replace />} />
-          </Routes>
-        </Suspense>
-      </AdminShell>
-    </HashRouter>
+    <Refine
+      dataProvider={adminDataProvider}
+      authProvider={adminAuthProvider}
+      accessControlProvider={adminAccessControlProvider}
+      resources={[
+        { name: "dashboard", list: "/dashboard" },
+        { name: "audit-events", list: "/audit-events" },
+        { name: "users", list: "/users" },
+        { name: "site-config", list: "/site-config" },
+      ]}
+      options={{
+        reactQuery: {
+          clientConfig: { defaultOptions: { queries: { retry: false } } },
+        },
+      }}
+    >
+      <HashRouter>
+        <AdminShell session={session} onLogout={onLogout}>
+          <Suspense fallback={<ViewSkeleton />}>
+            <Routes>
+              {navigationForRole(session.admin.role).map(({ key, path }) => (
+                <Route
+                  key={key}
+                  path={key === "users" ? `${path}/:userId?` : path}
+                  element={pages[key]}
+                />
+              ))}
+              <Route path="*" element={<Navigate to="/dashboard" replace />} />
+            </Routes>
+          </Suspense>
+        </AdminShell>
+      </HashRouter>
+    </Refine>
   );
 }
