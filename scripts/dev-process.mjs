@@ -391,20 +391,15 @@ async function stopService(service) {
 }
 
 async function startAll() {
-  const started = [];
-  try {
-    for (const service of SERVICE_NAMES) {
-      if (await startService(service)) started.push(service);
-    }
-  } catch (error) {
-    for (const service of started.reverse()) {
-      try {
-        await stopService(service);
-      } catch {
-        /* Preserve the original start failure. */
-      }
-    }
-    throw error;
+  const results = await Promise.allSettled(SERVICE_NAMES.map(startService));
+  const failure = results.find((result) => result.status === "rejected");
+  if (failure) {
+    await Promise.allSettled(
+      SERVICE_NAMES.filter((_, index) => results[index].value).map((service) =>
+        stopService(service),
+      ),
+    );
+    throw failure.reason;
   }
   console.log(
     `web: http://${process.env.WEB_HOST ?? "127.0.0.1"}:${process.env.WEB_PORT ?? "5173"}`,

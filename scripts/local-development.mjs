@@ -14,6 +14,7 @@ const npm = process.env.npm_execpath;
 function initialConfig() {
   const secret = () => randomBytes(36).toString("hex");
   const overrides = {
+    S3_SECRET_ACCESS_KEY: secret(),
     BETTER_AUTH_SECRET: secret(),
     ASSET_MAINTENANCE_TOKEN: secret(),
     MIGRATION_DATABASE_URL: defaults.DATABASE_URL,
@@ -23,6 +24,7 @@ function initialConfig() {
   );
   return [
     values,
+    "LOCAL_MINIO_PASSWORD=" + overrides.S3_SECRET_ACCESS_KEY,
     ...["SMTP", "OBJECT_STORAGE", "OFFICIAL_GENERATION"].map(
       (name) =>
         name +
@@ -108,6 +110,21 @@ async function main() {
     issues.push(
       "Setup needs the local Compose database without shell overrides. For existing external development resources use npm run dev.",
     );
+  if (local && (action === "setup" || (!doctor && !file.ADMIN_DATABASE_URL))) {
+    // The provisioning script reads literal KEY=value lines from disk.
+    const lines = source
+      .split(/\r?\n/)
+      .filter((line) =>
+        /^\s*(?:export\s+)?MIGRATION_DATABASE_URL\s*=/.test(line),
+      );
+    if (
+      lines.length !== 1 ||
+      lines[0] !== "MIGRATION_DATABASE_URL=" + file.MIGRATION_DATABASE_URL
+    )
+      issues.push(
+        "Setup requires a single literal local MIGRATION_DATABASE_URL",
+      );
+  }
   if (local) {
     const context = spawnSync(
       "docker",
@@ -151,6 +168,7 @@ async function main() {
   if (doctor) return;
   if (!exists) writeFileSync(".env", source, { flag: "wx", mode: 0o600 });
   if (local) {
+    process.env.LOCAL_MINIO_PASSWORD = file.S3_SECRET_ACCESS_KEY;
     run("docker", [
       ...compose,
       "up",
@@ -160,8 +178,8 @@ async function main() {
       "redis",
       "minio",
     ]);
-    run("docker", [...compose, "run", "--rm", "--no-deps", "create-bucket"]);
     if (action === "setup" || !file.ADMIN_DATABASE_URL) {
+      run("docker", [...compose, "run", "--rm", "--no-deps", "create-bucket"]);
       process.env.MIGRATION_DATABASE_URL = file.MIGRATION_DATABASE_URL;
       run(process.execPath, [
         "node_modules/typescript/bin/tsc",

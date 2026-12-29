@@ -53,15 +53,22 @@ async function openApi(service, kind) {
 }
 
 async function buildBackend() {
-  await run("TypeScript", [
-    "node_modules/typescript/bin/tsc",
-    "-b",
+  const projects = [
     "packages/shared",
     "packages/contracts",
     "packages/project-graph",
     "server",
     "apps/api",
     "apps/admin-api",
+  ];
+  const missingOutput = projects.some(
+    (project) => !existsSync(join(project, "dist/index.js")),
+  );
+  await run("TypeScript", [
+    "node_modules/typescript/bin/tsc",
+    "-b",
+    ...(missingOutput ? ["--force"] : []),
+    ...projects,
   ]);
   await Promise.all([openApi("api", "public"), openApi("admin-api", "admin")]);
 }

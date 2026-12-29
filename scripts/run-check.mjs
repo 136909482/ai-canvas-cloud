@@ -92,7 +92,9 @@ const affected = fast
   : [];
 const frontendOnly =
   affected.length > 0 &&
-  affected.every((path) => /^apps\/web\/(src|public)\//.test(path));
+  affected.every((path) =>
+    /^apps\/(web|admin-web)\/((src|public)\/|[^/]+\.test\.ts$)/.test(path),
+  );
 const selectors = frontendOnly
   ? Array.from(
       new Set(affected.map((path) => path.split("/").slice(0, 2).join("/"))),
