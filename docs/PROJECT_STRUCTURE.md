@@ -162,3 +162,7 @@ IndexedDB/WebCrypto 明文边界集中在 Vault 与任务快照模块。普通�
 - `server/modules/official-generation/chatService.ts`：官方文本执行、授权、资产读取、一次领取与积分结算；不保存聊天正文。
 - `server/modules/admin/officialChatAdminService.ts`：后台文本模型与能力/价格配置，复用官方 Provider 修订和管理审计。
 - 两个 API 的 `fastify/routes/officialChat.ts`：会话、schema、SSE 和后台模型路由；Admin Web 的 `OfficialChatModelsPanel.tsx` 提供配置入口。
+
+## 增量构建
+
+`scripts/build-workspaces.mjs` 使用 TypeScript 引用构建共享包、Server、双 API，按运行时代码和生成器内容校验 OpenAPI 缓存。两个前端独立构建。Docker 的 shared-build、build、web-build、admin-web-build 复用依赖层，单机目标通过 `scripts/release-manifest.mjs` 生成和校验模块清单。

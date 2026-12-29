@@ -36,7 +36,7 @@
     "version:set": "node scripts/set-version.mjs",
     "typecheck": "tsc -b --pretty false",
     "check": "node scripts/run-check.mjs",
-    "build": "npm run build -w @ai-canvas-cloud/shared && npm run build -w @ai-canvas-cloud/contracts && npm run build -w @ai-canvas-cloud/project-graph && npm run build -w @ai-canvas-cloud/server && npm run build -w @ai-canvas-cloud/api && npm run build -w @ai-canvas-cloud/admin-api && npm run build -w @ai-canvas-cloud/web && npm run build -w @ai-canvas-cloud/admin-web",
+    "build": "node scripts/build-workspaces.mjs",
     "db:migrate": "node scripts/apply-migrations.mjs",
     "db:roles:provision": "node scripts/provision-database-roles.mjs",
     "db:roles:check": "node scripts/check-admin-role-isolation.mjs",

@@ -4,15 +4,6 @@ import { spawnSync } from "node:child_process";
 
 const TEST_ROOTS = ["apps", "packages", "server", "scripts"];
 const TEST_FILE_SUFFIXES = [".test.ts", ".test.mjs"];
-const TEST_BUILD_WORKSPACES = [
-  "@ai-canvas-cloud/shared",
-  "@ai-canvas-cloud/contracts",
-  "@ai-canvas-cloud/project-graph",
-  "@ai-canvas-cloud/server",
-  "@ai-canvas-cloud/api",
-  "@ai-canvas-cloud/admin-api",
-];
-
 function parseArguments(arguments_) {
   const options = {
     unitOnly: false,
@@ -134,21 +125,10 @@ if (testFiles.length === 0) {
   process.exit(1);
 }
 
-console.log(
-  `Building ${TEST_BUILD_WORKSPACES.length} workspaces required by the test runtime.`,
-);
-
 const packageBuild = spawnSync(
-  process.platform === "win32" ? "npm.cmd" : "npm",
-  [
-    "run",
-    "build",
-    ...TEST_BUILD_WORKSPACES.flatMap((workspace) => ["-w", workspace]),
-  ],
-  {
-    stdio: "inherit",
-    shell: process.platform === "win32",
-  },
+  process.execPath,
+  ["scripts/build-workspaces.mjs", "backend"],
+  { stdio: "inherit" },
 );
 
 if (packageBuild.status !== 0) {

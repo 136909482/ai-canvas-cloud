@@ -22,3 +22,6 @@ test-results
 *.log
 **/*.tar
 **/*.dump
+infra/deploy/single-host/releases
+**/*.test.mjs
+**/*.test.ts
