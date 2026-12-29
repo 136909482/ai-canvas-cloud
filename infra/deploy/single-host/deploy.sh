@@ -79,63 +79,96 @@ fi
 
 mkdir -p "$RUNTIME_DIR" "$BACKUP_DIR"
 chmod 700 "$SECRETS_DIR" "$RUNTIME_DIR" "$BACKUP_DIR"
-bash "$SCRIPT_DIR/install-update-service.sh"
+require_command python3
+require_command flock
+ACTION="${1:-update}"
+if [[ "$ACTION" != apply ]]; then
+  exec 8>"$SECRETS_DIR/deploy.lock"
+  flock -w 180 8
+  if [[ "$ACTION" == update && -z "${REQUEST_ID:-}" ]]; then
+    bash "$SCRIPT_DIR/install-update-service.sh"
+  fi
+  export WEB_PUBLIC_URL="$(read_env WEB_PUBLIC_URL)"
+  export ADMIN_WEB_PUBLIC_URL="$(read_env ADMIN_WEB_PUBLIC_URL)"
+  if [[ "$ACTION" == rollback ]]; then
+    python3 "$SCRIPT_DIR/release_manager.py" rollback "" ""
+    exit
+  fi
+  if [[ "$ACTION" != update && "$ACTION" != preview ]]; then exit 1; fi
+  if (( $(df -Pk "$SCRIPT_DIR" | awk 'NR==2 {print $4}') < 262144 )); then
+    printf '%s\n' 'Less than 256 MiB available in deployment directory.' >&2
+    exit 1
+  fi
 
+  APP_IMAGE_SOURCE="$(read_env APP_IMAGE_SOURCE)"
+  APP_IMAGE_SOURCE="${APP_IMAGE_SOURCE:-registry}"
+  if [[ "$ACTION" == preview && "$APP_IMAGE_SOURCE" != registry ]]; then exit 0; fi
+  if [[ "$APP_IMAGE_SOURCE" == "archive" ]]; then
+    APP_IMAGE_ARCHIVE="$(read_env APP_IMAGE_ARCHIVE)"
+    APP_LOCAL_IMAGE="$(read_env APP_LOCAL_IMAGE)"
+    if [[ -z "$APP_IMAGE_ARCHIVE" || ! "$APP_IMAGE_ARCHIVE" =~ ^[A-Za-z0-9._-]+$ ]]; then
+      printf '%s\n' 'APP_IMAGE_ARCHIVE is missing or invalid in release.env.' >&2
+      exit 1
+    fi
+    if [[ -z "$APP_LOCAL_IMAGE" || ! "$APP_LOCAL_IMAGE" =~ ^[A-Za-z0-9./:_-]+$ ]]; then
+      printf '%s\n' 'APP_LOCAL_IMAGE is missing or invalid in release.env.' >&2
+      exit 1
+    fi
+    ARCHIVE_FILE="$SCRIPT_DIR/$APP_IMAGE_ARCHIVE"
+    if [[ ! -f "$ARCHIVE_FILE" ]]; then
+      printf 'Missing local image archive: %s\n' "$ARCHIVE_FILE" >&2
+      exit 1
+    fi
+    printf 'Loading offline images from %s ...\n' "$ARCHIVE_FILE"
+    docker load --input "$ARCHIVE_FILE"
+    IMAGE_PLATFORM="$(docker image inspect "$APP_LOCAL_IMAGE" --format '{{.Os}}/{{.Architecture}}')"
+    if [[ "$IMAGE_PLATFORM" != "linux/amd64" ]]; then
+      printf 'Expected a linux/amd64 image, received %s.\n' "$IMAGE_PLATFORM" >&2
+      exit 1
+    fi
+    IMAGE_ID="$(docker image inspect "$APP_LOCAL_IMAGE" --format '{{.Id}}')"
+    IMAGE_ID_HEX="${IMAGE_ID#sha256:}"
+    APP_IMAGE="ai-canvas-cloud-single-host:local-${IMAGE_ID_HEX:0:12}"
+    docker image tag "$APP_LOCAL_IMAGE" "$APP_IMAGE"
+  elif [[ "$APP_IMAGE_SOURCE" == "registry" ]]; then
+    APP_REPOSITORY="$(read_env APP_REPOSITORY)"
+    if [[ -z "$APP_REPOSITORY" ]]; then
+      printf '%s\n' 'APP_REPOSITORY is missing from release.env.' >&2
+      exit 1
+    fi
+    printf 'Pulling %s:stable ...\n' "$APP_REPOSITORY"
+    if ! docker pull "${APP_REPOSITORY}:stable"; then
+      printf '%s\n' 'Could not pull the application image. Confirm this server is logged in to the configured registry, then retry.' >&2
+      exit 1
+    fi
+    APP_IMAGE="$(docker image inspect "${APP_REPOSITORY}:stable" --format '{{range .RepoDigests}}{{println .}}{{end}}' | grep -F "${APP_REPOSITORY}@sha256:" | head -n 1)"
+    if [[ -z "$APP_IMAGE" ]]; then
+      printf '%s\n' 'Could not resolve an immutable image digest for stable.' >&2
+      exit 1
+    fi
+  else
+    printf 'Unsupported APP_IMAGE_SOURCE: %s\n' "$APP_IMAGE_SOURCE" >&2
+    exit 1
+  fi
+  if [[ "$APP_IMAGE_SOURCE" == archive ]]; then ACTION=archive; fi
+  DIGEST="${APP_IMAGE##*@}"
+  if [[ -n "${TARGET_DIGEST:-}" && "$TARGET_DIGEST" != "$DIGEST" ]]; then
+    printf '%s\n' 'Release changed since approval. Refresh and retry.' >&2
+    exit 1
+  fi
+  python3 "$SCRIPT_DIR/release_manager.py" "$ACTION" "$APP_IMAGE" "$DIGEST"
+  exit
+fi
+
+# apply runs only inside release_manager.py while holding the inherited host lock.
+[[ -e /proc/$$/fd/8 ]] || exit 1
+APP_IMAGE="$2"
 ASSET_MAINTENANCE_TOKEN="$(read_env ASSET_MAINTENANCE_TOKEN)"
 if [[ -z "$ASSET_MAINTENANCE_TOKEN" ]]; then
   ASSET_MAINTENANCE_TOKEN="$(openssl rand -hex 32)"
   set_env ASSET_MAINTENANCE_TOKEN "$ASSET_MAINTENANCE_TOKEN"
 fi
 
-APP_IMAGE_SOURCE="$(read_env APP_IMAGE_SOURCE)"
-APP_IMAGE_SOURCE="${APP_IMAGE_SOURCE:-registry}"
-if [[ "$APP_IMAGE_SOURCE" == "archive" ]]; then
-  APP_IMAGE_ARCHIVE="$(read_env APP_IMAGE_ARCHIVE)"
-  APP_LOCAL_IMAGE="$(read_env APP_LOCAL_IMAGE)"
-  if [[ -z "$APP_IMAGE_ARCHIVE" || ! "$APP_IMAGE_ARCHIVE" =~ ^[A-Za-z0-9._-]+$ ]]; then
-    printf '%s\n' 'APP_IMAGE_ARCHIVE is missing or invalid in release.env.' >&2
-    exit 1
-  fi
-  if [[ -z "$APP_LOCAL_IMAGE" || ! "$APP_LOCAL_IMAGE" =~ ^[A-Za-z0-9./:_-]+$ ]]; then
-    printf '%s\n' 'APP_LOCAL_IMAGE is missing or invalid in release.env.' >&2
-    exit 1
-  fi
-  ARCHIVE_FILE="$SCRIPT_DIR/$APP_IMAGE_ARCHIVE"
-  if [[ ! -f "$ARCHIVE_FILE" ]]; then
-    printf 'Missing local image archive: %s\n' "$ARCHIVE_FILE" >&2
-    exit 1
-  fi
-  printf 'Loading offline images from %s ...\n' "$ARCHIVE_FILE"
-  docker load --input "$ARCHIVE_FILE"
-  IMAGE_PLATFORM="$(docker image inspect "$APP_LOCAL_IMAGE" --format '{{.Os}}/{{.Architecture}}')"
-  if [[ "$IMAGE_PLATFORM" != "linux/amd64" ]]; then
-    printf 'Expected a linux/amd64 image, received %s.\n' "$IMAGE_PLATFORM" >&2
-    exit 1
-  fi
-  IMAGE_ID="$(docker image inspect "$APP_LOCAL_IMAGE" --format '{{.Id}}')"
-  IMAGE_ID_HEX="${IMAGE_ID#sha256:}"
-  APP_IMAGE="ai-canvas-cloud-single-host:local-${IMAGE_ID_HEX:0:12}"
-  docker image tag "$APP_LOCAL_IMAGE" "$APP_IMAGE"
-elif [[ "$APP_IMAGE_SOURCE" == "registry" ]]; then
-  APP_REPOSITORY="$(read_env APP_REPOSITORY)"
-  if [[ -z "$APP_REPOSITORY" ]]; then
-    printf '%s\n' 'APP_REPOSITORY is missing from release.env.' >&2
-    exit 1
-  fi
-  printf 'Pulling %s:stable ...\n' "$APP_REPOSITORY"
-  if ! docker pull "${APP_REPOSITORY}:stable"; then
-    printf '%s\n' 'Could not pull the application image. Confirm this server is logged in to the configured registry, then retry.' >&2
-    exit 1
-  fi
-  APP_IMAGE="$(docker image inspect "${APP_REPOSITORY}:stable" --format '{{range .RepoDigests}}{{println .}}{{end}}' | grep -F "${APP_REPOSITORY}@sha256:" | head -n 1)"
-  if [[ -z "$APP_IMAGE" ]]; then
-    printf '%s\n' 'Could not resolve an immutable image digest for stable.' >&2
-    exit 1
-  fi
-else
-  printf 'Unsupported APP_IMAGE_SOURCE: %s\n' "$APP_IMAGE_SOURCE" >&2
-  exit 1
-fi
 set_env APP_IMAGE "$APP_IMAGE"
 
 printf '%s\n' 'Starting PostgreSQL and Redis, then waiting for them to become healthy ...'
@@ -146,6 +179,8 @@ POSTGRES_DB="$(read_env POSTGRES_DB)"
 BACKUP_FILE="$BACKUP_DIR/ai-canvas-cloud-$(date -u +%Y%m%d-%H%M%S).dump"
 printf 'Creating database backup %s ...\n' "$BACKUP_FILE"
 compose exec -T postgres pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc >"$BACKUP_FILE"
+test -s "$BACKUP_FILE"
+compose exec -T postgres pg_restore --list <"$BACKUP_FILE" >/dev/null
 chmod 600 "$BACKUP_FILE"
 
 compose --profile release run --rm release node scripts/check-deployment-config.mjs
@@ -153,15 +188,10 @@ compose --profile release run --rm release node scripts/apply-migrations.mjs
 compose --profile release run --rm release node scripts/provision-database-roles.mjs
 compose --profile release run --rm release node scripts/render-single-host-runtime-env.mjs
 compose --profile release run --rm release node scripts/check-admin-role-isolation.mjs
-compose up -d --force-recreate public admin
+compose up -d --no-deps --force-recreate public admin
 
 wait_for_live public 8080
 wait_for_live admin 8081
-
-printf '%s\n' 'Prewarming public and Admin HTML plus hashed static assets through their public domains ...'
-if ! compose --profile release run --rm release node scripts/prewarm-static-assets.mjs; then
-  printf '%s\n' 'WARNING: Static asset prewarm could not complete; the healthy release remains active.' >&2
-fi
 
 cat >"$STATE_FILE" <<EOF
 APP_IMAGE=${APP_IMAGE}

@@ -66,7 +66,7 @@ npm run dev:admin-api
 
 首页、登录、注册、密码重置、帮助和法律页面只加载基础界面及所需的公开内容。进入 `/canvas` 或 `/assets` 且会话有效时才动态下载画布、工具栏、项目管理、编辑器、任务运行器、React Flow 和全景预览。登录后的 `/community` 使用独立入口。Chunk 加载失败会显示刷新恢复界面。`npm run build` 会检查 `apps/web/dist/index.html` 没有 preload 登录后、工具栏、React Flow、编辑器、Three.js 或全景 Chunk，并要求匿名入口实际引用的 JS/CSS Gzip 总量不超过 200 KiB。
 
-静态站点对 `index.html` 和 SPA 回退 HTML 返回 `Cache-Control: no-store`，对带 Hash 的 `/assets/*` 返回 `public, max-age=31536000, immutable`。EdgeOne 应遵循源站缓存头，不得用短缓存规则覆盖 `/assets/*`。单机 `deploy.sh` 在普通站点和 Admin 存活检查通过后，从 release 容器读取两套构建目录，经 `WEB_PUBLIC_URL` 和 `ADMIN_WEB_PUBLIC_URL` 预热 HTML 与全部静态资源；个别预热失败只警告并汇总，不回滚已健康版本，也不需要腾讯云密钥或 EdgeOne 管理 API。
+静态站点对 `index.html` 和 SPA 回退 HTML 返回 `Cache-Control: no-store`，对带 Hash 的 `/assets/*` 返回 `public, max-age=31536000, immutable`。EdgeOne 应遵循源站缓存头，不得用短缓存规则覆盖 `/assets/*`。单机更新使用只读版本目录和宿主机 Python 3.8+。系统校验变更站点后在后台预热 HTML 和新增 Hash 资源，预热日志由 systemd 保存。
 
 ## 日常验证
 

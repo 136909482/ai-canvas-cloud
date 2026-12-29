@@ -175,6 +175,27 @@ export function createStaticSite(options: StaticSiteOptions) {
         return true;
       }
 
+      if (
+        options.root === "/site/current" &&
+        resolved.pathFromRoot.startsWith(`assets${sep}`)
+      ) {
+        const retained = resolveRequestPath("/site", pathname);
+        if (
+          retained &&
+          retained.pathFromRoot === resolved.pathFromRoot &&
+          isFile(retained.requested)
+        ) {
+          streamFile(
+            request,
+            response,
+            retained.requested,
+            retained.pathFromRoot,
+            options,
+          );
+          return true;
+        }
+      }
+
       if (shouldServeSpaFallback(pathname)) {
         streamFile(request, response, indexPath, "index.html", options);
         return true;

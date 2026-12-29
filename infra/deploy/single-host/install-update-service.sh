@@ -27,6 +27,27 @@ command -v flock >/dev/null 2>&1 || {
 
 install -d -m 0770 -o root -g 1000 "$UPDATE_DIR"
 
+install -d -m 0755 -o root -g root "$SCRIPT_DIR/secrets/update-state"
+cat >/etc/systemd/system/ai-canvas-cloud-preview.service <<EOF
+[Unit]
+Description=Verify the next AI Canvas release
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash $SCRIPT_DIR/deploy.sh preview
+WorkingDirectory=$SCRIPT_DIR
+TimeoutStartSec=180
+EOF
+
+cat >/etc/systemd/system/ai-canvas-cloud-preview.timer <<EOF
+[Timer]
+OnActiveSec=90
+OnUnitInactiveSec=15min
+[Install]
+WantedBy=timers.target
+EOF
+
 cat >"$SERVICE_UNIT" <<EOF
 [Unit]
 Description=AI Canvas Cloud managed update
@@ -60,3 +81,4 @@ EOF
 chmod 0644 "$SERVICE_UNIT" "$PATH_UNIT"
 systemctl daemon-reload
 systemctl enable --now ai-canvas-cloud-update.path >/dev/null
+systemctl enable --now ai-canvas-cloud-preview.timer >/dev/null

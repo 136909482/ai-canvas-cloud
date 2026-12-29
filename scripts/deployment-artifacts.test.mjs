@@ -324,11 +324,17 @@ test("single-host production uses one image, two application containers, and pri
   assert.doesNotMatch(singleHostUpdateWorker, /eval|sh -c/);
   assert.match(singleHostDeploy, /wait_for_live public 8080/);
   assert.match(singleHostDeploy, /wait_for_live admin 8081/);
-  assert.ok(
-    singleHostDeploy.indexOf("wait_for_live admin 8081") <
-      singleHostDeploy.indexOf("prewarm-static-assets.mjs"),
+  const manager = readFileSync(
+    "infra/deploy/single-host/release_manager.py",
+    "utf8",
   );
-  assert.match(singleHostDeploy, /if ! compose .*prewarm-static-assets\.mjs/);
+  assert.match(
+    manager,
+    /verify_live\(candidate\)[\s\S]*warm\(old, candidate, image\)/,
+  );
+  assert.match(manager, /prewarm-static-assets\.mjs/);
+  assert.match(singleHostCompose, /releases\/web:\/site:ro/);
+  assert.match(singleHostCompose, /releases\/admin-web:\/site:ro/);
   assert.match(singleHostPrelaunchReset, /--confirm-empty-database/);
   assert.match(
     singleHostPrelaunchReset,

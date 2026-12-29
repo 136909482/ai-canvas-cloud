@@ -4,7 +4,7 @@ FROM ${CONTAINER_REGISTRY}/library/node:24.13.0-alpine3.22 AS manifests
 ARG NPM_CONFIG_REGISTRY=https://registry.npmjs.org
 ENV NPM_CONFIG_REGISTRY=${NPM_CONFIG_REGISTRY}
 WORKDIR /app
-RUN --mount=type=cache,target=/root/.npm npm install --global npm@11.16.0 --no-audit --no-fund
+RUN --mount=type=cache,target=/root/.npm npm install --global npm@11.16.0 --prefer-offline --no-audit --no-fund
 COPY package.json package-lock.json ./
 COPY apps/api/package.json apps/api/package.json
 COPY apps/admin-api/package.json apps/admin-api/package.json
@@ -15,7 +15,7 @@ COPY packages/project-graph/package.json packages/project-graph/package.json
 COPY packages/shared/package.json packages/shared/package.json
 COPY server/package.json server/package.json
 FROM manifests AS workspace
-RUN --mount=type=cache,target=/root/.npm npm ci --no-fund --no-audit
+RUN --mount=type=cache,target=/root/.npm npm ci --no-fund --prefer-offline --no-audit
 
 FROM ${CONTAINER_REGISTRY}/minio/mc:RELEASE.2025-04-16T18-13-26Z AS minio-client
 
@@ -42,7 +42,7 @@ RUN node scripts/build-workspaces.mjs backend
 COPY scripts scripts
 
 FROM manifests AS production-dependencies
-RUN --mount=type=cache,target=/root/.npm npm ci --omit=dev --no-fund --no-audit
+RUN --mount=type=cache,target=/root/.npm npm ci --omit=dev --no-fund --prefer-offline --no-audit
 
 FROM ${CONTAINER_REGISTRY}/library/node:24.13.0-alpine3.22 AS api
 ENV NODE_ENV=production
@@ -101,7 +101,7 @@ COPY --from=build --chown=node:node /app/server/dist server/dist
 COPY --from=build --chown=node:node /app/server/db/migrations server/db/migrations
 COPY --from=build --chown=node:node /app/scripts scripts
 COPY Dockerfile /app/Dockerfile
-COPY infra/deploy/single-host/*.sh infra/deploy/single-host/docker-compose.yml /app/host-protocol/
+COPY infra/deploy/single-host/release_manager.py infra/deploy/single-host/*.sh infra/deploy/single-host/docker-compose.yml /app/host-protocol/
 RUN node -e "import('./server/dist/modules/admin/postgresAdminService.js')"
 ARG RELEASE_SHA=local
 ARG RELEASE_TIME=local

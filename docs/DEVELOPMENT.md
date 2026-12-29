@@ -229,6 +229,7 @@ docker push "hao136909482/ai-canvas-cloud:stable"
 镜像推送完成后记录 Docker Hub 返回的 digest。部署脚本有变化时，用仓库当前版本覆盖服务器同目录的以下文件：
 
 - `deploy.sh`
+- `release_manager.py`（宿主机 Python 3.8+）
 - `install-update-service.sh`
 - `update-worker.sh`
 - `reset-prelaunch.sh`
@@ -256,7 +257,7 @@ sudo bash deploy.sh
 sudo bash status.sh
 ```
 
-`deploy.sh` 拉取 `stable` 并按仓库 digest 固定本次部署，等待 PostgreSQL 和 Redis healthcheck 通过后创建 PostgreSQL 自包含备份，再校验配置、运行迁移和数据库角色校验、刷新两个运行时环境文件、重建两个应用并等待存活检查。离线模式则加载归档并按实际 Image ID 固定本次部署。普通站点和 Admin 全部存活后，脚本通过 release 容器读取 `/app/apps/web/dist` 与 `/app/apps/admin-web/dist`，先真实 `GET` 两个正式域名的 HTML，再枚举两套 `/assets/*` 通过对应正式域名预热 EdgeOne，包括懒加载 Chunk。预热固定并发 4、单请求超时 15 秒、失败最多重试 2 次；日志只包含域名、无查询参数的资源路径、状态码和成功/失败汇总。个别资源失败只产生警告，不回滚健康版本；预热无需 Cookie、Token、腾讯云 SecretId/SecretKey 或 EdgeOne 管理 API。
+`deploy.sh` 与 systemd worker 共用部署锁。宿主机 Python 3.8+ 校验候选镜像内的 `release.json` 和两站文件摘要。每 15 分钟的预取任务仅准备候选信息。后端和迁移摘要一致、运行镜像匹配且健康时，静态目录通过 `releases/{web,admin-web}/current` 原子切换，容器只读挂载各自父目录。保留最近三版和退役后至少七天的旧 Hash 资源。首次安装、离线包及后端变更走完整备份、迁移、角色、运行时配置及容器重建。协议不兼容时先更新宿主机脚本。服务与首页检查通过后，通过独立 systemd 任务预热变化站点 HTML 和新增资源，使用 `journalctl -u 'ai-canvas-prewarm-*'` 查询结果。
 
 registry 模式下，`deploy.sh` 同时安装并启用 `ai-canvas-cloud-update.path`。Admin“系统更新”只比较固定 `SYSTEM_UPDATE_REPOSITORY:stable` 与当前不可变 digest；该检查仓库与实际拉取使用的 `APP_REPOSITORY` 分离，以支持 registry mirror。更新请求写入 `secrets/update/`；Admin 容器只挂载该受限目录，不挂载 Docker Socket。宿主机 root `systemd.path` 触发固定 `update-worker.sh`，worker 校验请求后仅调用同目录 `deploy.sh`，继续执行同一套拉取、备份、迁移和健康检查。更新中 Admin 会短暂断开并在恢复后轮询结果。archive 模式不注入更新配置，界面只显示未启用在线更新。部署目录不得包含空白，服务器必须使用 systemd 并提供 `flock`；不得把 worker 改为接受客户端命令、镜像名或任意脚本路径。
 

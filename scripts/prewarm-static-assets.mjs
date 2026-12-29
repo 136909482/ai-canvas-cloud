@@ -33,10 +33,12 @@ function siteTargets(site) {
 
   return {
     html: { site: site.name, url: publicUrl },
-    assets: listAssetPaths(site.distDirectory).map((pathname) => ({
-      site: site.name,
-      url: new URL(pathname, publicUrl.origin),
-    })),
+    assets: (site.paths ?? listAssetPaths(site.distDirectory)).map(
+      (pathname) => ({
+        site: site.name,
+        url: new URL(pathname, publicUrl.origin),
+      }),
+    ),
   };
 }
 
@@ -157,19 +159,24 @@ function isMainModule() {
 
 if (isMainModule()) {
   try {
+    const paths = process.env.PREWARM_PATHS
+      ? JSON.parse(process.env.PREWARM_PATHS)
+      : null;
     await prewarmStaticAssets({
       sites: [
         {
           name: "public",
+          paths: paths?.web,
           publicUrl: process.env.WEB_PUBLIC_URL,
           distDirectory: "/app/apps/web/dist",
         },
         {
           name: "admin",
+          paths: paths?.["admin-web"],
           publicUrl: process.env.ADMIN_WEB_PUBLIC_URL,
           distDirectory: "/app/apps/admin-web/dist",
         },
-      ],
+      ].filter((site) => !paths || site.paths),
     });
   } catch (error) {
     console.error("[prewarm] setup failed; static prewarm was not completed.");
