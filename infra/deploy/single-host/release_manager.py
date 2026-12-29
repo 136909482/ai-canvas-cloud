@@ -320,6 +320,27 @@ def deploy(action, image, digest):
         print("Retention warning:", type(error).__name__, file=sys.stderr)
 
 
+def inspect_installation():
+    state = read(STATE / "installed.json")
+    if not state or (ROOT / "secrets/pending-release.json").exists():
+        raise RuntimeError("Installation is incomplete")
+    current = state["current"]
+    if not running_backend(state["backendImage"]):
+        raise RuntimeError("Application images differ from the installed backend")
+    verify_live(current)
+    for name in SITES:
+        site = RELEASES / name
+        digest = checked(current["modules"][name])
+        files = read(site / (digest + ".json"))
+        verify_site(site / "versions" / digest, files)
+        for key, expected in files.items():
+            if key.startswith("assets/") and sha((site / key).read_bytes()) != expected:
+                raise ValueError("Retained asset checksum mismatch")
+    print(json.dumps({"backendImage": state["backendImage"], "release": current["digest"],
+                      "commit": current["commit"], "migration": current["migration"],
+                      "modules": current["modules"]}, indent=2))
+
+
 def record(action, result, started, finished):
     request = os.environ["REQUEST_ID"]
     progress = read(STATE / "phase.json", {})
@@ -337,7 +358,9 @@ def record(action, result, started, finished):
 
 
 if __name__ == "__main__":
-    if sys.argv[1] == "record":
+    if sys.argv[1] == "inspect":
+        inspect_installation()
+    elif sys.argv[1] == "record":
         record(*sys.argv[2:])
     else:
         deploy(*sys.argv[1:])

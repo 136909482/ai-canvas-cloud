@@ -109,6 +109,16 @@ class ReleaseTests(unittest.TestCase):
             prepare.assert_called_once()
             self.expect_site("b")
 
+    def test_inspect_checks_retained_assets(self):
+        self.old.update(commit="abc", migration="0058")
+        manager.save(self.state / "installed.json", {"current": self.old, "backendImage": "backend"})
+        with patch.object(manager, "running_backend", return_value=True), \
+                patch.object(manager, "verify_live"), patch("builtins.print"):
+            manager.inspect_installation()
+            (self.sites / "web/assets/a.js").unlink()
+            with self.assertRaises(FileNotFoundError):
+                manager.inspect_installation()
+
     def test_retention_and_history(self):
         for tag in "cdef":
             self.release(tag)

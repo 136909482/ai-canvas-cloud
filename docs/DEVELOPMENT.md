@@ -162,7 +162,7 @@ docker compose --env-file production.env ps
 
 ### 镜像构建
 
-默认发布源是 Docker Hub 公共仓库 `hao136909482/ai-canvas-cloud`。发布前在 Windows PowerShell 中进入仓库根目录，以当前 Git SHA 和 `stable` 同时标记并推送 `linux/amd64` 镜像；服务器的 `deploy.sh` 会把 `stable` 解析成不可变 digest 后再启动。
+默认由 GitHub Actions 构建 `linux/amd64` 并发布到 Docker Hub 公共仓库 `hao136909482/ai-canvas-cloud`。服务器的 `deploy.sh` 把 `stable` 解析为不可变 digest 后校验。
 
 无法访问公共仓库时，在开发电脑上执行离线构建：
 
@@ -175,6 +175,14 @@ powershell -ExecutionPolicy Bypass -File scripts/build-single-host-offline-image
 PostgreSQL 与 Redis 继续使用 Compose 中固定版本的 Docker 官方镜像。服务器已经存在 `postgres:17.6-alpine3.22` 和 `redis:8.2.1-alpine3.22` 时不需要本地重复导出；缺少时首次启动会从 Docker Hub 拉取，因此国内服务器需要可用的 Docker 镜像加速。
 
 单机新安装默认使用 `APP_IMAGE_SOURCE=registry`、`APP_REPOSITORY=hao136909482/ai-canvas-cloud` 和 `SYSTEM_UPDATE_REPOSITORY=hao136909482/ai-canvas-cloud`，公共 Docker Hub 仓库不要求服务器登录。`APP_REPOSITORY` 是实际拉取地址，国内服务器可使用 Docker daemon registry mirror，也可将它改为 `docker.1ms.run/hao136909482/ai-canvas-cloud`；`SYSTEM_UPDATE_REPOSITORY` 必须保留不带 registry 主机名的 Docker Hub 仓库，用于后台比较 `stable` digest。离线安装时把 `release.env.example` 改为 `APP_IMAGE_SOURCE=archive`，并把镜像 tar 上传到部署目录。GitHub Actions 在普通分支和 PR 运行质量检查，main 验证通过后自动发布到 Docker Hub。
+
+### 单机预发布验收
+
+1. 为 staging 准备独立主机、两个测试域名、PostgreSQL、Redis、私有对象存储和独立凭据。单机 Compose 使用固定名称与卷，必须与正式机隔离。核对资源标识和凭据隔离后，用同一候选镜像完成全新安装和旧版升级，记录实际 digest。
+2. 在隔离测试环境依次运行 `npm run deploy:staging:check`、`npm run deploy:staging:gate`，再运行 `node scripts/staging-release-gate.mjs --env-file infra/deploy/staging/staging.env --web-url <普通站地址> --api-url <API地址>` 检查真实站点和健康接口。测试进程中的本地连接变量会优先于配置文件，须在启动门禁前核对作用域。
+3. 创建两个账号、多个工作区和测试资产。用不同设备验证登录、工作区隔离、画布增量保存、上传、生成与后台权限。保留一个打开的旧画布和它的 Hash 资源路径。
+4. 在部署目录用 `sudo bash status.sh verify` 记录四个实例 ID、备份路径、实际后端镜像、迁移版本和模块摘要。通过后台分别连续更新两个前端、刷新后台、回退，再次核验。纯前端更新期间实例 ID、备份和迁移记录应相同，旧资源仍返回原内容，画布与生成继续运行。按点击到完成的时间计时，构建耗时取 Actions 日志。
+5. 测试后端与迁移升级，检查新备份、迁移结果、角色隔离和重启后会话。运行 `npm run deploy:staging:backup` 和 `npm run deploy:staging:restore:drill`，核对恢复审计、源库和测试资产。只有真实演练通过且候选 digest 一致才安排正式切换。
 
 ### 单机首次发布
 
