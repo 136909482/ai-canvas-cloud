@@ -110,7 +110,7 @@ docker volume rm "$POSTGRES_VOLUME"
 VOLUME_REMOVED=true
 
 printf '%s\n' 'Deploying the current image onto a fresh database baseline ...'
-bash "$SCRIPT_DIR/deploy.sh"
+bash "$SCRIPT_DIR/deploy.sh" full
 
 printf '%s\n' 'Create the first super_admin account for the rebuilt database.'
 compose --profile release run --rm release node scripts/bootstrap-admin.mjs

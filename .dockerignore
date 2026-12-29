@@ -25,3 +25,5 @@ test-results
 infra/deploy/single-host/releases
 **/*.test.mjs
 **/*.test.ts
+**/*_test.py
+**/__pycache__

@@ -37,7 +37,10 @@ install -d -m 0770 -o root -g 1000 "$UPDATE_DIR"
 exec 9>"$LOCK_FILE"
 flock -n 9 || exit 0
 
-[[ -f "$REQUEST_FILE" && ! -L "$REQUEST_FILE" ]] || exit 0
+if [[ ! -f "$REQUEST_FILE" || -L "$REQUEST_FILE" ]]; then
+  rm -f "$REQUEST_FILE"
+  exit 0
+fi
 REQUEST="$(head -c 160 "$REQUEST_FILE")"
 if [[ ! "$REQUEST" =~ ^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\ (update|rollback)\ (sha256:[0-9a-f]{64})$ ]]; then
   rm -f "$REQUEST_FILE"

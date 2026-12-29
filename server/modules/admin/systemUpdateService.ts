@@ -245,7 +245,12 @@ export function createSystemUpdateService(
       ]);
       const busy = status.state === "queued" || status.state === "running";
       const latest =
-        offline || busy ? (candidate?.digest ?? null) : await latestDigest();
+        offline || busy
+          ? (candidate?.digest ?? null)
+          : await latestDigest().catch((error) => {
+              if (installed?.previous) return null;
+              throw error;
+            });
       const active = installed?.current.digest ?? currentDigest;
       const phase =
         progress?.requestId === status.requestId ? progress?.phase : null;

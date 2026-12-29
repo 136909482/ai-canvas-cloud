@@ -100,9 +100,13 @@ def activate(release):
         if not (target / "index.html").is_file():
             raise ValueError("Missing release directory")
         link = site / ".next"
-        link.unlink(missing_ok=True)
+        if link.is_symlink():
+            link.unlink()
         link.symlink_to(target.relative_to(site))
-        link.replace(site / "current")
+        if not (site / "current").is_symlink() or os.readlink(site / "current") != os.readlink(link):
+            link.replace(site / "current")
+        else:
+            link.unlink()
         os.utime(target, None)
 
 
@@ -112,7 +116,10 @@ def cleanup(state):
         versions = sorted((site / "versions").iterdir(),
                           key=lambda path: path.stat().st_mtime_ns, reverse=True)
         keep = {item["modules"][name] for item in [state["current"], state.get("previous")] if item}
-        keep.update(entry.name for entry in versions[:3])
+        if "retained" in state:
+            keep.update(state["retained"][name])
+        else:
+            keep.update(entry.name for entry in versions[:3])
         for entry in versions:
             if entry.name not in keep and HASH.fullmatch(entry.name):
                 for asset in (entry / "assets").rglob("*"):
@@ -159,6 +166,14 @@ def prepare(image, digest, preview):
             save(STATE / "candidate.json", manifest)
             if not preview:
                 for name in SITES:
+                    version = RELEASES / name / "versions" / manifest["modules"][name]
+                    if version.exists():
+                        verify_site(version, files[name])
+                        if (version.parent.parent / (version.name + ".json")).exists():
+                            continue
+                        # Resume if the worker stopped between rename and asset publication.
+                        stage_site(name, version, files[name], version.name)
+                        continue
                     run("docker", "cp", container + ":/app/apps/" + name + "/dist", temp / name)
                     stage_site(name, temp / name, files[name], manifest["modules"][name])
             return manifest
@@ -193,6 +208,7 @@ def running_backend(image):
             return False
     return True
 
+
 def warm(old, new, image):
     paths = {}
     for name in SITES:
@@ -226,14 +242,16 @@ def deploy(action, image, digest):
             prepare(image, digest, True)
         return
     interrupted = read(pending)
-    force_full = False
+    force_full = action in ("archive", "full")
     if interrupted:
         if interrupted["mode"] == "static" and old:
             activate(old)
+            pending.unlink(missing_ok=True)
         else:
             force_full = True
     phase("verify")
     if state.get("requestId") and state["requestId"] == os.environ.get("REQUEST_ID"):
+        pending.unlink(missing_ok=True)
         phase("complete")
         return
     if action == "rollback":
@@ -250,13 +268,15 @@ def deploy(action, image, digest):
     else:
         candidate = prepare(image, digest, False)
     static = (not force_full and compatible(old, candidate) and
-              action != "archive" and running_backend(state["backendImage"]))
+              running_backend(state["backendImage"]))
     if action == "rollback" and not static:
         raise RuntimeError("Running backend changed")
-    if static:
+    if old and not force_full:
+        # Confirm the running deployment before modifying its database.
         verify_live(old)
     mode = "static" if static else "full"
-    save(pending, {"mode": mode, "digest": candidate["digest"]})
+    save(pending, {"mode": mode, "digest": candidate["digest"],
+                   "requestId": os.environ.get("REQUEST_ID")})
     try:
         if not static:
             phase("deploy")
@@ -271,7 +291,15 @@ def deploy(action, image, digest):
         previous = old if static and old["modules"] != candidate["modules"] else None
         if static and not previous:
             previous = state.get("previous")
-        state = {"current": candidate, "previous": previous, "requestId": os.environ.get("REQUEST_ID"),
+        retained = {}
+        for name in SITES:
+            recent = [candidate["modules"][name]]
+            if old:
+                recent.append(old["modules"][name])
+            recent.extend(state.get("retained", {}).get(name, []))
+            retained[name] = list(dict.fromkeys(recent))[:3]
+        state = {"current": candidate, "previous": previous, "retained": retained,
+                 "requestId": os.environ.get("REQUEST_ID"),
                  "backendImage": state["backendImage"] if static else image}
         save(state_path, state)
     except BaseException:
@@ -284,16 +312,20 @@ def deploy(action, image, digest):
     phase("complete")
     try:
         warm(old, candidate, image)
-        cleanup(state)
     except Exception as error:
-        print("Post-deploy maintenance warning:", type(error).__name__, file=sys.stderr)
+        print("Prewarm warning:", type(error).__name__, file=sys.stderr)
+    try:
+        cleanup(state)
+    except OSError as error:
+        print("Retention warning:", type(error).__name__, file=sys.stderr)
 
 
 def record(action, result, started, finished):
     request = os.environ["REQUEST_ID"]
     progress = read(STATE / "phase.json", {})
     current = read(STATE / "installed.json", {}).get("current", {})
-    parse = lambda text: datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ")
+    def parse(text):
+        return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ")
     entry = {"requestId": request, "action": action, "state": result,
              "startedAt": started, "finishedAt": finished,
              "durationSeconds": int((parse(finished) - parse(started)).total_seconds()),

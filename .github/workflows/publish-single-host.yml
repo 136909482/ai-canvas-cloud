@@ -55,7 +55,7 @@ jobs:
         run: |
           docker push "$IMAGE:$COMMIT"
           git fetch origin main
-          if git diff --quiet "$COMMIT" FETCH_HEAD -- . ':(exclude)*.md' ':(exclude)*.test.ts' ':(exclude)*.test.mjs' ':(exclude)docs/**'; then
+          if git diff --quiet "$COMMIT" FETCH_HEAD -- . ':(exclude)*.md' ':(exclude)*.test.ts' ':(exclude)*.test.mjs' ':(exclude)*_test.py' ':(exclude)docs/**'; then
             docker tag "$IMAGE:$COMMIT" "$IMAGE:stable"
             docker push "$IMAGE:stable"
           fi

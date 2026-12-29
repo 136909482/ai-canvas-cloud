@@ -85,7 +85,8 @@ ACTION="${1:-update}"
 if [[ "$ACTION" != apply ]]; then
   exec 8>"$SECRETS_DIR/deploy.lock"
   flock -w 180 8
-  if [[ "$ACTION" == update && -z "${REQUEST_ID:-}" ]]; then
+  python3 -c "import sys; sys.exit(sys.version_info < (3, 8))"
+  if [[ ( "$ACTION" == update || "$ACTION" == full ) && -z "${REQUEST_ID:-}" ]]; then
     bash "$SCRIPT_DIR/install-update-service.sh"
   fi
   export WEB_PUBLIC_URL="$(read_env WEB_PUBLIC_URL)"
@@ -94,7 +95,7 @@ if [[ "$ACTION" != apply ]]; then
     python3 "$SCRIPT_DIR/release_manager.py" rollback "" ""
     exit
   fi
-  if [[ "$ACTION" != update && "$ACTION" != preview ]]; then exit 1; fi
+  if [[ "$ACTION" != update && "$ACTION" != preview && "$ACTION" != full ]]; then exit 1; fi
   if (( $(df -Pk "$SCRIPT_DIR" | awk 'NR==2 {print $4}') < 262144 )); then
     printf '%s\n' 'Less than 256 MiB available in deployment directory.' >&2
     exit 1
@@ -178,9 +179,16 @@ POSTGRES_USER="$(read_env POSTGRES_USER)"
 POSTGRES_DB="$(read_env POSTGRES_DB)"
 BACKUP_FILE="$BACKUP_DIR/ai-canvas-cloud-$(date -u +%Y%m%d-%H%M%S).dump"
 printf 'Creating database backup %s ...\n' "$BACKUP_FILE"
-compose exec -T postgres pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc >"$BACKUP_FILE"
-test -s "$BACKUP_FILE"
-compose exec -T postgres pg_restore --list <"$BACKUP_FILE" >/dev/null
+DATABASE_BYTES="$(compose exec -T postgres psql -XAt -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c 'SELECT pg_database_size(current_database())')"
+[[ "$DATABASE_BYTES" =~ ^[0-9]+$ ]]
+if (( $(df -Pk "$BACKUP_DIR" | awk 'NR==2 {print $4}') < DATABASE_BYTES / 1024 + 262144 )); then
+  printf '%s\n' 'Insufficient space for the database backup.' >&2
+  exit 1
+fi
+compose exec -T postgres pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc >"$BACKUP_FILE.partial"
+test -s "$BACKUP_FILE.partial"
+compose exec -T postgres pg_restore --list <"$BACKUP_FILE.partial" >/dev/null
+mv "$BACKUP_FILE.partial" "$BACKUP_FILE"
 chmod 600 "$BACKUP_FILE"
 
 compose --profile release run --rm release node scripts/check-deployment-config.mjs

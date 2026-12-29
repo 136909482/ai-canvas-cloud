@@ -36,7 +36,7 @@ jobs:
             [[ "$sha" == "$REQUESTED" ]]
             git merge-base --is-ancestor "$sha" origin/main
           fi
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]] || ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null || ! git diff --quiet "$BEFORE" "$sha" -- . ':(exclude)*.md' ':(exclude)*.test.ts' ':(exclude)*.test.mjs' ':(exclude)docs/**'; then
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]] || ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null || ! git diff --quiet "$BEFORE" "$sha" -- . ':(exclude)*.md' ':(exclude)*.test.ts' ':(exclude)*.test.mjs' ':(exclude)*_test.py' ':(exclude)docs/**'; then
             echo "publish=true" >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/setup-node@v5
@@ -46,6 +46,7 @@ jobs:
       - name: Pin npm toolchain
         run: npm install --global npm@11.16.0
       - run: npm ci
+      - run: python3 -B scripts/single_host_release_test.py
       - run: npm test
       - run: npm run lint
       - run: npm run build
