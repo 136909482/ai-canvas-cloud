@@ -10,7 +10,9 @@ AI Canvas Cloud 是 AI Canvas 的独立账号网站端。它提供账号、个�
 
 ## 快速开始
 
-使用 Node.js 20 或更高版本。安装依赖，复制 `.env.example` 为未跟踪的 `.env`，再启动本地 PostgreSQL、Redis 和 MinIO：
+使用 Node.js 24、npm 11.16.0 和 Docker Compose。首次运行 `npm install`、`npm run setup`。日常运行 `npm run dev`。用 `npm run doctor` 诊断，编辑时用 `npm run check:fast` 检查受影响范围。
+
+手工初始化时复制 .env.example 为 .env，并将迁移地址改为本机 Compose 数据库的所有者连接，再执行以下命令。
 
 ```bash
 npm install

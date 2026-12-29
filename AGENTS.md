@@ -57,6 +57,10 @@
 
 当前真实命令：
 
+- `npm run setup`
+- `npm run doctor`
+- `npm run dev`
+- `npm run check:fast`
 - `npm run dev:web`
 - `npm run dev:api`
 - `npm run dev:admin-web`

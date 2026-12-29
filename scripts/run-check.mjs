@@ -28,7 +28,9 @@ function run(command, arguments_, options = {}) {
 }
 
 function runNpm(arguments_) {
+  const started = performance.now();
   run(process.execPath, [npmExecPath, ...arguments_]);
+  console.log(arguments_[1], Math.round(performance.now() - started) + " ms");
 }
 
 function runFileCheck(script, files) {
@@ -54,7 +56,9 @@ function runFileCheck(script, files) {
 }
 
 function readGitPaths(arguments_) {
-  return run("git", arguments_, { capture: true })
+  return run("git", ["-c", "core.quotepath=false", ...arguments_], {
+    capture: true,
+  })
     .split(/\r?\n/)
     .map((filePath) => filePath.trim())
     .filter(Boolean);
@@ -73,7 +77,28 @@ const lintFiles = changedFiles.filter((filePath) =>
   eslintExtensions.has(extname(filePath)),
 );
 
-runNpm(["run", "test:unit"]);
+const fast = process.argv.includes("--fast");
+const affected = fast
+  ? [
+      ...changedFiles,
+      ...readGitPaths([
+        "diff",
+        "--name-only",
+        "--no-renames",
+        "--diff-filter=D",
+        "HEAD",
+      ]),
+    ]
+  : [];
+const frontendOnly =
+  affected.length > 0 &&
+  affected.every((path) => /^apps\/web\/(src|public)\//.test(path));
+const selectors = frontendOnly
+  ? Array.from(
+      new Set(affected.map((path) => path.split("/").slice(0, 2).join("/"))),
+    )
+  : [];
+runNpm(["run", "test:unit", ...(selectors.length ? ["--", ...selectors] : [])]);
 
 if (lintFiles.length > 0) {
   console.log(`Linting ${lintFiles.length} changed source file(s).`);

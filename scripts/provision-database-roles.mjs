@@ -34,6 +34,7 @@ function updateEnv(text, updates) {
     return `${match[1]}=${value}`;
   });
   if (lines.at(-1) !== "") lines.push("");
+  if (remaining.size === 0) return lines.join("\n");
   lines.push("# P8 Admin isolation (local secrets; never commit)");
   for (const [key, value] of remaining) lines.push(`${key}=${value}`);
   lines.push("");

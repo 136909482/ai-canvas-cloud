@@ -282,7 +282,7 @@ async function runService(service, token) {
   process.exit(exitCode);
 }
 
-async function getManagedState(service, inspector = inspectProcess) {
+export async function getManagedState(service, inspector = inspectProcess) {
   const manifest = readJson(runtimePath(service));
   if (!manifest) return { state: "stopped", manifest: null };
   if (

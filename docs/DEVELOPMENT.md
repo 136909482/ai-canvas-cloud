@@ -423,6 +423,10 @@ Fastify JSON parser 必须使用 fatal UTF-8 解码，拒绝重复键、无效 U
 
 ## 开发命令
 
+工具链为 Node.js 24 和 npm 11.16.0。首次执行 `npm install` 和 `npm run setup`，使用本机 Docker Compose 默认端口和数据库。初始化仅为缺失的 .env 生成密钥，复用已配置角色。重复执行会应用待执行迁移并校验角色。已有独立开发服务可直接用 `npm run dev` 启动应用，远端资源由环境所有者维护。用 `npm run doctor` 检查环境、端口与依赖。
+
+`npm run check:fast` 根据 Git 差异选择前端工作区测试，并检查改动文件及类型。共享、配置、未知范围回退到全部单元测试。交付时按验证矩阵执行完整检查。
+
 开发服务：
 
 ```bash
