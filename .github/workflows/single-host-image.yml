@@ -2,10 +2,14 @@ name: Single-host quality
 
 on:
   push:
-    branches: [main]
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      commit:
+        description: Optional full SHA already merged into main
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -13,8 +17,28 @@ permissions:
 jobs:
   quality:
     runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.source.outputs.sha }}
+      publish: ${{ steps.source.outputs.publish }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.commit || github.sha }}
+      - id: source
+        env:
+          BEFORE: ${{ github.event.before }}
+          REQUESTED: ${{ inputs.commit }}
+        run: |
+          sha=$(git rev-parse HEAD)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          if [[ -n "$REQUESTED" ]]; then
+            [[ "$sha" == "$REQUESTED" ]]
+            git merge-base --is-ancestor "$sha" origin/main
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]] || ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null || ! git diff --quiet "$BEFORE" "$sha" -- . ':(exclude)*.md' ':(exclude)*.test.ts' ':(exclude)*.test.mjs' ':(exclude)docs/**'; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/setup-node@v5
         with:
           node-version: 24
@@ -25,3 +49,10 @@ jobs:
       - run: npm test
       - run: npm run lint
       - run: npm run build
+
+  release:
+    needs: quality
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.quality.outputs.publish == 'true'
+    uses: ./.github/workflows/publish-single-host.yml
+    with:
+      commit: ${{ needs.quality.outputs.sha }}

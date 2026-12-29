@@ -58,6 +58,10 @@ const singleHostWorkflow = readFileSync(
   ".github/workflows/single-host-image.yml",
   "utf8",
 );
+const publishWorkflow = readFileSync(
+  ".github/workflows/publish-single-host.yml",
+  "utf8",
+);
 const singleHostOfflineBuild = readFileSync(
   "scripts/build-single-host-offline-image.ps1",
   "utf8",
@@ -360,6 +364,14 @@ test("single-host production uses one image, two application containers, and pri
     /docker\/login-action|build-push-action/,
   );
   assert.doesNotMatch(singleHostWorkflow, /secrets\.|vars\.|push: true/);
+  assert.match(singleHostWorkflow, /needs: quality/);
+  assert.match(publishWorkflow, /environment: dockerhub/);
+  assert.match(publishWorkflow, /github.ref == 'refs\/heads\/main'/);
+  assert.match(publishWorkflow, /cache-to: type=gha,mode=max/);
+  assert.match(
+    publishWorkflow,
+    /release-manifest\.mjs verify[\s\S]+docker push "\$IMAGE:\$COMMIT"[\s\S]+git diff --quiet[\s\S]+docker push "\$IMAGE:stable"/,
+  );
   assert.match(singleHostOfflineBuild, /"--target", "single-host-app"/);
   assert.match(
     singleHostOfflineBuild,

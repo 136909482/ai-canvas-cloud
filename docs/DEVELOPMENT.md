@@ -174,7 +174,7 @@ powershell -ExecutionPolicy Bypass -File scripts/build-single-host-offline-image
 
 PostgreSQL 与 Redis 继续使用 Compose 中固定版本的 Docker 官方镜像。服务器已经存在 `postgres:17.6-alpine3.22` 和 `redis:8.2.1-alpine3.22` 时不需要本地重复导出；缺少时首次启动会从 Docker Hub 拉取，因此国内服务器需要可用的 Docker 镜像加速。
 
-单机新安装默认使用 `APP_IMAGE_SOURCE=registry`、`APP_REPOSITORY=hao136909482/ai-canvas-cloud` 和 `SYSTEM_UPDATE_REPOSITORY=hao136909482/ai-canvas-cloud`，公共 Docker Hub 仓库不要求服务器登录。`APP_REPOSITORY` 是实际拉取地址，国内服务器可使用 Docker daemon registry mirror，也可将它改为 `docker.1ms.run/hao136909482/ai-canvas-cloud`；`SYSTEM_UPDATE_REPOSITORY` 必须保留不带 registry 主机名的 Docker Hub 仓库，用于后台比较 `stable` digest。离线安装时把 `release.env.example` 改为 `APP_IMAGE_SOURCE=archive`，并把镜像 tar 上传到部署目录。GitHub Actions 只运行质量检查，不发布镜像。
+单机新安装默认使用 `APP_IMAGE_SOURCE=registry`、`APP_REPOSITORY=hao136909482/ai-canvas-cloud` 和 `SYSTEM_UPDATE_REPOSITORY=hao136909482/ai-canvas-cloud`，公共 Docker Hub 仓库不要求服务器登录。`APP_REPOSITORY` 是实际拉取地址，国内服务器可使用 Docker daemon registry mirror，也可将它改为 `docker.1ms.run/hao136909482/ai-canvas-cloud`；`SYSTEM_UPDATE_REPOSITORY` 必须保留不带 registry 主机名的 Docker Hub 仓库，用于后台比较 `stable` digest。离线安装时把 `release.env.example` 改为 `APP_IMAGE_SOURCE=archive`，并把镜像 tar 上传到部署目录。GitHub Actions 在普通分支和 PR 运行质量检查，main 验证通过后自动发布到 Docker Hub。
 
 ### 单机首次发布
 
@@ -208,7 +208,9 @@ sudo bash setup.sh
 
 单机安装会生成独立的 `OFFICIAL_GENERATION_CREDENTIAL_KEYS` 和 `REDEMPTION_CODE_PEPPER`，由 Compose 从 `secrets/release.env` 注入普通站点和后台。旧安装升级到 v0.3.0 前，需要在服务器的该文件中补齐这两项，缺少时 Compose 会在迁移前停止。仅当旧安装从未存储官方供应商凭据或签发兑换码时，才生成新的随机值：`OFFICIAL_GENERATION_CREDENTIAL_KEYS` 使用 `{"1":"<32 字节随机密钥的 Base64>"}`，`REDEMPTION_CODE_PEPPER` 使用独立的 32 字节随机值（十六进制）。已有值必须随部署配置备份和恢复，不能重跑 `setup.sh` 或用新值覆盖，否则无法解密现有凭据或校验未兑换的码。
 
-升级时先在本地更新代码、完成验证，再以 Git SHA 和 `stable` 两个标签发布镜像：
+日常发布在 GitHub 的 `dockerhub` Environment 中预置 `DOCKERHUB_USERNAME` 和专用写入令牌 `DOCKERHUB_TOKEN`，将该环境限制到 main。main 通过质量检查后执行 BuildKit 分层构建，验证镜像再推送完整 SHA，只有仍对应 main 应用内容的版本才提升为 stable。纯文档和测试提交跳过发布。手工触发可填写已合并的完整 SHA 重新验证，旧程序仅发布 SHA。正式版本继续维护语义化版本和更新日志。
+
+需要在本机手工发布时使用以下备用流程。
 
 ```powershell
 npm run check
