@@ -369,7 +369,14 @@ test("single-host production uses one image, two application containers, and pri
     singleHostWorkflow,
     /docker\/login-action|build-push-action/,
   );
-  assert.doesNotMatch(singleHostWorkflow, /secrets\.|vars\.|push: true/);
+  const [quality, release] = singleHostWorkflow.split("\n  release:");
+  assert.doesNotMatch(quality, /secrets\.|vars\.|push: true/);
+  assert.doesNotMatch(release, /secrets: inherit/);
+  assert.match(release, /github.ref == 'refs\/heads\/main'/);
+  for (const key of ["DOCKERHUB_USERNAME", "DOCKERHUB_TOKEN"]) {
+    assert.ok(release.includes(key + ": ${{ secrets." + key + " }}"));
+    assert.match(publishWorkflow, new RegExp(key + ":\\s+required: true"));
+  }
   assert.match(singleHostWorkflow, /needs: quality/);
   assert.match(publishWorkflow, /environment: dockerhub/);
   assert.match(publishWorkflow, /github.ref == 'refs\/heads\/main'/);

@@ -57,3 +57,6 @@ jobs:
     uses: ./.github/workflows/publish-single-host.yml
     with:
       commit: ${{ needs.quality.outputs.sha }}
+    secrets:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}

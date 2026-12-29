@@ -5,6 +5,11 @@ on:
       commit:
         required: true
         type: string
+    secrets:
+      DOCKERHUB_USERNAME:
+        required: true
+      DOCKERHUB_TOKEN:
+        required: true
 permissions:
   contents: read
 jobs:
@@ -19,6 +24,16 @@ jobs:
       IMAGE: hao136909482/ai-canvas-cloud
       COMMIT: ${{ inputs.commit }}
     steps:
+      - name: Check Docker Hub credentials
+        env:
+          HAS_USERNAME: ${{ secrets.DOCKERHUB_USERNAME != '' }}
+          HAS_TOKEN: ${{ secrets.DOCKERHUB_TOKEN != '' }}
+        run: |
+          if [[ "$HAS_USERNAME" != true || "$HAS_TOKEN" != true ]]; then
+            if [[ "$HAS_USERNAME" != true ]]; then echo "::error::Missing DOCKERHUB_USERNAME"; fi
+            if [[ "$HAS_TOKEN" != true ]]; then echo "::error::Missing DOCKERHUB_TOKEN"; fi
+            exit 1
+          fi
       - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.commit }}
