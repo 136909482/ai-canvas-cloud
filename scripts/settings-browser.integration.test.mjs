@@ -183,15 +183,80 @@ function fixture(path, more, modelsEnabled) {
   }
 }
 
+const browserOptions = {
+  skip:
+    url && playwright && executablePath
+      ? false
+      : "Requires a local canvas dev server and Playwright browser",
+  timeout: 60000,
+};
+
+test(
+  "toolbar notifications stay readable after marking an expanded item read",
+  browserOptions,
+  async () => {
+    const { chromium } = await import(pathToFileURL(playwright).href);
+    const browser = await chromium.launch({ headless: true, executablePath });
+    try {
+      const page = await browser.newPage({
+        viewport: { width: 320, height: 568 },
+      });
+      const notice = {
+        id: "update",
+        category: "product_update",
+        title: "图片编辑更新",
+        content: "在图片节点中打开编辑器即可使用局部重绘。",
+        publishedAt: stamp,
+        readAt: null,
+      };
+      const receipts = [];
+      await page.route("**/api/v1/**", (route) => {
+        const request = route.request();
+        const path = new URL(request.url()).pathname.slice("/api/v1".length);
+        if (path === "/announcements")
+          return route.fulfill({
+            json: { items: [notice], unreadCount: notice.readAt ? 0 : 1 },
+          });
+        if (path === "/announcements/read") {
+          receipts.push(request.postDataJSON().announcementIds);
+          notice.readAt = stamp;
+          return route.fulfill({ json: { readAt: stamp, updatedCount: 1 } });
+        }
+        return route.fulfill({ json: fixture(path, false, false) });
+      });
+      await page.goto(url);
+      const trigger = page.getByTestId("notification-center-button");
+      const panel = page.getByTestId("notification-center-panel");
+      await trigger.click();
+      await panel.getByRole("tab", { name: /未读/ }).click();
+      const row = panel.getByRole("button", { name: new RegExp(notice.title) });
+      await row.waitFor();
+      assert.equal(await panel.getByText(notice.content).count(), 0);
+      await row.click();
+      await page.getByRole("button", { name: "通知", exact: true }).waitFor();
+      await panel.getByText(notice.content).waitFor();
+      assert.equal(await row.getAttribute("aria-expanded"), "true");
+      assert.ok(
+        await panel.evaluate((el) => el.scrollWidth === el.clientWidth),
+      );
+      await row.click();
+      await panel.getByText("没有未读通知").waitFor();
+      assert.ok(
+        await panel.evaluate((el) => el.contains(document.activeElement)),
+      );
+      assert.deepEqual(receipts, [[notice.id]]);
+      await page.keyboard.press("Escape");
+      await panel.waitFor({ state: "hidden" });
+      assert.ok(await trigger.evaluate((el) => el === document.activeElement));
+    } finally {
+      await browser.close();
+    }
+  },
+);
+
 test(
   "settings navigation, local connection test and paginated history work at desktop and mobile sizes",
-  {
-    skip:
-      url && playwright && executablePath
-        ? false
-        : "Requires a local canvas dev server and Playwright browser",
-    timeout: 60000,
-  },
+  browserOptions,
   async () => {
     const { chromium } = await import(pathToFileURL(playwright).href);
     const browser = await chromium.launch({ headless: true, executablePath });

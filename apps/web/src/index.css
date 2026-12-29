@@ -134,6 +134,10 @@ body,
   select {
     font: inherit;
   }
+
+  .canvas-workspace :where(button, select) {
+    cursor: inherit;
+  }
 }
 
 textarea {
@@ -2323,13 +2327,15 @@ body:has(.auth-modal-backdrop) .home-scene-node {
     0 0 8px color-mix(in srgb, var(--handle-orb-color) 26%, transparent);
 }
 
+.canvas-workspace {
+  --canvas-pointer: url("./styles/canvas-pointer.svg") 2 2, default;
+  cursor: var(--canvas-pointer);
+}
+
+/* Keep React Flow's idle surfaces on the workspace cursor. */
 .react-flow__pane,
-.react-flow__pane.draggable,
-.react-flow__node,
-.react-flow__node.draggable {
-  cursor:
-    url("./styles/canvas-pointer.svg") 2 2,
-    default !important;
+.react-flow__node {
+  cursor: inherit !important;
 }
 
 .react-flow__node .node-drag-handle:not(:active) {
@@ -2534,12 +2540,12 @@ body:has(.auth-modal-backdrop) .home-scene-node {
 .prompt-editor-scrollbar::-webkit-scrollbar {
   width: 8px;
   height: 0;
-  cursor: default;
+  cursor: var(--canvas-pointer, default);
 }
 
 .prompt-editor-scrollbar::-webkit-scrollbar-track {
   background: transparent;
-  cursor: default;
+  cursor: var(--canvas-pointer, default);
 }
 
 .prompt-editor-scrollbar::-webkit-scrollbar-thumb {

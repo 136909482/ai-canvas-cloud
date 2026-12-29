@@ -2,23 +2,18 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { AnnouncementTimelineItem } from "@ai-canvas-cloud/contracts";
 import {
   Bell,
-  BellRing,
   CheckCheck,
+  ChevronUp,
   CircleAlert,
-  Inbox,
   LoaderCircle,
-  Megaphone,
   RefreshCw,
-  Sparkles,
   Trash2,
-  TriangleAlert,
-  Wrench,
 } from "lucide-react";
 import { fetchAnnouncements, markAnnouncementsRead } from "@/api/announcements";
 import { useActivityPanel } from "@/hooks/useActivityPanel";
 import { useNotificationStore } from "@/store/useNotificationStore";
 import { themeClasses } from "@/styles/themeClasses";
-import { ActivityEmpty, ActivityPanel } from "./ActivityPanel";
+import { ActivityPanel } from "./ActivityPanel";
 import {
   buildInbox,
   mergeAnnouncements,
@@ -28,30 +23,18 @@ import {
 import styles from "./ActivityPanel.module.css";
 
 const categories = {
-  broadcast: { label: "公告", icon: Megaphone },
-  error: { label: "错误", icon: CircleAlert },
-  system: { label: "系统提醒", icon: TriangleAlert },
-  notice: { label: "平台通知", icon: BellRing },
-  product_update: { label: "产品更新", icon: Sparkles },
-  maintenance: { label: "维护提醒", icon: Wrench },
+  broadcast: "公告",
+  error: "错误",
+  system: "系统提醒",
+  notice: "平台通知",
+  product_update: "产品更新",
+  maintenance: "维护提醒",
 };
 
 const emptyStates = {
-  all: {
-    icon: Inbox,
-    title: "暂无通知",
-    description: "任务提醒、系统消息和平台动态会显示在这里。",
-  },
-  unread: {
-    icon: CheckCheck,
-    title: "没有未读通知",
-    description: "所有通知都已读，可在「全部」中回看。",
-  },
-  timeline: {
-    icon: Megaphone,
-    title: "暂无平台动态",
-    description: "产品更新、平台通知和维护提醒会显示在这里。",
-  },
+  all: "暂无通知",
+  unread: "没有未读通知",
+  timeline: "暂无平台动态",
 };
 
 function useAnnouncements() {
@@ -107,11 +90,17 @@ const exactTime = new Intl.DateTimeFormat("zh-CN", {
   hour12: false,
 });
 
-function NotificationTime({ date, now }: { date: string; now: number }) {
+const shortDate = new Intl.DateTimeFormat("zh-CN", {
+  month: "2-digit",
+  day: "2-digit",
+});
+
+function NotificationTime({ date, now }: { date: string; now?: number }) {
   const stamp = Date.parse(date);
   if (!Number.isFinite(stamp)) return null;
-  const minutes = Math.floor((now - stamp) / 60000);
   const full = exactTime.format(stamp);
+  if (now === undefined) return <time dateTime={date}>{full}</time>;
+  const minutes = Math.floor((now - stamp) / 60000);
   const relative =
     minutes < 1
       ? "刚刚"
@@ -119,7 +108,9 @@ function NotificationTime({ date, now }: { date: string; now: number }) {
         ? minutes + " 分钟前"
         : minutes < 1440
           ? Math.floor(minutes / 60) + " 小时前"
-          : full.split(" ")[0];
+          : new Date(stamp).getFullYear() === new Date(now).getFullYear()
+            ? shortDate.format(stamp)
+            : full.split(" ")[0];
   return (
     <time dateTime={date} title={full}>
       {relative}
@@ -127,89 +118,70 @@ function NotificationTime({ date, now }: { date: string; now: number }) {
   );
 }
 
+function itemKey(item: InboxItem) {
+  return item.source + ":" + item.id;
+}
+
+function revealNotification(row: HTMLLIElement | null) {
+  row?.scrollIntoView({ block: "nearest" });
+}
+
 function NotificationRow({
   item,
   now,
-  unreadOnly,
-  onRead,
+  expanded,
+  onToggle,
 }: {
   item: InboxItem;
   now: number;
-  unreadOnly: boolean;
-  onRead: () => void;
+  expanded: boolean;
+  onToggle: () => void;
 }) {
-  const { icon: Icon, label } = categories[item.kind];
   const unread = item.readAt === null;
-  const [expanded, setExpanded] = useState(false);
-  const long =
-    !unreadOnly &&
-    item.message &&
-    (item.message.length > 72 || item.message.split("\n").length > 2);
+  const message = item.message?.trim();
   const remove = useNotificationStore((state) => state.remove);
-  const content = (
-    <>
-      <span className={styles.symbol} aria-hidden>
-        <Icon size={16} />
-      </span>
-      <span className="min-w-0 flex-1">
-        <span className={styles.line}>
-          <strong>
-            {item.title}
-            {unread && <span className={styles.dot} aria-label="未读" />}
-          </strong>
-          <NotificationTime date={item.createdAt} now={now} />
-        </span>
-        {item.message && (
-          <span className={styles.message}>
-            <span className={long && !expanded ? "line-clamp-2" : ""}>
-              {item.message}
-            </span>
-            {long && (
-              <span className={styles.more}>
-                {expanded ? "收起" : "展开全文"}
-              </span>
-            )}
-          </span>
-        )}
-        <span className={styles.category}>
-          {label}
-          {item.occurrences > 1 && ` · 共 ${item.occurrences} 次`}
-        </span>
-      </span>
-    </>
-  );
   return (
     <li
+      ref={expanded ? revealNotification : undefined}
       data-kind={item.kind}
       data-unread={unread}
       className={styles.notification}
     >
-      {unread || long ? (
-        <button
-          type="button"
-          className={styles.row}
-          aria-expanded={long ? expanded : undefined}
-          onClick={() => {
-            if (long) setExpanded(!expanded);
-            if (unread) onRead();
-          }}
-        >
-          {content}
-        </button>
-      ) : (
-        <div className={styles.row}>{content}</div>
-      )}
-      {item.source === "local" && (
-        <button
-          type="button"
-          className={styles.action}
-          data-danger
-          title="删除通知"
-          aria-label={`删除通知：${item.title}`}
-          onClick={() => remove(item.id)}
-        >
-          <Trash2 size={13} />
-        </button>
+      <button
+        type="button"
+        className={styles.row}
+        aria-expanded={expanded}
+        onClick={onToggle}
+      >
+        {unread && <span className="sr-only">未读</span>}
+        <span className={styles.rowTitle}>{item.title}</span>
+        {item.occurrences > 1 && <span>×{item.occurrences}</span>}
+        {expanded ? (
+          <ChevronUp size={14} aria-hidden />
+        ) : (
+          <NotificationTime date={item.createdAt} now={now} />
+        )}
+      </button>
+      {expanded && (
+        <div className={styles.notificationDetails}>
+          {message && message !== item.title.trim() && <p>{message}</p>}
+          <div className={styles.metadata}>
+            {categories[item.kind]}
+            <NotificationTime date={item.createdAt} />
+            {item.source === "local" && (
+              <button
+                type="button"
+                className={styles.action}
+                data-danger
+                title="删除通知"
+                aria-label={`删除通知：${item.title}`}
+                onClick={() => remove(item.id)}
+              >
+                <Trash2 size={13} />
+              </button>
+            )}
+          </div>
+        </div>
       )}
     </li>
   );
@@ -228,6 +200,7 @@ export function NotificationCenterButton({
   const markAllRead = useNotificationStore((state) => state.markAllRead);
   const cloud = useAnnouncements();
   const [view, setView] = useState<InboxView>("all");
+  const [expandedKey, setExpandedKey] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!open) return;
@@ -240,9 +213,35 @@ export function NotificationCenterButton({
     [local, cloud.items],
   );
   const count = inbox.unread.length;
-  const visible = inbox[view];
+  // A read receipt must not close the message being read in the unread tab.
+  const visible =
+    view === "unread" && expandedKey
+      ? inbox.all.filter(
+          (item) => item.readAt === null || itemKey(item) === expandedKey,
+        )
+      : inbox[view];
+
+  // Removing a focused row otherwise sends keyboard shortcuts to the canvas.
+  useEffect(() => {
+    if (open && document.activeElement === document.body) {
+      panelRef.current
+        ?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+        ?.focus();
+    }
+  }, [open, panelRef, visible.length]);
+
+  function toggleItem(item: InboxItem) {
+    const key = itemKey(item);
+    const expanding = expandedKey !== key;
+    setExpandedKey(expanding ? key : null);
+    if (expanding && item.readAt === null) {
+      if (item.source === "local") markRead(item.id);
+      else void cloud.read([item.id]);
+    }
+  }
 
   function markEverythingRead() {
+    if (view === "unread") setExpandedKey(null);
     markAllRead();
     void cloud.read(
       inbox.unread
@@ -266,6 +265,7 @@ export function NotificationCenterButton({
         onClick={() => {
           if (!open) {
             setView("all");
+            setExpandedKey(null);
             if (!cloud.loading) void cloud.refresh();
             onOpen?.();
           }
@@ -292,7 +292,6 @@ export function NotificationCenterButton({
         <ActivityPanel<InboxView>
           id="notification-center-panel"
           title="通知中心"
-          icon={Bell}
           panelRef={panelRef}
           onClose={close}
           actions={
@@ -302,10 +301,10 @@ export function NotificationCenterButton({
                 className={styles.action}
                 disabled={!count}
                 onClick={markEverythingRead}
+                aria-label="全部已读"
                 title="将所有通知标为已读"
               >
                 <CheckCheck size={15} />
-                全部已读
               </button>
               <button
                 type="button"
@@ -328,7 +327,10 @@ export function NotificationCenterButton({
             { value: "timeline", label: "平台动态" },
           ]}
           selected={view}
-          onSelect={setView}
+          onSelect={(next) => {
+            if (next !== view) setExpandedKey(null);
+            setView(next);
+          }}
         >
           {cloud.loadError && (
             <div role="alert" className={styles.warning}>
@@ -345,18 +347,14 @@ export function NotificationCenterButton({
             </div>
           )}
           {visible.length ? (
-            <ul className={view === "timeline" ? styles.timeline : undefined}>
+            <ul className={styles.inbox}>
               {visible.map((item) => (
                 <NotificationRow
-                  key={item.source + item.id}
+                  key={itemKey(item)}
                   item={item}
                   now={now}
-                  unreadOnly={view === "unread"}
-                  onRead={() =>
-                    item.source === "local"
-                      ? markRead(item.id)
-                      : void cloud.read([item.id])
-                  }
+                  expanded={expandedKey === itemKey(item)}
+                  onToggle={() => toggleItem(item)}
                 />
               ))}
             </ul>
@@ -366,7 +364,11 @@ export function NotificationCenterButton({
               正在同步通知…
             </div>
           ) : (
-            !cloud.loadError && <ActivityEmpty {...emptyStates[view]} />
+            !cloud.loadError && (
+              <div role="status" className={styles.empty}>
+                {emptyStates[view]}
+              </div>
+            )
           )}
         </ActivityPanel>
       )}

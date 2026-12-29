@@ -127,7 +127,7 @@ function AppContent() {
         inert={page === "assets" || navigating}
         data-canvas-inactive={page === "assets" || navigating}
         aria-hidden={page === "assets" || undefined}
-        className={`relative h-dvh w-full overflow-clip ${themeClasses.canvas} ${page === "assets" ? "invisible pointer-events-none" : ""}`}
+        className={`canvas-workspace relative h-dvh w-full overflow-clip ${themeClasses.canvas} ${page === "assets" ? "invisible pointer-events-none" : ""}`}
       >
         <Toolbar
           leftSlot={<CanvasTopBar />}

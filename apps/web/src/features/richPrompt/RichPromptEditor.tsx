@@ -335,10 +335,7 @@ export function RichPromptEditor({
   }, [clearAbandonedMentionTrigger, mentionMenu]);
 
   return (
-    <div
-      ref={editorFrameRef}
-      className="relative flex min-h-0 min-w-0 flex-1 cursor-text"
-    >
+    <div ref={editorFrameRef} className="relative flex min-h-0 min-w-0 flex-1">
       <EditorContent
         editor={editor}
         onKeyUp={updateMentionMenu}
@@ -348,7 +345,7 @@ export function RichPromptEditor({
         onPointerUpCapture={handlePointerUpCapture}
         onPointerCancelCapture={handlePointerUpCapture}
         onBlur={() => clearAbandonedMentionTrigger()}
-        className={`prompt-editor-scrollbar ${readOnly ? "" : "nowheel nodrag nopan"} h-full ${minHeightClassName} min-w-0 w-full ${readOnly ? "cursor-grab" : "cursor-default"} overflow-x-hidden overflow-y-auto overscroll-contain rounded-lg px-3 py-2.5 text-sm leading-6 transition ${appearanceClassName}
+        className={`prompt-editor-scrollbar ${readOnly ? "cursor-grab" : "nowheel nodrag nopan"} h-full ${minHeightClassName} min-w-0 w-full overflow-x-hidden overflow-y-auto overscroll-contain rounded-lg px-3 py-2.5 text-sm leading-6 transition ${appearanceClassName}
           [&_.ProseMirror]:min-h-full [&_.ProseMirror]:outline-none [&_.ProseMirror]:[overflow-wrap:anywhere] [&_.ProseMirror_p]:my-0
           ${readOnly ? "[&_.ProseMirror]:cursor-grab" : "[&_.ProseMirror]:cursor-text"}
           [&_.is-editor-empty:first-child::before]:float-left [&_.is-editor-empty:first-child::before]:h-0

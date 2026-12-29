@@ -98,6 +98,101 @@ async function withCanvas(run) {
 }
 
 test(
+  "the canvas keeps its normal cursor across surfaces and retains tool cursors",
+  browserOptions,
+  () =>
+    withCanvas(async (page) => {
+      const { image, generation } = await page.evaluate(async () => {
+        const { useCanvasStore } = await import("/src/store/useCanvasStore.ts");
+        const canvas = useCanvasStore.getState();
+        const image = canvas.addNodeByType(
+          "imageNode",
+          { x: 235, y: 230 },
+          "exact",
+        );
+        const generation = canvas.addNodeByType(
+          "generateNode",
+          { x: 840, y: 230 },
+          "exact",
+        );
+        canvas.selectNode(generation);
+        return { image, generation };
+      });
+      const imageNode = page.getByTestId(`node-${image}`);
+      const generationNode = page.getByTestId(`node-${generation}`);
+      const panel = page.locator(".canvas-generation-panel");
+      const minimap = page.locator(".react-flow__minimap-svg");
+      const readCursorAt = ({ x, y }) =>
+        page.evaluate(
+          ({ x, y }) =>
+            getComputedStyle(document.elementFromPoint(x, y)).cursor,
+          { x, y },
+        );
+      const cursorAt = async (locator, { left, top } = {}) => {
+        await locator.waitFor();
+        const box = await locator.boundingBox();
+        const point = {
+          x: box.x + (left ?? box.width / 2),
+          y: box.y + (top ?? box.height / 2),
+        };
+        await page.mouse.move(point.x, point.y);
+        return readCursorAt(point);
+      };
+
+      const blank = { x: 1210, y: 185 };
+      await page.mouse.move(blank.x, blank.y);
+      const normal = await readCursorAt(blank);
+      assert.match(normal, /^url\(.*\) 2 2, default$/);
+      assert.equal(await cursorAt(imageNode), normal, "image node");
+      assert.equal(
+        await cursorAt(panel, { left: 4 }),
+        normal,
+        "generation panel",
+      );
+      assert.equal(await cursorAt(minimap), normal, "minimap");
+      assert.equal(
+        await cursorAt(page.getByTestId("expand-generation-prompt")),
+        normal,
+        "generation panel button",
+      );
+      assert.equal(
+        await cursorAt(panel.locator(".prompt-editor-scrollbar"), { top: 4 }),
+        normal,
+        "prompt editor padding",
+      );
+      assert.equal(
+        await cursorAt(panel.locator('[contenteditable="true"]')),
+        "text",
+      );
+      assert.equal(
+        await cursorAt(
+          generationNode.locator(
+            ".react-flow__resize-control.handle.bottom.right",
+          ),
+        ),
+        "nwse-resize",
+      );
+      await cursorAt(imageNode);
+      assert.equal(
+        await cursorAt(imageNode.locator(".react-flow__handle-right")),
+        "crosshair",
+      );
+
+      await page.getByTestId("toolbar-hand").click();
+      await page.mouse.move(blank.x, blank.y);
+      assert.equal(await readCursorAt(blank), "grab");
+      await page.mouse.down();
+      const moved = { x: blank.x + 45, y: blank.y + 35 };
+      await page.mouse.move(moved.x, moved.y, { steps: 5 });
+      assert.equal(await readCursorAt(moved), "grabbing");
+      await page.mouse.up();
+      await page.getByTestId("toolbar-select").click();
+      await page.mouse.move(blank.x, blank.y);
+      assert.equal(await readCursorAt(blank), normal);
+    }),
+);
+
+test(
   "uploaded images and generated results meet the same rounded node border",
   browserOptions,
   () =>

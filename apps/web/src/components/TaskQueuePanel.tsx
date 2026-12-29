@@ -150,7 +150,6 @@ export function TaskQueuePanel({
     <ActivityPanel<Filter>
       id="task-queue-panel"
       title="任务中心"
-      compact
       subtitle={
         filter !== "all"
           ? filterLabels[filter]
