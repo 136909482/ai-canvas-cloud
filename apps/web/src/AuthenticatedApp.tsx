@@ -4,6 +4,7 @@ import {
   useCanvasPage,
 } from "@/features/assetLibrary/navigation";
 import { ReactFlowProvider } from "@xyflow/react";
+import { canvasHref } from "@/features/home/homeActions";
 import { LoaderCircle, Plus } from "lucide-react";
 import { AppFeedbackHost } from "@/components/AppFeedbackHost";
 import { AppTooltipHost } from "@/components/AppTooltipHost";
@@ -102,6 +103,16 @@ function AppContent() {
   const isReady = useProjectStore((state) => state.isReady);
   const activeProjectId = useProjectStore((state) => state.activeProjectId);
   const imageEditorSession = useImageEditorStore((state) => state.session);
+  useEffect(() => {
+    if (
+      page === "canvas" &&
+      isReady &&
+      hasHydrated &&
+      window.location.pathname === "/canvas"
+    ) {
+      window.history.replaceState(null, "", canvasHref(activeProjectId));
+    }
+  }, [activeProjectId, hasHydrated, isReady, page]);
   useEffect(() => {
     if (page !== "assets") return;
     // Native document paste listeners on empty image nodes stay asleep.

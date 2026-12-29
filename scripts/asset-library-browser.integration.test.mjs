@@ -408,7 +408,7 @@ test(
       await page
         .getByRole("button", { name: "添加到画布", exact: true })
         .click();
-      await page.waitForURL(`${browserUrl}/`);
+      await page.waitForURL(`${browserUrl}/canvas?projectId=${project.id}`);
       await page.waitForFunction(
         async () =>
           (
@@ -454,7 +454,7 @@ test(
       failGraph = true;
       await page.getByRole("button", { name: "管理资产", exact: true }).click();
       await page.waitForTimeout(400);
-      assert.equal(new URL(page.url()).pathname, "/");
+      assert.equal(new URL(page.url()).pathname, "/canvas");
       failGraph = false;
       await page.getByRole("button", { name: "管理资产", exact: true }).click();
       await page.waitForURL(`${browserUrl}/assets`);

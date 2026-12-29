@@ -9,7 +9,9 @@ const presentationFiles = [
   "apps/web/src/components/StorageSettingsDialog.tsx",
   "apps/web/src/features/auth/AccountMenu.tsx",
   "apps/web/src/features/auth/AuthGate.tsx",
-  "apps/web/src/features/auth/PublicHome.tsx",
+  "apps/web/src/features/home/HomePage.tsx",
+  "apps/web/src/features/home/HomeHeader.tsx",
+  "apps/web/src/features/home/HomeProjects.tsx",
 ];
 
 test("Cloud presentation keeps the implicit personal workspace out of user-facing copy", async () => {

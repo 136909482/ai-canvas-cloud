@@ -178,7 +178,7 @@ export function CanvasTopBar() {
       return;
     }
 
-    window.location.assign("/home");
+    window.location.assign("/");
   };
 
   const handleSwitchProject = async (projectId: string) => {

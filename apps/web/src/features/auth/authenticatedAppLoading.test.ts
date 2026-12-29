@@ -47,8 +47,24 @@ test("authenticated users can open the public home without unloading their sessi
   );
   assert.equal(
     shouldShowAuthenticatedHome("authenticated", true, false, "/"),
+    true,
+  );
+  assert.equal(
+    shouldShowAuthenticatedHome("authenticated", true, false, "/canvas"),
     false,
   );
+  for (const path of ["/canvas/", "/assets", "/community"]) {
+    assert.equal(
+      shouldShowAuthenticatedHome("authenticated", true, false, path),
+      false,
+    );
+  }
+  for (const path of ["/auth/login", "/unknown"]) {
+    assert.equal(
+      shouldShowAuthenticatedHome("authenticated", true, false, path),
+      true,
+    );
+  }
   assert.equal(
     shouldShowAuthenticatedHome("anonymous", false, false, "/home"),
     false,
@@ -105,10 +121,7 @@ test("authentication dialog closes only through explicit controls", async () => 
   assert.ok(authModal, "authentication dialog styles must exist");
   assert.match(authBackdrop, /background:\s*rgba\(0, 0, 0, 0\.6\)/);
   assert.doesNotMatch(authBackdrop, /backdrop-filter/);
-  assert.match(
-    css,
-    /body:has\(\.auth-modal-backdrop\) \.home-scene-node\s*\{[\s\S]*?box-shadow:\s*none/,
-  );
+  assert.doesNotMatch(css, /\.home-scene-node/);
   assert.match(authModal, /0 14px 32px rgba\(0, 0, 0, 0\.34\)/);
   assert.doesNotMatch(authModal, /100px/);
   assert.match(source, /event\.key === "Escape"[\s\S]*closeAuth\(\)/);

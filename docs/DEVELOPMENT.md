@@ -47,7 +47,13 @@ Admin Browser -> Admin Web -> Admin API -> PostgreSQL admin schema
 
 图片生成、局部编辑、配景及换软装节点处于 `generating` 时，其直接入线每 5 秒沿源节点到目标节点扫过一次流光，首轮立即开始，每轮约 1.5 秒；排队、结束或失败时停止。流光沿底线叠加渐隐细尾、柔光与高亮光头，到达目标时短暂扩散；使用多层 SVG 描边与 CSS 动画，不使用整条连线模糊滤镜。流光只由渲染层派生，不写入图数据、不通过计时器逐帧更新 React；性能模式、隐藏连线和系统减少动态效果偏好下关闭。
 
-普通 Web 的 `App.tsx` 只静态依赖公开页面、认证门和轻量加载恢复界面。登录后工作区由独立 `AuthenticatedApp` 动态入口承载画布、工具栏、项目管理器、图片编辑器、浏览器任务运行器、设置 Store 和 `ReactFlowProvider`；`AuthGate` 只有在会话状态为 `authenticated`、存在可信 session 且当前不是密码重置流程时才渲染该入口。会话检查中、匿名、登录失败、注册和重置密码不得触发动态导入。登录后运行时负责注册登出、会话失效和换账号时的项目 Store 与 Vault 内存清理，不允许认证 Store 静态反向依赖工作区 Store。
+普通 Web 的 `/` 和 `/home` 对游客及已登录用户展示同一首页。首页主题按本机选择、站点配置、系统偏好的顺序解析，不写画布设置。站点名称、Logo、主页文案、注册开关、公共链接和页脚读取公开站点配置。背景与精选示例随前端发布。游客触发受限动作后，认证门只在内存保留本次动作，登录成功后继续，关闭弹窗或找回密码时清除。实际社区仍须登录，使用独立的 `/community` 入口。
+
+首页只在展示项目时分页读取活跃项目摘要，最近项目取 4 个，完整列表每页 24 个。选中项目后进入 `/canvas?projectId=…`，指定项目不可用时显示重试和返回入口，禁止改开其他项目。`/canvas` 保留默认项目加载行为。`/assets` 与画布在已登录应用内切换，返回画布时保留当前项目标识。
+
+首页新建操作使用客户端 UUID，响应丢失时重试复用原 ID。快捷工具和示例只在当前标签页按用户、工作区、项目隔离暂存工具名或示例标识。画布恢复偏好和 Vault 后，仅对版本与序号均为零且无节点和连线的项目，按手动添加节点的规则构建初始节点。初始图变更复用脱敏与增量保存流程，同一项目使用固定幂等键，冲突时不自动合并。示例只预填提示词，选中状态仅在本机生效，不上传示例图片，也不启动生成任务。
+
+普通 Web 的 `App.tsx` 只静态依赖公开页面、认证门和轻量加载恢复界面。登录后工作区由独立 `AuthenticatedApp` 动态入口承载画布、工具栏、项目管理器、图片编辑器、浏览器任务运行器、设置 Store 和 `ReactFlowProvider`。`AuthGate` 仅在进入 `/canvas` 或 `/assets`、会话状态为 `authenticated`、存在可信 session 且未处于密码重置流程时渲染该入口。会话检查中、匿名、登录失败、注册和重置密码不得触发动态导入。登录后运行时负责注册登出、会话失效和换账号时的项目 Store 与 Vault 内存清理，不允许认证 Store 静态反向依赖工作区 Store。
 
 动态入口使用轻量 `Suspense` 等待态和错误边界。浏览器因发布切换、旧 HTML 或网络问题无法取得 Chunk 时显示“版本已更新，请刷新”和刷新按钮，不得白屏。公开首页、认证、帮助与法律模块不得导入画布、工具栏、项目 Store、React Flow、编辑器或全景模块。
 
@@ -447,6 +453,8 @@ npm run format:check
 `test:unit` 排除 `*.integration.test.*`，并允许用仓库内测试文件或目录限制范围。`npm test` 包含全部测试；两者只构建测试运行时需要的共享、server、API 和 Admin API 工作区，不做 Web/Admin Web 的 Vite 生产打包。`typecheck` 使用 TypeScript project references；`check` 组合全部非集成测试、当前 Git 改动文件的 Lint/Prettier 和增量类型检查。`npm run build` 还会对 Web 生产产物执行匿名入口 200 KiB Gzip 预算和禁止 preload 登录后 Chunk 的检查。
 
 设置中心回归使用 `npm test -- scripts/settings-browser.integration.test.mjs`。将 `CANVAS_BROWSER_URL` 设为本地 Web 开发地址，浏览器环境变量同下。测试在独立浏览器中使用模拟接口，覆盖十个栏目的桌面与手机布局、二级弹窗焦点、服务商连接测试、批量导入与手工模型编辑、存储排行、任务筛选、积分翻页和官方模型状态，不使用真实密钥。
+
+首页浏览器回归使用 `npm test -- scripts/home-browser.integration.test.mjs`。将 `CANVAS_BROWSER_URL` 设为本地 Vite 地址，浏览器模块和可执行文件的环境变量与下方资产库回归相同。测试用独立浏览器上下文和模拟 API 验证登录续接、项目分页、指定项目、重复点击、断网重试和刷新。运行前应使用新启动的开发服务，避免热更新生成的不同模块地址导致测试加载多个 Store 实例。
 
 个人资产库浏览器契约回归使用 `npm test -- scripts/asset-library-browser.integration.test.mjs`。显式设置 `ASSET_LIBRARY_BROWSER_URL` 为本地 Vite 开发地址、`BROWSER_TEST_PLAYWRIGHT_MODULE` 为已安装 `playwright-core/index.mjs` 的绝对路径，以及 `BROWSER_TEST_EXECUTABLE` 为 Chrome/Chromium 可执行文件；未提供时明确跳过。可用 `BROWSER_TEST_ARTIFACT_DIR` 保存桌面/窄屏截图。该测试使用独立上下文和 API fixture，不登录或修改真实用户数据，不代替 `apps/api/src/cloudE2E.integration.test.ts` 的真实 PostgreSQL/S3 两账号与双设备验收。
 

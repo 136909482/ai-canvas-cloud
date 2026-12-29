@@ -21,7 +21,7 @@ import type {
 } from "@/types";
 import type { InteriorDesignConfigV1 } from "@/features/interiorDesign/types";
 import { instantiateWorkflowTemplate } from "@/features/workflowTemplates/runtime";
-import { getPreferredSelectableModelEntryId } from "@/features/settings/nodeModelSelection";
+import { buildConfiguredNode } from "./configuredNode";
 import {
   getCanvasNodeRegistration,
   getManualNodeRegistration,
@@ -99,7 +99,6 @@ import {
   buildInteriorDesignConfigUpdatedState,
   buildInteriorDesignPromptOutputState,
 } from "./canvasInteriorDesignPrompt";
-import { useSettingsStore } from "./useSettingsStore";
 import {
   buildConnectedComponentNodeIds,
   resetNodeIdCounter,
@@ -493,39 +492,7 @@ export const useCanvasStore = create<CanvasStore>((set, get) => ({
         registration.size,
         placement,
       );
-      const newNode = registration.build(id, position, registration.size);
-      const defaultModelCategory =
-        type === "generateNode" ||
-        type === "entourageNode" ||
-        type === "interiorRefurnishNode"
-          ? "image"
-          : type === "videoGenerateNode"
-            ? "video"
-            : type === "llmFileNode" || type === "textNode"
-              ? "chat"
-              : null;
-      const initializedNode = defaultModelCategory
-        ? {
-            ...newNode,
-            data: {
-              ...newNode.data,
-              model: getPreferredSelectableModelEntryId(
-                useSettingsStore.getState().config,
-                defaultModelCategory,
-              ),
-              ...(type === "entourageNode" || type === "interiorRefurnishNode"
-                ? {
-                    [type === "entourageNode"
-                      ? "plannerModel"
-                      : "recognitionModel"]: getPreferredSelectableModelEntryId(
-                      useSettingsStore.getState().config,
-                      "chat",
-                    ),
-                  }
-                : {}),
-            },
-          }
-        : newNode;
+      const initializedNode = buildConfiguredNode(type, id, position);
       return {
         nodes: [...buildManualNodeSelection(s.nodes, id), initializedNode],
       };

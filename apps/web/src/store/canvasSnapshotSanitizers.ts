@@ -17,6 +17,15 @@ function sanitizeNodeWithImageAsset(
   node: Node,
   emptyImageUrl: string | null,
 ): Node {
+  // Cloud graph reads omit null fields. Preserve an absent URL on an empty
+  // generator so a read-only visit doesn't create another graph revision.
+  if (
+    node.type === "generateNode" &&
+    !node.data.imageAsset &&
+    !("imageUrl" in node.data)
+  ) {
+    return { ...node, selected: false };
+  }
   return {
     ...node,
     selected: false,

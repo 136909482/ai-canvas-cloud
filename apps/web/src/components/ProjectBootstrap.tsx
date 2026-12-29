@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { platformBridge } from "@/platform";
 import { useCanvasStore } from "@/store/useCanvasStore";
 import { useProjectStore } from "@/store/useProjectStore";
@@ -9,6 +9,12 @@ import type { CanvasSnapshot } from "@/types";
 import { hasGraphDeletion } from "@/features/projectManager/projectAutosave";
 import { hasInterruptibleSynchronousImageTask } from "@/features/generateQueue/taskQueueView";
 import { themeClasses } from "@/styles/themeClasses";
+import {
+  describeLaunch,
+  launchKey,
+  readLaunch,
+} from "@/features/home/homeActions";
+import { buildStarterCanvas } from "@/store/configuredNode";
 
 const AUTOSAVE_IDLE_TIMEOUT_MS = 2_000;
 const PROJECT_BOOTSTRAP_TIMEOUT_MS = 12_000;
@@ -56,18 +62,17 @@ export function ProjectBootstrap() {
   const [bootstrapState, setBootstrapState] = useState<
     "idle" | "loading" | "error" | "timed-out"
   >("idle");
-  const initializedSessionRef = useRef<string | null>(null);
+  const [projectId] = useState(() =>
+    window.location.pathname === "/canvas"
+      ? new URLSearchParams(window.location.search).get("projectId")
+      : null,
+  );
 
   useEffect(() => {
     if (!userId || !workspaceId) {
       setBootstrapState("idle");
       return;
     }
-
-    const sessionKey = `${userId}\n${workspaceId}`;
-    const attemptKey = `${sessionKey}\n${retryCount}`;
-    if (initializedSessionRef.current === attemptKey) return;
-    initializedSessionRef.current = attemptKey;
 
     let cancelled = false;
     setBootstrapState("loading");
@@ -78,12 +83,15 @@ export function ProjectBootstrap() {
     void (async () => {
       try {
         const status = await platformBridge.getWorkspaceStatus();
+        if (cancelled) return;
         setWorkspaceRuntimeStatus({
           configured: status.configured,
           directoryName: status.directoryName,
           permission: status.permission,
         });
-      } catch {
+      } catch (error) {
+        if (cancelled) return;
+        if (projectId !== null) throw error;
         setWorkspaceRuntimeStatus({
           configured: false,
           directoryName: "",
@@ -96,8 +104,49 @@ export function ProjectBootstrap() {
       if (cancelled) return;
       await hydrateLocalVault(userId);
       if (cancelled) return;
-      await ensureInitialized();
-      if (!cancelled) setBootstrapState("idle");
+      const session = useAuthStore.getState().session;
+      if (
+        !session ||
+        session.user.id !== userId ||
+        session.workspace.id !== workspaceId
+      )
+        return;
+      const key = projectId ? launchKey(session, projectId) : null;
+      const intent = key ? readLaunch(key) : null;
+      const launch = intent ? describeLaunch(intent) : null;
+      await ensureInitialized(
+        projectId === null
+          ? undefined
+          : {
+              projectId,
+              activeOnly: true,
+              initialCanvas: launch?.node
+                ? () => {
+                    if (cancelled || !launch.node)
+                      throw new Error("已取消初始化");
+                    return buildStarterCanvas(
+                      launch.node,
+                      projectId,
+                      launch.prompt,
+                    );
+                  }
+                : undefined,
+            },
+      );
+      if (!cancelled) {
+        if (
+          key &&
+          intent &&
+          projectId &&
+          useProjectStore.getState().activeProjectId === projectId
+        ) {
+          sessionStorage.removeItem(key);
+          const canvas = useCanvasStore.getState();
+          if (canvas.nodes.some((node) => node.id === projectId))
+            canvas.selectNode(projectId);
+        }
+        setBootstrapState("idle");
+      }
     })()
       .catch(() => {
         if (!cancelled) setBootstrapState("error");
@@ -115,6 +164,7 @@ export function ProjectBootstrap() {
     hydrateFromWorkspace,
     hydrateLocalVault,
     retryCount,
+    projectId,
     setWorkspaceRuntimeStatus,
     userId,
     workspaceId,
@@ -376,8 +426,16 @@ export function ProjectBootstrap() {
           <p className={`mt-2 text-sm leading-6 ${themeClasses.textMuted}`}>
             {bootstrapState === "timed-out"
               ? "初始化等待时间较长，可能是 Cloud 服务暂时没有响应。"
-              : "项目初始化没有完成，可能是 Cloud 服务暂时不可用。"}
+              : projectId !== null
+                ? "请检查网络和项目权限。项目可能已被归档或删除。"
+                : "项目初始化没有完成，可能是 Cloud 服务暂时不可用。"}
           </p>
+          <a
+            href="/#projects"
+            className="mt-5 mr-4 inline-block text-sm underline"
+          >
+            返回我的项目
+          </a>
           <button
             type="button"
             onClick={() => {

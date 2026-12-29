@@ -73,6 +73,11 @@ export interface WorkspaceProjectIndex {
   lastOpenedProjectId: string | null;
 }
 
+export interface ProjectOpenOptions {
+  activeOnly?: boolean;
+  initialCanvas?: () => CanvasSnapshot;
+}
+
 export interface SaveWorkspaceProjectInput {
   project: ProjectRecord;
   activeProjectId?: string | null;
@@ -261,7 +266,10 @@ export interface PlatformBridge {
   loadWorkspaceData: () => Promise<WorkspaceData | null>;
   saveWorkspaceData: (data: WorkspaceData) => Promise<void>;
   listWorkspaceProjects: () => Promise<WorkspaceProjectIndex | null>;
-  loadWorkspaceProject: (projectId: string) => Promise<ProjectRecord | null>;
+  loadWorkspaceProject: (
+    projectId: string,
+    options?: ProjectOpenOptions,
+  ) => Promise<ProjectRecord | null>;
   saveWorkspaceProject: (input: SaveWorkspaceProjectInput) => Promise<void>;
   createProjectCheckpoint: (
     projectId: string,

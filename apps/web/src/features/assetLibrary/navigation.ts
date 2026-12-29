@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { canvasHref } from "@/features/home/homeActions";
 import { useProjectStore } from "@/store/useProjectStore";
 import { useFeedbackStore } from "@/store/useFeedbackStore";
 import { saveBeforeLibraryNavigation } from "./saveBeforeNavigation";
@@ -37,7 +38,9 @@ export async function navigateCanvasPage(page: CanvasPage, replace = false) {
     window.history[replace ? "replaceState" : "pushState"](
       {},
       "",
-      page === "assets" ? "/assets" : "/",
+      page === "assets"
+        ? "/assets"
+        : canvasHref(useProjectStore.getState().activeProjectId),
     );
     useCanvasPage.setState({ page });
   } catch (error) {
@@ -57,6 +60,12 @@ export function handleCanvasPagePopState() {
   const current = useCanvasPage.getState().page;
   if (target === current) return;
   // Keep URL and rendered canvas together until the save has succeeded.
-  window.history.replaceState({}, "", current === "assets" ? "/assets" : "/");
+  window.history.replaceState(
+    {},
+    "",
+    current === "assets"
+      ? "/assets"
+      : canvasHref(useProjectStore.getState().activeProjectId),
+  );
   void navigateCanvasPage(target, true);
 }

@@ -25,8 +25,9 @@ import {
   resetAuthPassword,
   sendRegistrationEmailCode,
 } from "./api";
-import { PublicHome } from "./PublicHome";
-import { FALLBACK_SITE_CONFIG, fetchPublicSiteConfig } from "@/api/siteConfig";
+import { HomePage } from "@/features/home/HomePage";
+import type { HomeAction } from "@/features/home/homeActions";
+import { useHomeSite } from "@/features/home/useHomeSite";
 import { getPublicPageHref } from "@/features/public/publicPages";
 import {
   SESSION_HEARTBEAT_INTERVAL_MS,
@@ -39,6 +40,7 @@ import {
 } from "./loginConflict";
 import { useAuthStore } from "./useAuthStore";
 import {
+  isWorkspaceRoute,
   shouldLoadAuthenticatedApp,
   shouldShowAuthenticatedHome,
 } from "./authenticatedAppLoading";
@@ -143,8 +145,11 @@ export function AuthGate({ children }: AuthGateProps) {
   const [isAuthOpen, setIsAuthOpen] = useState(
     () =>
       window.location.pathname === "/auth/reset-password" ||
-      window.location.pathname === "/auth/login",
+      window.location.pathname === "/auth/login" ||
+      isWorkspaceRoute(window.location.pathname),
   );
+  const [homeAction, setHomeAction] = useState<HomeAction | null>(null);
+  const consumeAction = useCallback(() => setHomeAction(null), []);
   const [identifier, setIdentifier] = useState("");
   const [username, setUsername] = useState("");
   const [email, setEmail] = useState(() => {
@@ -158,15 +163,24 @@ export function AuthGate({ children }: AuthGateProps) {
   const [confirmPassword, setConfirmPassword] = useState("");
   const [emailVerificationCode, setEmailVerificationCode] = useState("");
   const [acceptedTermsAndPrivacy, setAcceptedTermsAndPrivacy] = useState(false);
-  const [registrationSiteConfig, setRegistrationSiteConfig] = useState(
-    FALLBACK_SITE_CONFIG.config,
+  const authenticated = shouldLoadAuthenticatedApp(
+    status,
+    Boolean(session),
+    mode === "reset",
   );
-  const [
-    registrationEmailVerificationRequired,
-    setRegistrationEmailVerificationRequired,
-  ] = useState(
-    FALLBACK_SITE_CONFIG.config.features.registrationEmailVerificationRequired,
-  );
+  const showHome =
+    !authenticated ||
+    Boolean(homeAction) ||
+    shouldShowAuthenticatedHome(
+      status,
+      Boolean(session),
+      mode === "reset",
+      window.location.pathname,
+    );
+  const site = useHomeSite(status !== "checking" && showHome);
+  const registrationSiteConfig = site.config;
+  const { registrationEmailVerificationRequired } =
+    registrationSiteConfig.features;
   const [registrationCodeCooldown, setRegistrationCodeCooldown] = useState(0);
   const [isSendingRegistrationCode, setIsSendingRegistrationCode] =
     useState(false);
@@ -210,10 +224,15 @@ export function AuthGate({ children }: AuthGateProps) {
   };
 
   const closeAuth = useCallback(() => {
+    if (isWorkspaceRoute(window.location.pathname)) {
+      window.location.replace("/");
+      return;
+    }
     if (window.location.pathname.startsWith("/auth/")) {
       window.history.replaceState(null, "", "/");
     }
 
+    setHomeAction(null);
     setIsAuthOpen(false);
     setMode("login");
     setPendingAuthMode(null);
@@ -231,26 +250,32 @@ export function AuthGate({ children }: AuthGateProps) {
 
   useEffect(() => {
     void checkSession();
+    return useAuthStore.subscribe((next, previous) => {
+      if (!previous.session || !isWorkspaceRoute(window.location.pathname))
+        return;
+      if (!next.session) {
+        // Never reuse the previous account's deep link on a subsequent login.
+        window.history.replaceState(null, "", "/");
+      } else if (
+        window.location.pathname === "/canvas" &&
+        (next.session.user.id !== previous.session.user.id ||
+          next.session.workspace.id !== previous.session.workspace.id)
+      ) {
+        window.location.replace("/");
+      }
+    });
   }, [checkSession]);
 
   useEffect(() => {
-    if (!isAuthOpen || mode !== "register") return;
-
-    let active = true;
-    void fetchPublicSiteConfig()
-      .then((site) => {
-        if (active) {
-          setRegistrationSiteConfig(site.config);
-          setRegistrationEmailVerificationRequired(
-            site.config.features.registrationEmailVerificationRequired,
-          );
-        }
-      })
-      .catch(() => undefined);
-    return () => {
-      active = false;
-    };
-  }, [isAuthOpen, mode]);
+    if (
+      mode === "register" &&
+      !registrationSiteConfig.features.registrationEnabled
+    ) {
+      setMode("login");
+      setPendingAuthMode(null);
+      setAuthModalAnimationPhase("settled");
+    }
+  }, [mode, registrationSiteConfig.features.registrationEnabled]);
 
   useEffect(() => {
     if (registrationCodeCooldown <= 0) return;
@@ -284,7 +309,11 @@ export function AuthGate({ children }: AuthGateProps) {
   }, [checkSession]);
 
   useEffect(() => {
-    if (!isAuthOpen) {
+    if (
+      !isAuthOpen ||
+      status === "checking" ||
+      (status === "authenticated" && mode !== "reset")
+    ) {
       return;
     }
 
@@ -302,7 +331,18 @@ export function AuthGate({ children }: AuthGateProps) {
       document.body.style.overflow = previousOverflow;
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, [closeAuth, isAuthOpen, isSubmitting]);
+  }, [closeAuth, isAuthOpen, isSubmitting, status, mode]);
+
+  useEffect(() => {
+    if (status !== "authenticated" || mode === "reset") return;
+    if (window.location.pathname === "/auth/login")
+      window.history.replaceState(null, "", "/");
+    setIsAuthOpen(false);
+    setPassword("");
+    setConfirmPassword("");
+    setEmailVerificationCode("");
+    setLoginConflict(null);
+  }, [status, mode]);
 
   useEffect(() => {
     if (status !== "authenticated" || !session || mode === "reset") {
@@ -566,38 +606,30 @@ export function AuthGate({ children }: AuthGateProps) {
     );
   }
 
-  if (
-    shouldShowAuthenticatedHome(
-      status,
-      Boolean(session),
-      mode === "reset",
-      window.location.pathname,
-    )
-  ) {
-    const enterCanvas = () => window.location.assign("/");
-
-    return (
-      <PublicHome
-        authenticated
-        onEnterCanvas={enterCanvas}
-        onLogin={enterCanvas}
-        onRegister={enterCanvas}
-      />
-    );
-  }
-
-  if (shouldLoadAuthenticatedApp(status, Boolean(session), mode === "reset")) {
-    return children;
-  }
-
+  if (!showHome) return children;
   return (
     <>
-      <PublicHome
-        onLogin={() => openAuth("login")}
-        onRegister={() => openAuth("register")}
+      <HomePage
+        site={site}
+        authOpen={isAuthOpen && !authenticated}
+        key={
+          authenticated
+            ? session?.user.id + ":" + session?.workspace.id
+            : "guest"
+        }
+        session={authenticated ? session : null}
+        login={(action) => {
+          if (action && isWorkspaceRoute(window.location.pathname)) {
+            window.history.replaceState(null, "", "/");
+          }
+          setHomeAction(action ?? null);
+          openAuth("login");
+        }}
+        resume={homeAction}
+        consumed={consumeAction}
       />
 
-      {isAuthOpen ? (
+      {isAuthOpen && !authenticated ? (
         <div className="auth-modal-backdrop" role="presentation">
           <section
             className={`auth-modal ${themeClasses.strongPanel}`}
@@ -620,12 +652,7 @@ export function AuthGate({ children }: AuthGateProps) {
             </button>
 
             <div className="auth-modal__header">
-              <img
-                src="/brand/ai-canvas-mark.png"
-                alt=""
-                width="42"
-                height="42"
-              />
+              <img src={site.logoUrl} alt="" width="42" height="42" />
               <div>
                 <h2 id="auth-modal-title">
                   {mode === "login"
@@ -640,7 +667,8 @@ export function AuthGate({ children }: AuthGateProps) {
               </div>
             </div>
 
-            {mode === "login" || mode === "register" ? (
+            {(mode === "login" || mode === "register") &&
+            registrationSiteConfig.features.registrationEnabled ? (
               <div
                 className="auth-mode-switch"
                 data-mode={mode}
@@ -1034,6 +1062,7 @@ export function AuthGate({ children }: AuthGateProps) {
                 <button
                   type="button"
                   onClick={() => {
+                    setHomeAction(null);
                     setMode("forgot");
                     setSubmitError(null);
                     setSubmitMessage(null);

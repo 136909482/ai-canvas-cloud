@@ -8,6 +8,12 @@ export function shouldLoadAuthenticatedApp(
   return status === "authenticated" && hasSession && !isPasswordReset;
 }
 
+export function isWorkspaceRoute(pathname: string) {
+  return ["/canvas", "/assets", "/community"].includes(
+    pathname.replace(/\/+$/, ""),
+  );
+}
+
 export function shouldShowAuthenticatedHome(
   status: AuthStatus,
   hasSession: boolean,
@@ -15,7 +21,7 @@ export function shouldShowAuthenticatedHome(
   pathname: string,
 ) {
   return (
-    pathname.replace(/\/+$/, "") === "/home" &&
+    !isWorkspaceRoute(pathname) &&
     shouldLoadAuthenticatedApp(status, hasSession, isPasswordReset)
   );
 }

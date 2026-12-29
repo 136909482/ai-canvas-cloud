@@ -64,8 +64,9 @@ export const useAuthStore = create<AuthStore>()((set, get) => ({
       try {
         const session = await fetchAuthSession();
         if (
-          get().session?.user.id &&
-          get().session?.user.id !== session.user.id
+          get().session &&
+          (get().session?.user.id !== session.user.id ||
+            get().session?.workspace.id !== session.workspace.id)
         ) {
           clearAuthenticatedRuntime();
         }

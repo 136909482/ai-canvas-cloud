@@ -58,6 +58,7 @@ import type {
   ImportWorkspaceBundleResult,
   PlatformBridge,
   ProjectBundleImportCandidate,
+  ProjectOpenOptions,
   SaveWorkspaceProjectInput,
   WorkflowFile,
   WorkflowImportResult,
@@ -122,6 +123,7 @@ let memoryWorkspaceData: WorkspaceData = {
 let memoryConfig: WorkspaceConfigFile | null = null;
 let memoryTemplates: WorkflowTemplateLibrary | null = null;
 let currentWorkspaceId: string | null = null;
+let sessionGeneration = 0;
 let cloudClientId: string | null = null;
 
 function cloneJson<T>(value: T): T {
@@ -137,11 +139,19 @@ function getWorkspaceStatus(directoryName: string): WorkspaceStatus {
   };
 }
 
+function assertCurrentSession(generation: number) {
+  if (generation !== sessionGeneration) throw new Error("会话已切换");
+}
+
 async function loadWorkspaceStatus() {
+  const generation = sessionGeneration;
   const response = await requestCloudJson<CurrentWorkspaceResponse>(
     "/workspaces/current",
   );
-  setCurrentWorkspace(response.workspace.id);
+  if (currentWorkspaceId !== response.workspace.id) {
+    assertCurrentSession(generation);
+    setCurrentWorkspace(response.workspace.id);
+  }
   return getWorkspaceStatus(response.workspace.name);
 }
 
@@ -160,6 +170,7 @@ function setCurrentWorkspace(workspaceId: string) {
 }
 
 function resetCloudSessionCache() {
+  sessionGeneration++;
   clearWorkspaceAssetUrlCache();
   cloudAssetBlobCache.clear();
   knownProjectSummaries.clear();
@@ -209,10 +220,10 @@ function emptyProjectSnapshot(
 
 async function toProjectRecord(
   summary: ProjectSummary,
-  graph: ProjectGraphResponse,
+  baseline: CanvasSnapshot,
 ): Promise<ProjectRecord> {
   const canvas = hydrateCanvasLocalModelReferences(
-    projectGraphResponseToCanvasSnapshot(graph),
+    cloneJson(baseline),
     (reference) =>
       useSettingsStore.getState().resolveLocalModelReference(reference),
   );
@@ -320,7 +331,12 @@ async function listProjectsByStatus(status: ProjectListStatus) {
   return projects;
 }
 
-async function loadCloudProject(projectId: string) {
+async function loadCloudProject(
+  projectId: string,
+  options?: ProjectOpenOptions,
+) {
+  const generation = sessionGeneration;
+  const checkSession = () => assertCurrentSession(generation);
   const [metadata, graph] = await Promise.all([
     requestCloudJson<ProjectResponse>(
       `/projects/${encodeURIComponent(projectId)}`,
@@ -329,19 +345,54 @@ async function loadCloudProject(projectId: string) {
       `/projects/${encodeURIComponent(projectId)}/graph`,
     ),
   ]);
-  const project = await toProjectRecord(metadata.project, graph);
-  const baselineCanvas = projectGraphResponseToCanvasSnapshot(graph);
-
-  knownProjectSummaries.set(projectId, metadata.project);
-  cloudProjectStates.set(projectId, {
+  checkSession();
+  if (
+    metadata.project.id !== projectId ||
+    graph.projectId !== projectId ||
+    (options?.activeOnly && metadata.project.archivedAt)
+  ) {
+    throw new Error("项目已不可用");
+  }
+  const state: CloudProjectState = {
     summary: metadata.project,
     version: graph.version,
     sequence: graph.sequence,
-    baselineCanvas: cloneJson(baselineCanvas),
+    baselineCanvas: projectGraphResponseToCanvasSnapshot(graph),
     lastManualCheckpointSequence: -1,
     lastPeriodicCheckpointSequence: graph.sequence,
     lastPeriodicCheckpointAt: Date.now(),
-  });
+  };
+  // Only a brand-new empty graph may receive a starter. Never rebase onto another edit.
+  if (
+    options?.initialCanvas &&
+    !metadata.project.archivedAt &&
+    metadata.project.version === 0 &&
+    graph.version === 0 &&
+    graph.sequence === 0 &&
+    !graph.nodes.length &&
+    !graph.edges.length
+  ) {
+    const targetCanvas = await prepareProjectCanvasForCloud(
+      options.initialCanvas(),
+    );
+    checkSession();
+    state.pending = {
+      targetCanvas,
+      request: {
+        baseVersion: graph.version,
+        clientId: "home_" + projectId,
+        batchId: "batch_" + projectId,
+        idempotencyKey: "graph_" + projectId,
+        operations: diffCanvasSnapshots(state.baselineCanvas, targetCanvas),
+      },
+    };
+    await flushPendingGraphSave(projectId, state, false);
+    checkSession();
+  }
+  const project = await toProjectRecord(state.summary, state.baselineCanvas);
+  checkSession();
+  knownProjectSummaries.set(projectId, state.summary);
+  cloudProjectStates.set(projectId, state);
   cacheProjectRecord(project);
   return project;
 }
@@ -464,11 +515,13 @@ async function flushPendingGraphSave(
     return;
   }
 
+  const generation = sessionGeneration;
   try {
     const result = await requestCloudJson<ApplyProjectGraphOperationsResponse>(
       `/projects/${encodeURIComponent(projectId)}/graph`,
       { method: "PATCH", body: JSON.stringify(pending.request) },
     );
+    assertCurrentSession(generation);
     state.version = result.version;
     state.sequence = result.sequence;
     state.baselineCanvas = cloneJson(pending.targetCanvas);
@@ -483,6 +536,7 @@ async function flushPendingGraphSave(
     };
     knownProjectSummaries.set(projectId, state.summary);
   } catch (error) {
+    assertCurrentSession(generation);
     if (
       error instanceof CloudApiError &&
       error.code === "PROJECT_VERSION_CONFLICT"
@@ -774,10 +828,13 @@ export const cloudPlatformBridge: PlatformBridge = {
   },
 
   async listWorkspaceProjects() {
-    const projects = [
-      ...(await listProjectsByStatus("active")),
-      ...(await listProjectsByStatus("archived")),
-    ];
+    const generation = sessionGeneration;
+    const [active, archived] = await Promise.all([
+      listProjectsByStatus("active"),
+      listProjectsByStatus("archived"),
+    ]);
+    assertCurrentSession(generation);
+    const projects = [...active, ...archived];
     knownProjectSummaries.clear();
     for (const project of projects) {
       knownProjectSummaries.set(project.id, project);
@@ -802,8 +859,8 @@ export const cloudPlatformBridge: PlatformBridge = {
     };
   },
 
-  async loadWorkspaceProject(projectId) {
-    return loadCloudProject(projectId);
+  async loadWorkspaceProject(projectId, options) {
+    return loadCloudProject(projectId, options);
   },
 
   async saveWorkspaceProject(input) {

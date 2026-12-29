@@ -58,7 +58,9 @@ npm run dev:admin-api
 
 [`infra/deploy/single-host`](infra/deploy/single-host) 提供面向宝塔单机的简化部署：长期只运行普通应用、后台应用、PostgreSQL 和 Redis 四个容器。默认从 Docker Hub 公共仓库 `hao136909482/ai-canvas-cloud:stable` 拉取程序镜像，服务器不构建源码；国内服务器可配置 Docker 镜像加速。无法访问公共仓库时仍可由本地 Docker Desktop 构建并上传离线 tar。`setup.sh` 只用于首次安装；以后更新部署文件并运行 `deploy.sh` 即可拉取更新，不得覆盖服务器的 `secrets/`、`backups/` 或 Docker volumes。正式运营前需要把旧开发迁移链替换为当前空库基线时，使用 `sudo bash reset-prelaunch.sh --confirm-empty-database` 一次完成最终备份、精确删除 PostgreSQL volume、重新部署和 Admin 引导；该命令不得在正式运营后使用。单机首次安装、镜像发布、离线兜底、更新、备份和故障处理见 [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md#单机-docker-生产部署)。
 
-普通站点的公开首页、登录、注册、密码重置、帮助和法律页面只加载认证与基础界面。会话确认已登录后才动态下载画布、工具栏、项目管理、编辑器、任务运行器、React Flow 和全景预览；Chunk 加载失败会显示刷新恢复界面。`npm run build` 会检查 `apps/web/dist/index.html` 没有 preload 登录后、工具栏、React Flow、编辑器、Three.js 或全景 Chunk，并要求匿名入口实际引用的 JS/CSS Gzip 总量不超过 200 KiB。
+普通站点的 `/` 和 `/home` 共用首页，普通登录成功后停留在首页。游客可以浏览精选灵感、预览大图和提示词。登录后可以在首页查看最近项目或展开完整项目列表。点开项目才进入指定画布，点快捷工具会新建独立项目并放好对应节点，生成由用户手动触发。首页主题与画布偏好独立。
+
+首页、登录、注册、密码重置、帮助和法律页面只加载基础界面及所需的公开内容。进入 `/canvas` 或 `/assets` 且会话有效时才动态下载画布、工具栏、项目管理、编辑器、任务运行器、React Flow 和全景预览。登录后的 `/community` 使用独立入口。Chunk 加载失败会显示刷新恢复界面。`npm run build` 会检查 `apps/web/dist/index.html` 没有 preload 登录后、工具栏、React Flow、编辑器、Three.js 或全景 Chunk，并要求匿名入口实际引用的 JS/CSS Gzip 总量不超过 200 KiB。
 
 静态站点对 `index.html` 和 SPA 回退 HTML 返回 `Cache-Control: no-store`，对带 Hash 的 `/assets/*` 返回 `public, max-age=31536000, immutable`。EdgeOne 应遵循源站缓存头，不得用短缓存规则覆盖 `/assets/*`。单机 `deploy.sh` 在普通站点和 Admin 存活检查通过后，从 release 容器读取两套构建目录，经 `WEB_PUBLIC_URL` 和 `ADMIN_WEB_PUBLIC_URL` 预热 HTML 与全部静态资源；个别预热失败只警告并汇总，不回滚已健康版本，也不需要腾讯云密钥或 EdgeOne 管理 API。
 

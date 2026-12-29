@@ -27,6 +27,7 @@ import type {
   CommitProjectBundleImportResult,
   ProjectBundleImportCandidate,
   ProjectImportResolution,
+  ProjectOpenOptions,
 } from "@/platform/types";
 import { useHistoryStore } from "@/store/useHistoryStore";
 import { reportDiagnostic } from "@/store/useDiagnosticsStore";
@@ -61,6 +62,10 @@ export interface ProjectPersistenceConflict {
   occurredAt: number;
 }
 
+interface ProjectTarget extends ProjectOpenOptions {
+  projectId: string;
+}
+
 interface ProjectStore {
   projects: ProjectRecord[];
   activeProjectId: string | null;
@@ -74,7 +79,7 @@ interface ProjectStore {
   hasHydrated: boolean;
   isReady: boolean;
   resetForSession: () => void;
-  ensureInitialized: () => Promise<void>;
+  ensureInitialized: (target?: ProjectTarget) => Promise<void>;
   syncActiveWorkingSnapshot: () => void;
   reloadFromWorkspace: () => Promise<void>;
   resolveActiveProjectAssetUrls: () => Promise<void>;
@@ -140,14 +145,20 @@ async function persistWorkspaceProjectIfConfigured(
   }
 }
 
-async function loadWorkspaceProjectForStore(projectId: string) {
+async function loadWorkspaceProjectForStore(
+  projectId: string,
+  options?: ProjectOpenOptions,
+) {
   if (!isStorageConfigured()) {
     return null;
   }
 
   const project = await platformBridge
-    .loadWorkspaceProject(projectId)
-    .catch(() => null);
+    .loadWorkspaceProject(projectId, options)
+    .catch((error) => {
+      if (options?.activeOnly) throw error;
+      return null;
+    });
   return project
     ? cloneLoadedProjectRecord(parseProjectRecordSnapshots(project))
     : null;
@@ -228,20 +239,39 @@ function setProjectPersistenceError(
 }
 
 export const useProjectStore = create<ProjectStore>()((set, get) => {
-  const hydrateProjectsFromWorkspace = async () => {
+  const hydrateProjectsFromWorkspace = async (target?: ProjectTarget) => {
+    const generation = projectSaveSession;
     set({ isReady: false });
 
     const workspaceProjectIndex = await platformBridge
       .listWorkspaceProjects()
-      .catch(() => null);
+      .catch((error) => {
+        if (target) throw error;
+        return null;
+      });
+    if (generation !== projectSaveSession) return;
+    if (
+      target &&
+      !workspaceProjectIndex?.projects.some(
+        (p) => p.id === target.projectId && !p.archivedAt,
+      )
+    ) {
+      throw new Error("项目已归档、已删除或无权访问。");
+    }
 
     if (workspaceProjectIndex?.projects.length) {
-      const fallbackProjectSummary = getFallbackProjectSummary(
-        workspaceProjectIndex,
-      );
-      const loadedFallbackProject = fallbackProjectSummary
-        ? await loadWorkspaceProjectForStore(fallbackProjectSummary.id)
+      const projectId =
+        target?.projectId ??
+        getFallbackProjectSummary(workspaceProjectIndex)?.id;
+      const loadedFallbackProject = projectId
+        ? await loadWorkspaceProjectForStore(projectId, target)
         : null;
+      if (generation !== projectSaveSession) return;
+      if (
+        target &&
+        (!loadedFallbackProject || loadedFallbackProject.archivedAt)
+      )
+        throw new Error("无法打开指定项目");
 
       if (loadedFallbackProject) {
         const now = Date.now();
@@ -277,12 +307,14 @@ export const useProjectStore = create<ProjectStore>()((set, get) => {
           openedProject.workingSnapshot,
           openedProject.id,
         );
+        if (generation !== projectSaveSession) return;
         set({ isReady: true });
 
-        void persistWorkspaceProjectIfConfigured(openedProject, {
-          activeProjectId: openedProject.id,
-          lastOpenedProjectId: openedProject.id,
-        });
+        if (!target)
+          void persistWorkspaceProjectIfConfigured(openedProject, {
+            activeProjectId: openedProject.id,
+            lastOpenedProjectId: openedProject.id,
+          });
         return;
       }
     }
@@ -290,6 +322,7 @@ export const useProjectStore = create<ProjectStore>()((set, get) => {
     const workspaceData = await platformBridge
       .loadWorkspaceData()
       .catch(() => null);
+    if (generation !== projectSaveSession) return;
     const initialData = parseWorkspaceDataSnapshots(
       workspaceData ?? {
         projects: [],
@@ -348,6 +381,7 @@ export const useProjectStore = create<ProjectStore>()((set, get) => {
       fallbackProject.workingSnapshot,
       fallbackProject.id,
     );
+    if (generation !== projectSaveSession) return;
     set({ isReady: true });
   };
 
@@ -385,12 +419,12 @@ export const useProjectStore = create<ProjectStore>()((set, get) => {
       });
     },
 
-    ensureInitialized: async () => {
+    ensureInitialized: async (target) => {
       if (get().hasHydrated) {
         return;
       }
 
-      await hydrateProjectsFromWorkspace();
+      await hydrateProjectsFromWorkspace(target);
     },
 
     syncActiveWorkingSnapshot: () => {

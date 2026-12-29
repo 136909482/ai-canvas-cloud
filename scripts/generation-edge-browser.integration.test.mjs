@@ -88,7 +88,7 @@ async function withCanvas(run) {
     await route.fulfill({ json });
   });
   try {
-    await page.goto(browserUrl);
+    await page.goto(new URL("/canvas", browserUrl).href);
     await page.locator(".react-flow").waitFor();
     await run(page);
     assert.deepEqual(errors, []);

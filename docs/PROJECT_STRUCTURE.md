@@ -79,6 +79,7 @@ apps/admin-api --> server/modules/admin
 - `src/api`：固定 Cloud HTTP 客户端，不拼接对象 key 或任意 Provider target。
 - `src/platform/cloud`：项目图基线、version/sequence、diff、资产上传和签名 URL 缓存。
 - `src/features/settings`：Vault、Provider/模型配置、发现、匿名模型绑定，以及 `custom-http-image-v1` Manifest 的严格校验、导入导出和显式保存；自定义 Manifest 与 Key 不得进入普通 React/Zustand 持久化之外的非加密存储。
+- `src/features/home` 负责首页、静态示例、项目摘要列表、创作入口与登录后动作。画布节点构造和初始化由 `ProjectBootstrap`、项目 Store 与 Cloud 平台适配层负责，首页不静态依赖画布运行时。
 - `src/features/public`：帮助中心、问题反馈、用户协议、隐私政策及默认站内路径解析；只读取公开站点配置，不访问认证态或服务端基础设施。
 - `src/features/textGeneration`：文本节点的浏览器 Chat 执行、会话内流式预览、取消与迟到结果保护；仅成功结果通过现有画布 store 和历史事务写回原节点，Provider 调用与运行态不进入 Cloud 项目图。
 - `src/features/generateQueue`：浏览器任务动作、执行、调度、按协议能力注册的 Provider adapter、结果入云和加密快照恢复。`orchestrator.ts` 只负责创建/重试/取消等用户动作，`taskExecution.ts` 负责 Provider 执行与恢复，`taskCanvasState.ts` 负责聚合画布节点状态，`taskQueueSnapshot.ts` 负责纯快照清洗和版本兼容；执行层与动作层共同依赖状态层，不得反向依赖 React 组件。

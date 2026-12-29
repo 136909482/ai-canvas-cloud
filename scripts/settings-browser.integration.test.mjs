@@ -224,7 +224,7 @@ test(
         }
         return route.fulfill({ json: fixture(path, false, false) });
       });
-      await page.goto(url);
+      await page.goto(new URL("/canvas", url).href);
       const trigger = page.getByTestId("notification-center-button");
       const panel = page.getByTestId("notification-center-panel");
       await trigger.click();
@@ -301,7 +301,7 @@ test(
           json: { data: [{ id: "fixture-image" }, { id: "fixture-other" }] },
         });
       });
-      await page.goto(url);
+      await page.goto(new URL("/canvas", url).href);
       await page.locator(".react-flow").waitFor();
       const button = (name) => page.getByRole("button", { name, exact: true });
       const accountButton = button("用户菜单");

@@ -80,7 +80,7 @@ export function CommunityBrowsePage() {
           className="inline-flex items-center gap-2 text-sm text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
         >
           <ArrowLeft className="h-4 w-4" />
-          返回画布
+          返回首页
         </a>
         <h1 className="text-base font-semibold">社区灵感</h1>
         <span className="w-20" />

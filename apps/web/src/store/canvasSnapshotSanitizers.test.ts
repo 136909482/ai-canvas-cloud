@@ -6,6 +6,24 @@ import {
   sanitizeNodeForPersistence,
 } from "./canvasSnapshotSanitizers.ts";
 
+test("an empty cloud generator stays unchanged after null fields were omitted", () => {
+  const node: Node = {
+    id: "starter",
+    type: "generateNode",
+    position: { x: 0, y: 0 },
+    data: { prompt: "test", ratio: "Auto" },
+    selected: false,
+  };
+  assert.deepEqual(sanitizeNodeForPersistence(node), node);
+  assert.equal(
+    sanitizeNodeForPersistence({
+      ...node,
+      data: { imageAsset: { assetId: "asset" }, imageUrl: "blob:preview" },
+    }).data.imageUrl,
+    null,
+  );
+});
+
 function createRefurnishNode(width: number, height: number): Node {
   return {
     id: "refurnish-size",
