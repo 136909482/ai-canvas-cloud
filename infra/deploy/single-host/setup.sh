@@ -187,5 +187,5 @@ compose() {
 }
 
 printf '%s\n' 'Create the first super_admin account now.'
-compose --profile release run --rm release node scripts/bootstrap-admin.mjs
+compose exec admin node scripts/bootstrap-admin.mjs
 printf '%s\n' 'Setup complete. Configure OSS in the Admin site, then configure the two Baota sites to proxy to 127.0.0.1:8080 and 127.0.0.1:8081.'

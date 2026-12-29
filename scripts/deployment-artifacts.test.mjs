@@ -290,7 +290,10 @@ test("single-host production uses one image, two application containers, and pri
     singleHostSetup,
     /ADMIN_BETTER_AUTH_SECRET="\$\(random_hex 32\)"/,
   );
-  assert.match(singleHostSetup, /bootstrap-admin\.mjs/);
+  // Only the running admin service has the complete system update configuration.
+  const bootstrapAdmin =
+    /^compose exec admin node scripts\/bootstrap-admin\.mjs$/m;
+  assert.match(singleHostSetup, bootstrapAdmin);
   assert.match(singleHostSetup, /Missing local image archive/);
   assert.match(singleHostSetup, /APP_IMAGE_SOURCE.*registry/);
   assert.match(singleHostSetup, /APP_REPOSITORY=\$\{APP_REPOSITORY\}/);
@@ -354,7 +357,7 @@ test("single-host production uses one image, two application containers, and pri
     singleHostPrelaunchReset.indexOf('docker volume rm "$POSTGRES_VOLUME"') <
       singleHostPrelaunchReset.indexOf('bash "$SCRIPT_DIR/deploy.sh"'),
   );
-  assert.match(singleHostPrelaunchReset, /bootstrap-admin\.mjs/);
+  assert.match(singleHostPrelaunchReset, bootstrapAdmin);
   assert.doesNotMatch(
     singleHostPrelaunchReset,
     /docker volume prune|compose down -v|single-host-redis.*volume rm/,
