@@ -6,8 +6,8 @@ umask 077
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 UPDATE_DIR="$SCRIPT_DIR/secrets/update"
 REQUEST_FILE="$UPDATE_DIR/request"
-STATUS_FILE="$UPDATE_DIR/status.env"
-LOCK_FILE="$UPDATE_DIR/worker.lock"
+STATUS_FILE="$SCRIPT_DIR/secrets/update-state/status.env"
+LOCK_FILE="$SCRIPT_DIR/secrets/worker.lock"
 
 write_status() {
   local state="$1"
@@ -37,22 +37,27 @@ install -d -m 0770 -o root -g 1000 "$UPDATE_DIR"
 exec 9>"$LOCK_FILE"
 flock -n 9 || exit 0
 
-[[ -f "$REQUEST_FILE" ]] || exit 0
-REQUEST_ID="$(tr -d '\r\n' <"$REQUEST_FILE")"
-if [[ ! "$REQUEST_ID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; then
+[[ -f "$REQUEST_FILE" && ! -L "$REQUEST_FILE" ]] || exit 0
+REQUEST="$(head -c 160 "$REQUEST_FILE")"
+if [[ ! "$REQUEST" =~ ^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\ (update|rollback)\ (sha256:[0-9a-f]{64})$ ]]; then
   rm -f "$REQUEST_FILE"
   write_status failed "" "" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "Invalid update request"
   exit 1
 fi
-
+export REQUEST_ID="${BASH_REMATCH[1]}"
+ACTION="${BASH_REMATCH[2]}"
+export TARGET_DIGEST="${BASH_REMATCH[3]}"
 STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 write_status running "$REQUEST_ID" "$STARTED_AT" "" "Update running"
-rm -f "$REQUEST_FILE"
-
-if bash "$SCRIPT_DIR/deploy.sh"; then
-  write_status succeeded "$REQUEST_ID" "$STARTED_AT" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "Update completed"
+exit_code=0
+if bash "$SCRIPT_DIR/deploy.sh" "$ACTION"; then
+  result=succeeded
 else
   exit_code=$?
-  write_status failed "$REQUEST_ID" "$STARTED_AT" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "Update failed"
-  exit "$exit_code"
+  result=failed
 fi
+FINISHED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+python3 "$SCRIPT_DIR/release_manager.py" record "$ACTION" "$result" "$STARTED_AT" "$FINISHED_AT"
+write_status "$result" "$REQUEST_ID" "$STARTED_AT" "$FINISHED_AT" "Update $result"
+rm -f "$REQUEST_FILE"
+exit "$exit_code"

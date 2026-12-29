@@ -49,6 +49,18 @@ export const ADMIN_ROUTE_INVENTORY = [
     group: "system",
   },
   {
+    method: "GET",
+    path: "/admin/v1/system-update/history",
+    operationId: "getAdminSystemUpdateHistory",
+    group: "system",
+  },
+  {
+    method: "POST",
+    path: "/admin/v1/system-update/rollback",
+    operationId: "rollbackAdminSystemUpdate",
+    group: "system",
+  },
+  {
     method: "POST",
     path: "/admin/v1/system-update",
     operationId: "requestAdminSystemUpdate",

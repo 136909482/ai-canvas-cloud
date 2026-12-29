@@ -83,6 +83,7 @@ const systemUpdateService = serviceProxy<SystemUpdateService>({
     message: null,
     checkedAt: new Date().toISOString(),
   }),
+  history: async () => ({ items: [] }),
   requestUpdate: async () => ({
     accepted: true,
     requestId: "00000000-0000-4000-8000-000000000001",
@@ -251,7 +252,8 @@ test("Admin Fastify registers and serves the complete route inventory", async ()
           route.operationId === "createAdminOfficialModel" ||
           route.operationId === "createAdminRedemptionBatch"
           ? 201
-          : route.operationId === "requestAdminSystemUpdate"
+          : route.operationId === "requestAdminSystemUpdate" ||
+              route.operationId === "rollbackAdminSystemUpdate"
             ? 202
             : 200,
         `${route.method} ${route.path}: ${response.text}`,

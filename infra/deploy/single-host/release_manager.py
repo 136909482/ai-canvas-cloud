@@ -1,4 +1,5 @@
 """Host-side release switcher. Only deploy.sh invokes this under the deployment lock."""
+from datetime import datetime
 import hashlib
 import json
 import os
@@ -232,7 +233,12 @@ def deploy(action, image, digest):
         else:
             force_full = True
     phase("verify")
+    if state.get("requestId") and state["requestId"] == os.environ.get("REQUEST_ID"):
+        phase("complete")
+        return
     if action == "rollback":
+        if not old or old["digest"] != os.environ.get("TARGET_DIGEST"):
+            raise ValueError("Installed release changed")
         candidate = state.get("previous")
         if not candidate or not compatible(old, candidate) or force_full:
             raise RuntimeError("No compatible rollback")
@@ -265,7 +271,7 @@ def deploy(action, image, digest):
         previous = old if static and old["modules"] != candidate["modules"] else None
         if static and not previous:
             previous = state.get("previous")
-        state = {"current": candidate, "previous": previous,
+        state = {"current": candidate, "previous": previous, "requestId": os.environ.get("REQUEST_ID"),
                  "backendImage": state["backendImage"] if static else image}
         save(state_path, state)
     except BaseException:
@@ -283,5 +289,23 @@ def deploy(action, image, digest):
         print("Post-deploy maintenance warning:", type(error).__name__, file=sys.stderr)
 
 
+def record(action, result, started, finished):
+    request = os.environ["REQUEST_ID"]
+    progress = read(STATE / "phase.json", {})
+    current = read(STATE / "installed.json", {}).get("current", {})
+    parse = lambda text: datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ")
+    entry = {"requestId": request, "action": action, "state": result,
+             "startedAt": started, "finishedAt": finished,
+             "durationSeconds": int((parse(finished) - parse(started)).total_seconds()),
+             "phase": progress["phase"] if progress.get("requestId") == request else "download",
+             "digest": current.get("digest") if result == "succeeded" else os.environ["TARGET_DIGEST"]}
+    path = STATE / "history.json"
+    items = [item for item in read(path, []) if item["requestId"] != request]
+    save(path, [entry] + items[:29])
+
+
 if __name__ == "__main__":
-    deploy(*sys.argv[1:])
+    if sys.argv[1] == "record":
+        record(*sys.argv[2:])
+    else:
+        deploy(*sys.argv[1:])

@@ -132,6 +132,39 @@ export function registerAdminSystemRoutes(
       ),
   );
 
+  app.get(
+    "/admin/v1/system-update/history",
+    {
+      schema: {
+        operationId: adminOperation("getAdminSystemUpdateHistory"),
+        tags: ["system"],
+        response: updateResponses,
+      },
+    },
+    async (request) =>
+      options.systemUpdateService.history(
+        adminRequestContext(request, options.config),
+      ),
+  );
+  app.post(
+    "/admin/v1/system-update/rollback",
+    {
+      schema: {
+        operationId: adminOperation("rollbackAdminSystemUpdate"),
+        tags: ["system"],
+        response: updateResponses,
+      },
+    },
+    async (request, reply) =>
+      reply
+        .code(202)
+        .send(
+          await options.systemUpdateService.requestUpdate(
+            adminRequestContext(request, options.config),
+            true,
+          ),
+        ),
+  );
   app.post(
     "/admin/v1/system-update",
     {

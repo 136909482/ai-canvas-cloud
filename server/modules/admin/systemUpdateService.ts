@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { link, mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type {
   SystemUpdateRequestResponse,
+  SystemUpdateRecord,
+  SystemRelease,
   SystemUpdateState,
   SystemUpdateStatusResponse,
 } from "@ai-canvas-cloud/contracts";
@@ -35,8 +37,12 @@ interface SystemUpdateServiceOptions {
 
 export interface SystemUpdateService {
   getStatus(context: AdminRequestContext): Promise<SystemUpdateStatusResponse>;
+  history(
+    context: AdminRequestContext,
+  ): Promise<{ items: SystemUpdateRecord[] }>;
   requestUpdate(
     context: AdminRequestContext,
+    rollback?: boolean,
   ): Promise<SystemUpdateRequestResponse>;
 }
 
@@ -197,55 +203,73 @@ export function createSystemUpdateService(
     return body.digest;
   }
 
-  async function localStatus() {
-    if (!directory) return parseStatusFile("");
+  async function readOptional(path: string) {
+    if (!directory) return "";
     try {
-      const requestId = (
-        await readFile(join(directory, "request"), "utf8")
-      ).trim();
-      if (REQUEST_ID_PATTERN.test(requestId)) {
-        return {
-          state: "queued" as const,
-          requestId,
-          startedAt: null,
-          finishedAt: null,
-          message: "Update queued",
-        };
-      }
+      return await readFile(join(directory, path), "utf8");
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    }
-    try {
-      return parseStatusFile(
-        await readFile(join(directory, "status.env"), "utf8"),
-      );
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-        return parseStatusFile("");
-      }
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
       throw error;
     }
   }
 
-  async function getStatus(context: AdminRequestContext) {
+  async function readState<T>(file: string): Promise<T | null> {
+    const data = await readOptional("state/" + file + ".json");
+    return data ? (JSON.parse(data) as T) : null;
+  }
+
+  async function localStatus() {
+    const requestId = (await readOptional("request")).trim().split(" ")[0];
+    const status = parseStatusFile(
+      (await readOptional("state/status.env")) ||
+        (await readOptional("status.env")),
+    );
+    if (REQUEST_ID_PATTERN.test(requestId) && requestId !== status.requestId) {
+      return { ...parseStatusFile(""), state: "queued" as const, requestId };
+    }
+    return status;
+  }
+
+  async function getStatus(context: AdminRequestContext, offline = false) {
     await requireAccess(context);
     const checkedAt = now().toISOString();
     if (!enabled) return unavailableStatus(checkedAt);
     try {
-      const [latest, status] = await Promise.all([
-        latestDigest(),
+      const [status, installed, candidate, progress] = await Promise.all([
         localStatus(),
+        readState<{ current: SystemRelease; previous: SystemRelease | null }>(
+          "installed",
+        ),
+        readState<SystemRelease>("candidate"),
+        readState<{ requestId: string; phase: string }>("phase"),
       ]);
+      const busy = status.state === "queued" || status.state === "running";
+      const latest =
+        offline || busy ? (candidate?.digest ?? null) : await latestDigest();
+      const active = installed?.current.digest ?? currentDigest;
+      const phase =
+        progress?.requestId === status.requestId ? progress?.phase : null;
       return {
-        enabled: true,
         ...status,
-        updateAvailable:
-          status.state !== "queued" &&
-          status.state !== "running" &&
-          latest !== currentDigest,
-        currentDigest,
-        latestDigest: latest,
+        enabled: true,
         checkedAt,
+        currentDigest: active,
+        latestDigest: latest,
+        current: installed?.current ?? null,
+        candidate: candidate?.digest === latest ? candidate : null,
+        phase: busy ? phase || "download" : phase,
+        durationSeconds: status.startedAt
+          ? Math.max(
+              0,
+              Math.round(
+                (Date.parse(status.finishedAt ?? checkedAt) -
+                  Date.parse(status.startedAt)) /
+                  1000,
+              ),
+            )
+          : null,
+        updateAvailable: !busy && !!latest && latest !== active,
+        rollbackAvailable: !busy && !!installed?.previous,
       };
     } catch {
       throw new AdminAccessError(
@@ -258,9 +282,18 @@ export function createSystemUpdateService(
 
   return {
     getStatus,
-    async requestUpdate(context) {
+    async history(context) {
+      await requireAccess(context);
+      return {
+        items: ((await readState<SystemUpdateRecord[]>("history")) ?? []).slice(
+          0,
+          30,
+        ),
+      };
+    },
+    async requestUpdate(context, rollback = false) {
       const session = await requireAccess(context);
-      const status = await getStatus(context);
+      const status = await getStatus(context, rollback);
       if (!status.enabled || !directory) {
         throw new AdminAccessError(
           503,
@@ -275,7 +308,7 @@ export function createSystemUpdateService(
           "A system update is already in progress",
         );
       }
-      if (!status.updateAvailable) {
+      if (rollback ? !status.rollbackAvailable : !status.updateAvailable) {
         throw new AdminAccessError(
           409,
           "SYSTEM_UPDATE_UNAVAILABLE",
@@ -286,12 +319,20 @@ export function createSystemUpdateService(
       const requestId = randomUUID();
       await mkdir(directory, { recursive: true, mode: 0o770 });
       const requestPath = join(directory, "request");
+      const temporary = join(directory, "." + requestId);
+      const command = rollback ? "rollback" : "update";
+      const target = rollback ? status.currentDigest : status.latestDigest;
       try {
-        await writeFile(requestPath, `${requestId}\n`, {
-          encoding: "utf8",
-          mode: 0o640,
-          flag: "wx",
-        });
+        await writeFile(
+          temporary,
+          [requestId, command, target].join(" ") + "\n",
+          {
+            encoding: "utf8",
+            mode: 0o640,
+            flag: "wx",
+          },
+        );
+        await link(temporary, requestPath);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === "EEXIST") {
           throw new AdminAccessError(
@@ -301,17 +342,19 @@ export function createSystemUpdateService(
           );
         }
         throw error;
+      } finally {
+        await unlink(temporary).catch(() => {});
       }
       await options.adminService.appendAuditEvent({
         actor: session.admin,
-        action: "system_update.request",
+        action: rollback ? "system_update.rollback" : "system_update.request",
         targetType: "deployment",
         targetId: requestId,
         result: "success",
         requestId: context.requestId,
         ipAddress: context.ipAddress,
         userAgent: context.userAgent,
-        after: { requestId, targetDigest: status.latestDigest },
+        after: { requestId, command, expectedDigest: target },
       });
       return { accepted: true, requestId, state: "queued" };
     },
@@ -325,6 +368,10 @@ export function createUnavailableSystemUpdateService(
     async getStatus(context) {
       await adminService.requirePermission(context, "system_update.write");
       return unavailableStatus(new Date().toISOString());
+    },
+    async history(context) {
+      await adminService.requirePermission(context, "system_update.write");
+      return { items: [] };
     },
     async requestUpdate(context) {
       await adminService.requirePermission(context, "system_update.write");

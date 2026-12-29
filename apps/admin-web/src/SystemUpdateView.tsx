@@ -1,5 +1,9 @@
 import { useEffect, useState } from "react";
-import type { SystemUpdateStatusResponse } from "@ai-canvas-cloud/contracts";
+import type {
+  SystemUpdateStatusResponse,
+  SystemUpdateRecord,
+  SystemRelease,
+} from "@ai-canvas-cloud/contracts";
 import {
   Alert,
   Button,
@@ -9,6 +13,7 @@ import {
   Modal,
   Skeleton,
   Tag,
+  Table,
   Typography,
 } from "antd";
 import { PageContainer, ProCard } from "@ant-design/pro-components";
@@ -47,7 +52,31 @@ function statusColor(state: SystemUpdateStatusResponse["state"]) {
   return "default";
 }
 
+const modules = {
+  web: "普通网站",
+  "admin-web": "管理后台",
+  backend: "后端服务",
+  database: "数据库",
+};
+type ModuleKey = keyof typeof modules;
+const keys = Object.keys(modules) as ModuleKey[];
+const stages: Record<string, string> = {
+  download: "拉取镜像",
+  verify: "校验文件",
+  deploy: "备份和部署",
+  switch: "切换版本",
+  health: "检查站点",
+  complete: "完成",
+};
+function version(release: SystemRelease | null | undefined, key: ModuleKey) {
+  if (!release) return "—";
+  return key === "database"
+    ? release.migration
+    : release.version + " · " + release.modules[key].slice(0, 8);
+}
+
 export function SystemUpdateView() {
+  const [history, setHistory] = useState<SystemUpdateRecord[]>([]);
   const { md } = Grid.useBreakpoint();
   const [status, setStatus] = useState<SystemUpdateStatusResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -59,6 +88,8 @@ export function SystemUpdateView() {
     try {
       const next = await adminApi.systemUpdate();
       setStatus(next);
+      if (next.enabled && next.state !== "queued" && next.state !== "running")
+        setHistory((await adminApi.systemUpdateHistory()).items);
       setError(null);
     } catch (cause) {
       setError(errorMessage(cause));
@@ -77,18 +108,34 @@ export function SystemUpdateView() {
     return () => window.clearInterval(timer);
   }, [status?.state]);
 
-  function requestUpdate() {
+  const changed = keys.filter(
+    (key) =>
+      status?.candidate &&
+      status.candidate.modules[key] !== status.current?.modules[key],
+  );
+  const impact = !status?.candidate
+    ? "等待服务器核对版本清单，更新时可能短暂断开。"
+    : changed.includes("backend") || changed.includes("database")
+      ? "需要备份数据库并重新启动应用，后台会自动恢复进度。"
+      : changed.length
+        ? "仅切换前端资源，刷新页面后生效。"
+        : "模块内容一致。";
+  function requestUpdate(rollback = false) {
     Modal.confirm({
-      title: "确认更新系统",
-      content: "更新期间管理后台会短暂断开，服务恢复后页面将继续显示结果。",
-      okText: "开始更新",
+      title: rollback ? "回退前端版本" : "确认更新系统",
+      content: rollback
+        ? "将前端恢复到上一个兼容版本，刷新页面后生效。"
+        : impact,
+      okText: rollback ? "确认回退" : "开始更新",
       cancelText: "取消",
       centered: true,
       async onOk() {
         setRequesting(true);
         setError(null);
         try {
-          const result = await adminApi.requestSystemUpdate();
+          const result = rollback
+            ? await adminApi.rollbackSystemUpdate()
+            : await adminApi.requestSystemUpdate();
           setStatus((current) =>
             current
               ? {
@@ -166,7 +213,10 @@ export function SystemUpdateView() {
                 message={summary}
                 description={
                   busy
-                    ? "正在自动刷新发布进度，更新期间服务可能短暂断开。"
+                    ? (stages[status.phase ?? ""] ?? "等待执行") +
+                      " · " +
+                      (status.durationSeconds ?? 0) +
+                      " 秒"
                     : `上次检查于 ${formatDateTime(status.checkedAt)}`
                 }
               />
@@ -178,7 +228,55 @@ export function SystemUpdateView() {
                   {digest(status.latestDigest)}
                 </Descriptions.Item>
               </Descriptions>
-              <Flex justify="end">
+              <Table
+                rowKey="key"
+                pagination={false}
+                size="small"
+                scroll={{ x: 480 }}
+                dataSource={keys.map((key) => ({
+                  key,
+                  name: modules[key],
+                  current: version(status.current, key),
+                  next: version(status.candidate, key),
+                }))}
+                columns={[
+                  { title: "模块", dataIndex: "name" },
+                  { title: "当前版本", dataIndex: "current" },
+                  { title: "候选版本", dataIndex: "next" },
+                  {
+                    title: "变更",
+                    render: (_, row) =>
+                      status.candidate ? (
+                        changed.includes(row.key) ? (
+                          <Tag color="blue">待更新</Tag>
+                        ) : (
+                          "一致"
+                        )
+                      ) : (
+                        "待核对"
+                      ),
+                  },
+                ]}
+              />
+              {status.candidate && (
+                <Typography.Text>
+                  {status.candidate.commit.slice(0, 12)} ·{" "}
+                  {formatDateTime(status.candidate.publishedAt)} ·{" "}
+                  {status.candidate.note}
+                </Typography.Text>
+              )}
+              {status.updateAvailable && (
+                <Typography.Text type="secondary">{impact}</Typography.Text>
+              )}
+              <Flex justify="end" gap={8} wrap>
+                {status.rollbackAvailable && (
+                  <Button
+                    disabled={busy || requesting || loading}
+                    onClick={() => requestUpdate(true)}
+                  >
+                    回退前端
+                  </Button>
+                )}
                 <Button
                   type="primary"
                   icon={<DownloadOutlined />}
@@ -190,9 +288,9 @@ export function SystemUpdateView() {
                     !!error
                   }
                   loading={requesting}
-                  onClick={requestUpdate}
+                  onClick={() => requestUpdate()}
                 >
-                  拉取并更新
+                  {status.state === "failed" ? "重试更新" : "一键更新"}
                 </Button>
               </Flex>
             </Flex>
@@ -231,6 +329,46 @@ export function SystemUpdateView() {
               <Typography.Text type="secondary">暂无更新记录</Typography.Text>
             )}
           </ProCard>
+          {history.length > 0 && (
+            <ProCard title="更新历史">
+              <Table
+                rowKey="requestId"
+                size="small"
+                scroll={{ x: 580 }}
+                pagination={{ pageSize: 6, hideOnSinglePage: true }}
+                dataSource={history}
+                columns={[
+                  {
+                    title: "时间",
+                    render: (_, item) => formatDateTime(item.finishedAt),
+                  },
+                  {
+                    title: "操作",
+                    render: (_, item) =>
+                      item.action === "rollback" ? "回退" : "更新",
+                  },
+                  {
+                    title: "镜像摘要",
+                    render: (_, item) => item.digest.slice(7, 19),
+                  },
+                  {
+                    title: "耗时",
+                    render: (_, item) => item.durationSeconds + " 秒",
+                  },
+                  {
+                    title: "结果",
+                    render: (_, item) => (
+                      <Tag color={statusColor(item.state)}>
+                        {item.state === "succeeded"
+                          ? "成功"
+                          : (stages[item.phase] ?? "更新") + "失败"}
+                      </Tag>
+                    ),
+                  },
+                ]}
+              />
+            </ProCard>
+          )}
         </Flex>
       ) : (
         loading && (

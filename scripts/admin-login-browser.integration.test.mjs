@@ -80,6 +80,34 @@ test(
           case "/admin/v1/auth/logout":
             authenticated = false;
             return respond({ success: true });
+          case "/admin/v1/system-update/history":
+            return respond({ items: [] });
+          case "/admin/v1/system-update": {
+            const current = {
+              version: "0.3.0",
+              commit: "abc123",
+              publishedAt: "2026-09-01T00:00:00Z",
+              migration: "0058",
+              modules: {
+                web: "version1",
+                "admin-web": "admin",
+                database: "db",
+                backend: "backend",
+              },
+            };
+            return respond({
+              current,
+              candidate: {
+                ...current,
+                modules: { ...current.modules, web: "version2" },
+              },
+              state: "idle",
+              enabled: true,
+              updateAvailable: true,
+              rollbackAvailable: true,
+              checkedAt: current.publishedAt,
+            });
+          }
           case "/admin/v1/audit-events":
             return respond({
               items: searchParams.has("action")
@@ -144,6 +172,20 @@ test(
       await page.getByRole("button", { name: /^查\s*询$/ }).click();
       await filtered;
       await page.getByText("没有符合条件的审计事件").waitFor();
+      await page.goto(url + "/#/updates");
+      await page.getByText("普通网站", { exact: true }).waitFor();
+      await page.getByRole("button", { name: "一键更新" }).click();
+      await page
+        .getByRole("dialog")
+        .getByText(/仅切换前端资源/)
+        .waitFor();
+      await page.keyboard.press("Escape");
+      await page.getByRole("button", { name: "回退前端" }).click();
+      await page
+        .getByRole("dialog")
+        .getByText(/上一个兼容版本/)
+        .waitFor();
+      await page.keyboard.press("Escape");
       await page.getByRole("button", { name: "管理员菜单" }).click();
       await page.getByRole("menuitem", { name: "退出登录" }).click();
       await page.getByRole("heading", { name: "管理员登录" }).waitFor();

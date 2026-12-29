@@ -44,6 +44,7 @@ import type {
   AdminCommunityUserVisibilityResponse,
   CommunityPostResponse,
   SystemUpdateRequestResponse,
+  SystemUpdateRecord,
   SystemUpdateStatusResponse,
   AdminCreateOfficialProviderRequest,
   AdminDeleteOfficialModelRequest,
@@ -222,6 +223,16 @@ export const adminApi = {
   },
   systemUpdate() {
     return request<SystemUpdateStatusResponse>("/admin/v1/system-update");
+  },
+  systemUpdateHistory() {
+    return request<{ items: SystemUpdateRecord[] }>(
+      "/admin/v1/system-update/history",
+    );
+  },
+  rollbackSystemUpdate() {
+    return post<SystemUpdateRequestResponse>(
+      "/admin/v1/system-update/rollback",
+    );
   },
   requestSystemUpdate() {
     return post<SystemUpdateRequestResponse>("/admin/v1/system-update");

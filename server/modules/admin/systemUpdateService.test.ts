@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -62,7 +62,7 @@ test("system update checks a fixed Docker Hub tag and queues one host request", 
     assert.match(queued.requestId, /^[0-9a-f-]{36}$/);
     assert.equal(
       (await readFile(join(directory, "request"), "utf8")).trim(),
-      queued.requestId,
+      [queued.requestId, "update", latestDigest].join(" "),
     );
     const queuedStatus = await service.getStatus(context);
     assert.equal(queuedStatus.state, "queued");
@@ -156,6 +156,56 @@ test("system update rejects a registry authentication redirect", async () => {
       () => service.getStatus(context),
       (error: { code?: string }) => error.code === "SYSTEM_UPDATE_CHECK_FAILED",
     );
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("installed frontend digest controls status and rollback stays available offline", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "canvas-rollback-"));
+  const audit: unknown[] = [];
+  try {
+    const state = join(directory, "state");
+    await mkdir(state);
+    await writeFile(
+      join(state, "installed.json"),
+      JSON.stringify({
+        current: { digest: latestDigest },
+        previous: { digest: currentDigest },
+      }),
+    );
+    await writeFile(
+      join(state, "history.json"),
+      JSON.stringify(
+        Array.from({ length: 35 }, (_, n) => ({ requestId: String(n) })),
+      ),
+    );
+    let offline = false;
+    const service = createSystemUpdateService({
+      adminService: adminService(audit),
+      directory,
+      repository: "example/cloud",
+      currentImage: "example/cloud@" + currentDigest,
+      fetch: async () => {
+        if (offline) throw new Error("offline");
+        return Response.json({ digest: latestDigest });
+      },
+    });
+    const status = await service.getStatus(context);
+    assert.equal(status.currentDigest, latestDigest);
+    assert.equal(status.updateAvailable, false);
+    assert.equal(status.rollbackAvailable, true);
+    assert.equal((await service.history(context)).items.length, 30);
+    offline = true;
+    const queued = await service.requestUpdate(context, true);
+    assert.equal(
+      (await readFile(join(directory, "request"), "utf8")).trim(),
+      [queued.requestId, "rollback", latestDigest].join(" "),
+    );
+    await assert.rejects(() => service.requestUpdate(context, true), {
+      code: "SYSTEM_UPDATE_IN_PROGRESS",
+    });
+    assert.equal(audit.length, 1);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

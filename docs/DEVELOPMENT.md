@@ -259,7 +259,7 @@ sudo bash status.sh
 
 `deploy.sh` 与 systemd worker 共用部署锁。宿主机 Python 3.8+ 校验候选镜像内的 `release.json` 和两站文件摘要。每 15 分钟的预取任务仅准备候选信息。后端和迁移摘要一致、运行镜像匹配且健康时，静态目录通过 `releases/{web,admin-web}/current` 原子切换，容器只读挂载各自父目录。保留最近三版和退役后至少七天的旧 Hash 资源。首次安装、离线包及后端变更走完整备份、迁移、角色、运行时配置及容器重建。协议不兼容时先更新宿主机脚本。服务与首页检查通过后，通过独立 systemd 任务预热变化站点 HTML 和新增资源，使用 `journalctl -u 'ai-canvas-prewarm-*'` 查询结果。
 
-registry 模式下，`deploy.sh` 同时安装并启用 `ai-canvas-cloud-update.path`。Admin“系统更新”只比较固定 `SYSTEM_UPDATE_REPOSITORY:stable` 与当前不可变 digest；该检查仓库与实际拉取使用的 `APP_REPOSITORY` 分离，以支持 registry mirror。更新请求写入 `secrets/update/`；Admin 容器只挂载该受限目录，不挂载 Docker Socket。宿主机 root `systemd.path` 触发固定 `update-worker.sh`，worker 校验请求后仅调用同目录 `deploy.sh`，继续执行同一套拉取、备份、迁移和健康检查。更新中 Admin 会短暂断开并在恢复后轮询结果。archive 模式不注入更新配置，界面只显示未启用在线更新。部署目录不得包含空白，服务器必须使用 systemd 并提供 `flock`；不得把 worker 改为接受客户端命令、镜像名或任意脚本路径。
+registry 模式下，`deploy.sh` 同时安装并启用 `ai-canvas-cloud-update.path`。Admin“系统更新”比较固定 `SYSTEM_UPDATE_REPOSITORY:stable` 与宿主机记录的已激活版本；该检查仓库与实际拉取使用的 `APP_REPOSITORY` 分离，以支持 registry mirror。更新请求写入 `secrets/update/`；Admin 容器对请求目录有写权限，不挂载 Docker Socket。宿主机 root `systemd.path` 触发固定 `update-worker.sh`，worker 校验 UUID、固定动作和摘要后调用同目录 `deploy.sh`，更新时重新核对 stable，回退时仅使用本机保留的兼容版本。`secrets/update-state` 以只读方式提供当前版本、候选摘要、阶段和 30 条历史。更新中 Admin 会短暂断开并在恢复后轮询结果。archive 模式不注入更新配置，界面只显示未启用在线更新。部署目录不得包含空白，服务器必须使用 systemd 并提供 `flock`；不得把 worker 改为接受客户端命令、镜像名或任意脚本路径。
 
 发布脚本不会在服务器构建源码，也不会自动回滚 SQL；迁移后的失败保留备份和失败状态，必须按 `DATA_MODEL.md` 的前向修复或隔离恢复流程处理。备份必须复制到另一台设备或独立 OSS Bucket，同机备份不能覆盖整机故障。`status.sh` 分别显示应用是否运行和 PostgreSQL、Redis、OSS 是否全部 ready。正式发布后还应连续请求同一 Hash 资源两次，确认一年 `immutable` 响应头且第二次由 EdgeOne 命中；该项必须在真实域名和真实 EdgeOne 响应头上验收，本地模拟不能代替。
 
