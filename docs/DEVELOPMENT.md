@@ -445,6 +445,10 @@ Fastify JSON parser 必须使用 fatal UTF-8 解码，拒绝重复键、无效 U
 
 `npm run check:fast` 根据 Git 差异选择前端工作区测试，并检查改动文件及类型。共享、配置、未知范围回退到全部单元测试。交付时按验证矩阵执行完整检查。
 
+`npm run build` 并行调度后端和两套 Vite 构建。OpenAPI 输入及输出摘要匹配时复用生成结果。前端按源码、共享包、锁文件、工具链、构建配置、环境和产物摘要匹配 `.tmp/build` 中的缓存。两站都依赖 `apps/web/public`。需要重新执行所有前端构建时移除该缓存目录。
+
+在同一台 Windows 开发机、已有依赖与 TypeScript 缓存下，首次写入两站构建缓存用时 3.23 秒，源码无变化时 0.84 秒，单改普通网站 CSS 时 2.86 秒，管理后台命中缓存。恢复样式后所有 Web 文件摘要与初次构建一致。复测时单独记录 `npm install`、`npm run setup`、`npm run check` 与 `npm run build` 的墙钟时间，区分首次安装、增量构建、Actions 构建及服务器更新。
+
 开发服务：
 
 ```bash

@@ -31,6 +31,7 @@ RUN npm run build -w @ai-canvas-cloud/web
 
 FROM shared-build AS admin-web-build
 COPY apps/admin-web apps/admin-web
+COPY apps/web/public apps/web/public
 RUN npm run build -w @ai-canvas-cloud/admin-web
 
 FROM shared-build AS build

@@ -1,6 +1,12 @@
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 
 async function run(name, args) {
@@ -73,17 +79,80 @@ async function buildBackend() {
   await Promise.all([openApi("api", "public"), openApi("admin-api", "admin")]);
 }
 
+function sourceFiles(directory) {
+  const files = [];
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    if (
+      entry.name === "dist" ||
+      entry.name === "node_modules" ||
+      entry.name.endsWith(".tsbuildinfo")
+    )
+      continue;
+    const path = join(directory, entry.name);
+    if (entry.isDirectory()) files.push(...sourceFiles(path));
+    else if (entry.isFile()) files.push(path);
+  }
+  return files.sort();
+}
+
+async function buildFrontend(app, sharedKey) {
+  const directory = join("apps", app);
+  const output = join(directory, "dist");
+  const stamp = join(".tmp", "build", app + ".sha256");
+  const inputs = sourceFiles(directory);
+  if (app === "admin-web") inputs.push(...sourceFiles("apps/web/public"));
+  const key = sharedKey + hashFiles(inputs);
+  if (
+    existsSync(stamp) &&
+    existsSync(join(output, "index.html")) &&
+    readFileSync(stamp, "utf8") === key + hashFiles(sourceFiles(output))
+  ) {
+    console.log(app, "unchanged (verified cache)");
+    return;
+  }
+  await run(app, [
+    process.env.npm_execpath,
+    "run",
+    "build",
+    "-w",
+    "@ai-canvas-cloud/" + app,
+  ]);
+  mkdirSync(".tmp/build", { recursive: true });
+  writeFileSync(stamp, key + hashFiles(sourceFiles(output)));
+}
+
 const builds = [buildBackend()];
 if (process.argv[2] !== "backend") {
-  for (const app of ["web", "admin-web"])
-    builds.push(
-      run(app, [
-        process.env.npm_execpath,
-        "run",
-        "build",
-        "-w",
-        "@ai-canvas-cloud/" + app,
+  const settings = Object.entries(process.env)
+    .filter(
+      ([name]) =>
+        name.startsWith("VITE_") ||
+        ["NODE_ENV", "BROWSERSLIST", "BROWSERSLIST_ENV"].includes(name),
+    )
+    .sort();
+  const sharedKey = createHash("sha256")
+    .update(
+      JSON.stringify([
+        process.version,
+        process.platform,
+        process.arch,
+        settings,
       ]),
-    );
+    )
+    .update(
+      hashFiles([
+        "package.json",
+        "package-lock.json",
+        "scripts/check-web-entry-bundle.mjs",
+        "scripts/build-workspaces.mjs",
+        ...readdirSync(".")
+          .filter((file) => /^tsconfig.*\.json$/.test(file))
+          .sort(),
+        ...sourceFiles("packages"),
+      ]),
+    )
+    .digest("hex");
+  for (const app of ["web", "admin-web"])
+    builds.push(buildFrontend(app, sharedKey));
 }
 await Promise.all(builds);

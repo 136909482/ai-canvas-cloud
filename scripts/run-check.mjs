@@ -100,6 +100,13 @@ const selectors = frontendOnly
       new Set(affected.map((path) => path.split("/").slice(0, 2).join("/"))),
     )
   : [];
+if (
+  selectors.includes("apps/web") &&
+  !selectors.includes("apps/admin-web") &&
+  affected.some((path) => path.startsWith("apps/web/public/"))
+) {
+  selectors.push("apps/admin-web");
+}
 runNpm(["run", "test:unit", ...(selectors.length ? ["--", ...selectors] : [])]);
 
 if (lintFiles.length > 0) {
