@@ -697,25 +697,21 @@ test(
       });
       await copyExternalImage();
       await page.keyboard.press("Control+v");
-      await page.waitForFunction(async (count) => {
-        const nodes = (
-          await import("/src/store/useCanvasStore.ts")
-        ).useCanvasStore.getState().nodes;
-        return (
-          nodes.length === count + 1 && nodes.at(-1).data.imageAsset?.assetId
-        );
-      }, baselineNodes);
+      const waitForPastedImage = (expectedCount) =>
+        page.waitForFunction(async (count) => {
+          const nodes = (
+            await import("/src/store/useCanvasStore.ts")
+          ).useCanvasStore.getState().nodes;
+          return (
+            nodes.length === count && nodes.at(-1).data.imageAsset?.assetId
+          );
+        }, expectedCount);
+      await waitForPastedImage(baselineNodes + 1);
       // A selected, filled image accepts another external image as a new node.
       await copyExternalImage();
       await page.keyboard.press("Control+v");
-      await page.waitForFunction(
-        async (count) =>
-          (
-            await import("/src/store/useCanvasStore.ts")
-          ).useCanvasStore.getState().nodes.length ===
-          count + 2,
-        baselineNodes,
-      );
+      // Wait for both uploads to complete before testing the two history entries.
+      await waitForPastedImage(baselineNodes + 2);
       await undo();
       await undo();
       assert.equal(await nodeCount(), baselineNodes);

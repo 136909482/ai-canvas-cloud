@@ -790,36 +790,36 @@ test(
         },
         { names, custom },
       );
-      const source = page.locator('[data-id="' + ids.source + '"]').first();
+      // The floating toolbar shares the node's data-id and has different bounds.
+      const source = page.locator(`.react-flow__node[data-id="${ids.source}"]`);
       await source.getByText("一只橘猫", { exact: true }).waitFor();
       const menu = page.getByRole("button", { name: "选择图像模型和服务商" });
       for (const width of [1400, 390]) {
         await page.setViewportSize({ width, height: 850 });
-        // The composer stays attached to its node when the viewport shrinks.
-        // Move the test card into view before opening its menu.
-        await source.evaluate(async (element) => {
+        // Resizing can unmount an offscreen node before the next layout pass.
+        // Center it from canvas coordinates without measuring a detached element.
+        await page.evaluate(async (sourceId) => {
           const store = (await import("/src/store/useCanvasStore.ts"))
             .useCanvasStore;
           const viewport = document.querySelector(".react-flow__viewport");
           const transform = new DOMMatrix(getComputedStyle(viewport).transform);
-          const rect = element.getBoundingClientRect();
-          const dx =
-            (window.innerWidth / 2 - rect.left - rect.width / 2) / transform.a;
-          const dy = (110 - rect.top) / transform.d;
           store.setState(({ nodes }) => ({
             nodes: nodes.map((node) =>
-              node.id === element.dataset.id
+              node.id === sourceId
                 ? {
                     ...node,
                     position: {
-                      x: node.position.x + dx,
-                      y: node.position.y + dy,
+                      x:
+                        (window.innerWidth / 2 - transform.e) / transform.a -
+                        node.width / 2,
+                      y: (110 - transform.f) / transform.d,
                     },
                   }
                 : node,
             ),
           }));
-        });
+        }, ids.source);
+        await source.waitFor();
         const currentName = menu.getByText(names[0], { exact: true });
         assert.ok(
           await currentName.evaluate(

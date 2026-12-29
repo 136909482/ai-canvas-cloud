@@ -468,6 +468,8 @@ test(
       await credits.click();
       await detail.getByText("100100", { exact: true }).waitFor();
       await button("加载更多").click();
+      // The button changes its label while the next page is still in flight.
+      await detail.locator("time").nth(2).waitFor();
       await button("加载更多").waitFor({ state: "hidden" });
       assert.equal(await detail.locator("time").count(), 3);
       const modelSwitch = detail.getByRole("switch", { name: "启用平台模型" });
