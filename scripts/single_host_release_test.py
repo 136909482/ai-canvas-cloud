@@ -1,5 +1,6 @@
 """Isolated on-disk tests for the release worker, without server credentials."""
 import os
+import shutil
 from pathlib import Path
 import sys
 import tempfile
@@ -108,6 +109,26 @@ class ReleaseTests(unittest.TestCase):
             manager.deploy("update", "candidate", self.new["digest"])
             prepare.assert_called_once()
             self.expect_site("b")
+
+    def test_seed_legacy_preserves_open_page_assets(self):
+        self.assertIsNone(manager.seed_legacy())
+        (self.root / "secrets/release-state.env").touch()
+
+        def copy_old_site(*args):
+            destination = args[-1]
+            original = self.sites / destination.name / "versions" / ("a" * 64)
+            shutil.copytree(original, destination)
+            (destination / "assets/legacy.js").write_bytes(b"legacy")
+
+        with patch.object(manager, "capture", side_effect=["public-id", "admin-id"]), \
+                patch.object(manager, "run", side_effect=copy_old_site):
+            imported = manager.seed_legacy()
+        manager.activate(imported)
+        self.expect_site("a")
+        manager.activate(self.new)
+        self.expect_site("b")
+        for name in manager.SITES:
+            self.assertEqual((self.sites / name / "assets/legacy.js").read_bytes(), b"legacy")
 
     def test_inspect_checks_retained_assets(self):
         self.old.update(commit="abc", migration="0058")

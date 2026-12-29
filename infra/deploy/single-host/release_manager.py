@@ -47,16 +47,20 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def verify_site(path, files):
-    if "index.html" not in files or not any(key.startswith("assets/") for key in files):
-        raise ValueError("Incomplete frontend")
+def site_hashes(path):
     actual = {}
     for item in path.rglob("*"):
         if item.is_symlink() or not (item.is_dir() or item.is_file()):
             raise ValueError("Unsupported file type")
         if item.is_file():
             actual[item.relative_to(path).as_posix()] = sha(item.read_bytes())
-    if actual != files:
+    return dict(sorted(actual.items()))
+
+
+def verify_site(path, files):
+    if "index.html" not in files or not any(key.startswith("assets/") for key in files):
+        raise ValueError("Incomplete frontend")
+    if site_hashes(path) != files:
         raise ValueError("Static content verification failed")
 
 
@@ -146,6 +150,29 @@ def run(*args):
 
 def capture(*args):
     return subprocess.check_output(args, cwd=ROOT, text=True).strip()
+
+
+def seed_legacy():
+    """Import assets from the two running pre-manifest containers once."""
+    if not (ROOT / "secrets/release-state.env").is_file():
+        return None
+    containers = {
+        name: capture("docker", "compose", "--env-file", "secrets/release.env", "ps", "-q", service)
+        for name, service in zip(SITES, ("public", "admin"))
+    }
+    if not any(containers.values()):
+        return None
+    if not all(containers.values()):
+        raise RuntimeError("Both old applications must be running before the first upgrade")
+    modules = {}
+    with tempfile.TemporaryDirectory(dir=RELEASES) as directory:
+        for name, container in containers.items():
+            source = Path(directory) / name
+            run("docker", "cp", container + ":/app/apps/" + name + "/dist", source)
+            files = site_hashes(source)
+            modules[name] = sha(json.dumps(files, ensure_ascii=False, separators=(",", ":")).encode())
+            stage_site(name, source, files, modules[name])
+    return {"modules": modules}
 
 
 def prepare(image, digest, preview):
@@ -254,6 +281,7 @@ def deploy(action, image, digest):
         pending.unlink(missing_ok=True)
         phase("complete")
         return
+    legacy = None
     if action == "rollback":
         if not old or old["digest"] != os.environ.get("TARGET_DIGEST"):
             raise ValueError("Installed release changed")
@@ -266,6 +294,8 @@ def deploy(action, image, digest):
             files = read(RELEASES / name / (path.name + ".json"))
             verify_site(path, files)
     else:
+        if not old:
+            legacy = seed_legacy()
         candidate = prepare(image, digest, False)
     static = (not force_full and compatible(old, candidate) and
               running_backend(state["backendImage"]))
@@ -281,7 +311,7 @@ def deploy(action, image, digest):
         if not static:
             phase("deploy")
             if not old:
-                activate(candidate)
+                activate(legacy or candidate)
             subprocess.run(["bash", ROOT / "deploy.sh", "apply", image],
                            check=True, cwd=ROOT, pass_fds=(8,))
         phase("switch")
@@ -296,6 +326,8 @@ def deploy(action, image, digest):
             recent = [candidate["modules"][name]]
             if old:
                 recent.append(old["modules"][name])
+            if legacy:
+                recent.append(legacy["modules"][name])
             recent.extend(state.get("retained", {}).get(name, []))
             retained[name] = list(dict.fromkeys(recent))[:3]
         state = {"current": candidate, "previous": previous, "retained": retained,

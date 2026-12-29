@@ -60,7 +60,7 @@ npm run dev:admin-api
 
 生产配置从 `infra/deploy/production/production.env.example` 复制为同目录未跟踪的 `production.env`。首次发布、宝塔反向代理、迁移、升级和回滚顺序见 [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md#docker-生产部署)。安全组只需开放 `22`、`80` 和 `443`，`8787`、`8788`、PostgreSQL 与 Redis 端口不得暴露公网。
 
-[`infra/deploy/single-host`](infra/deploy/single-host) 提供面向宝塔单机的简化部署：长期只运行普通应用、后台应用、PostgreSQL 和 Redis 四个容器。默认从 Docker Hub 公共仓库 `hao136909482/ai-canvas-cloud:stable` 拉取程序镜像，服务器不构建源码；国内服务器可配置 Docker 镜像加速。无法访问公共仓库时仍可由本地 Docker Desktop 构建并上传离线 tar。`setup.sh` 只用于首次安装；以后更新部署文件并运行 `deploy.sh` 即可拉取更新，不得覆盖服务器的 `secrets/`、`backups/` 或 Docker volumes。正式运营前需要把旧开发迁移链替换为当前空库基线时，使用 `sudo bash reset-prelaunch.sh --confirm-empty-database` 一次完成最终备份、精确删除 PostgreSQL volume、重新部署和 Admin 引导；该命令不得在正式运营后使用。单机首次安装、镜像发布、离线兜底、更新、备份和故障处理见 [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md#单机-docker-生产部署)。
+[`infra/deploy/single-host`](infra/deploy/single-host) 提供面向宝塔单机的简化部署：长期只运行普通应用、后台应用、PostgreSQL 和 Redis 四个容器。默认从 Docker Hub 公共仓库 `hao136909482/ai-canvas-cloud:stable` 拉取程序镜像，服务器不构建源码；国内服务器可配置 Docker 镜像加速。无法访问公共仓库时仍可由本地 Docker Desktop 构建并上传离线 tar。`setup.sh` 只用于首次安装；日常在后台「系统更新」确认上线，首次升级或变更部署脚本时按开发指南更新文件并运行 `deploy.sh`，不得覆盖服务器的 `secrets/`、`backups/`、`releases/` 或 Docker volumes。正式运营前需要把旧开发迁移链替换为当前空库基线时，使用 `sudo bash reset-prelaunch.sh --confirm-empty-database` 一次完成最终备份、精确删除 PostgreSQL volume、重新部署和 Admin 引导；该命令不得在正式运营后使用。单机首次安装、镜像发布、离线兜底、更新、备份和故障处理见 [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md#单机-docker-生产部署)。
 
 普通站点的 `/` 和 `/home` 共用首页，普通登录成功后停留在首页。游客可以浏览精选灵感、预览大图和提示词。登录后可以在首页查看最近项目或展开完整项目列表。点开项目才进入指定画布，点快捷工具会新建独立项目并放好对应节点，生成由用户手动触发。首页主题与画布偏好独立。
 

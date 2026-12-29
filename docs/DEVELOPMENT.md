@@ -184,6 +184,13 @@ PostgreSQL 与 Redis 继续使用 Compose 中固定版本的 Docker 官方镜像
 4. 在部署目录用 `sudo bash status.sh verify` 记录四个实例 ID、备份路径、实际后端镜像、迁移版本和模块摘要。通过后台分别连续更新两个前端、刷新后台、回退，再次核验。纯前端更新期间实例 ID、备份和迁移记录应相同，旧资源仍返回原内容，画布与生成继续运行。按点击到完成的时间计时，构建耗时取 Actions 日志。
 5. 测试后端与迁移升级，检查新备份、迁移结果、角色隔离和重启后会话。运行 `npm run deploy:staging:backup` 和 `npm run deploy:staging:restore:drill`，核对恢复审计、源库和测试资产。只有真实演练通过且候选 digest 一致才安排正式切换。
 
+### 已上线单机首次切换
+
+1. 预发布验收通过后安排维护窗口，暂停写入和维护任务。用旧版 `status.sh` 记录服务状态、容器 ID、不可变镜像、数据库迁移版本和反向代理配置。备份部署文件、`secrets/` 和数据库，校验独立位置的副本及恢复能力。
+2. 保持旧应用运行，上传与已验证镜像匹配的全套单机脚本和 Compose 文件，保留原目录及卷。运行 `sudo bash deploy.sh`。首次升级会从现有两个容器导入旧站点及 Hash 资源，再执行完整部署。宿主机状态记录与新镜像清单提供后续兼容性判断，旧镜像仅用于按兼容性判断的人工恢复。
+3. 运行 `sudo bash status.sh verify`，核对候选 digest、四个实例和两站依赖。检查登录、画布保存、上传、生成与管理后台。通过后台实际更新一次前端并回退，检查旧页面资源及真实域名 EdgeOne 响应头，再恢复入口。
+4. 仅在确认数据库与业务数据兼容时恢复旧部署配置和旧镜像。涉及不兼容迁移时保留备份、失败阶段和日志，执行前向修复。后续修改运行配置或修复停机服务时，用 `sudo bash deploy.sh full` 强制完整部署。
+
 ### 单机首次发布
 
 先创建两个 DNS 记录和宝塔 HTTPS 站点；OSS Bucket 可以在安装前或安装后创建。把 `infra/deploy/single-host` 中的部署文件上传到服务器固定目录，例如 `/www/wwwroot/ai-canvas-cloud-single-host`。目录中必须直接看到 `setup.sh`、`deploy.sh`、`docker-compose.yml` 和 `release.env.example`，不能再多套一层文件夹；只有离线安装才需要同时上传镜像归档。进入目录后执行：
@@ -208,7 +215,7 @@ sudo bash setup.sh
 6. `sudo bash status.sh` 显示两个应用的 dependencies 均为 `ready`。
 7. 用普通账号上传一张测试图片，刷新画布后仍可显示；再确认登录、项目保存和 Admin 登录正常。
 
-`setup.sh` 只用于第一次安装。服务器已经存在 `secrets/release.env` 后禁止再次运行 `setup.sh`，否则脚本会拒绝覆盖；日常更新统一使用 `deploy.sh`。
+`setup.sh` 只用于第一次安装。服务器已经存在 `secrets/release.env` 后禁止再次运行 `setup.sh`，否则脚本会拒绝覆盖；日常在 Admin「系统更新」确认上线，手工更新使用 `deploy.sh`。
 
 服务器已经部署过旧开发迁移链、但尚未正式运营且确认可以丢弃全部数据库数据时，先发布当前镜像并上传全部单机部署文件，再执行 `sudo bash reset-prelaunch.sh --confirm-empty-database`。脚本停止两个应用，启动 PostgreSQL 完成最终自包含备份，校验备份非空并通过 `pg_restore --list` 解析，再核对固定 volume 名、Compose 项目标记和 volume key；只有全部检查通过才停止整套 Compose、删除 `ai-canvas-cloud-single-host-postgres`，随后调用当前 `deploy.sh` 创建单一基线、配置和校验角色、重建应用，并交互创建首个 `super_admin`。任一步骤在删卷前失败会尝试恢复原服务；删卷后失败必须从脚本打印的备份恢复或修复后继续，不自动回滚。该脚本不删除 Redis volume、OSS 对象、`secrets/` 或旧备份；重建后需要在 Admin 重新配置对象存储、Managed SMTP 和网站设置。正式运营后严禁运行该脚本，只能通过追加迁移和常规 `deploy.sh` 更新。
 
@@ -434,7 +441,7 @@ Fastify JSON parser 必须使用 fatal UTF-8 解码，拒绝重复键、无效 U
 
 ## 开发命令
 
-工具链为 Node.js 24 和 npm 11.16.0。首次执行 `npm install` 和 `npm run setup`，使用本机 Docker Compose 默认端口和数据库。初始化仅为缺失的 .env 生成密钥，复用已配置角色。重复执行会应用待执行迁移并校验角色。已有独立开发服务可直接用 `npm run dev` 启动应用，远端资源由环境所有者维护。用 `npm run doctor` 检查环境、端口与依赖。
+工具链为 Node.js 24 和 npm 11.16.0。首次执行 `npm install` 和 `npm run setup`，使用本机 Docker Compose 默认端口和数据库。初始化仅为缺失的 `.env` 生成密钥与本地 MinIO 随机密码，复用已配置角色。重复执行会应用待执行迁移并校验角色。已有独立开发服务可直接用 `npm run dev` 启动应用，远端资源由环境所有者维护。用 `npm run doctor` 检查环境、端口与依赖。
 
 `npm run check:fast` 根据 Git 差异选择前端工作区测试，并检查改动文件及类型。共享、配置、未知范围回退到全部单元测试。交付时按验证矩阵执行完整检查。
 
