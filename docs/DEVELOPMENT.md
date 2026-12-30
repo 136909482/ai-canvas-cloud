@@ -178,6 +178,8 @@ PostgreSQL 与 Redis 继续使用 Compose 中固定版本的 Docker 官方镜像
 
 ### 单机预发布验收
 
+向 `rehearsal/single-host` 分支推送时，`Single-host rehearsal` 在独立的 GitHub 托管 Ubuntu 主机中演练。它使用公开的 `stable` 镜像、临时账号和测试域名，执行交互安装、二次完整部署、独立 PostgreSQL 恢复、两个前端分别切换、Admin API 更新与回退。测试变体只推送至该主机的回环镜像仓库。演练检查四个容器 ID、备份列表、旧资源与历史记录。正式切换前仍需下列真实预发布验收，尤其是独立对象存储、外部 HTTPS、预热和恢复审计。
+
 1. 为 staging 准备独立主机、两个测试域名、PostgreSQL、Redis、私有对象存储和独立凭据。单机 Compose 使用固定名称与卷，必须与正式机隔离。核对资源标识和凭据隔离后，用同一候选镜像完成全新安装和旧版升级，记录实际 digest。
 2. 在隔离测试环境依次运行 `npm run deploy:staging:check`、`npm run deploy:staging:gate`，再运行 `node scripts/staging-release-gate.mjs --env-file infra/deploy/staging/staging.env --web-url <普通站地址> --api-url <API地址>` 检查真实站点和健康接口。测试进程中的本地连接变量会优先于配置文件，须在启动门禁前核对作用域。
 3. 创建两个账号、多个工作区和测试资产。用不同设备验证登录、工作区隔离、画布增量保存、上传、生成与后台权限。保留一个打开的旧画布和它的 Hash 资源路径。

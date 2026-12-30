@@ -1,0 +1,28 @@
+name: Single-host rehearsal
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [rehearsal/single-host]
+
+permissions:
+  contents: read
+
+jobs:
+  rehearse:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Prepare disposable host
+        run: |
+          if ! /usr/bin/python3 -c 'import pexpect' 2>/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y python3-pexpect
+          fi
+          sudo install -d -m 700 /opt/canvas-rehearsal
+          sudo cp -R infra/deploy/single-host/. /opt/canvas-rehearsal/
+      - name: Exercise single-host deployment, updates and restore
+        run: sudo /usr/bin/python3 -u .github/single_host_rehearsal.py
