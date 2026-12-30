@@ -26,6 +26,23 @@ jobs:
           sudo cp -R infra/deploy/single-host/. /opt/canvas-rehearsal/
       - name: Exercise single-host deployment, updates and restore
         run: sudo /usr/bin/python3 -u .github/single_host_rehearsal.py
+      - name: Export the verified public image for offline upgrade tests
+        run: |
+          state=/opt/canvas-rehearsal/secrets/update-state/installed.json
+          digest=$(sudo jq -er '.current.digest' "$state")
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          image="hao136909482/ai-canvas-cloud@$digest"
+          docker tag "$image" ai-canvas-cloud-single-host:offline
+          docker save -o ai-canvas-cloud-single-host-image.tar ai-canvas-cloud-single-host:offline
+          echo "Verified public image $image"
+          sha256sum ai-canvas-cloud-single-host-image.tar
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: single-host-offline
+          path: ai-canvas-cloud-single-host-image.tar
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
 
   recovery:
     runs-on: ubuntu-24.04
