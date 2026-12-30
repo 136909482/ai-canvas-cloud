@@ -1,6 +1,8 @@
 import type {
   AdminManagedUserStatus,
   AdminRole,
+  SystemUpdateRecord,
+  SystemUpdateStatusResponse,
 } from "@ai-canvas-cloud/contracts";
 
 export const ROLE_LABELS: Record<AdminRole, string> = {
@@ -15,6 +17,32 @@ export const USER_STATUS_LABELS: Record<AdminManagedUserStatus, string> = {
   disabled: "已封禁",
   deleted: "已删除",
 };
+
+export function updateSummary(
+  status: SystemUpdateStatusResponse,
+  history: SystemUpdateRecord[],
+): { type: "info" | "success" | "error"; message: string } {
+  if (!status.enabled)
+    return { type: "info", message: "当前环境未启用在线更新" };
+  if (status.state === "queued") return { type: "info", message: "等待执行" };
+  if (status.state === "running") return { type: "info", message: "正在更新" };
+  if (!status.currentDigest || !status.latestDigest)
+    return { type: "info", message: "暂无可比较的镜像" };
+  if (status.currentDigest === status.latestDigest)
+    return { type: "success", message: "已是最新版本" };
+  const retry =
+    status.state === "failed" &&
+    history.some(
+      (item) =>
+        item.requestId === status.requestId &&
+        item.action === "update" &&
+        item.state === "failed" &&
+        item.digest === status.latestDigest,
+    );
+  return retry
+    ? { type: "error", message: "上次更新未完成" }
+    : { type: "info", message: "发现可用更新" };
+}
 
 export function formatDateTime(value: string | null) {
   return value

@@ -21,7 +21,7 @@ import { DownloadOutlined, ReloadOutlined } from "@ant-design/icons";
 import { adminApi } from "./api";
 import { Feedback } from "./components";
 import { adminBreadcrumb } from "./adminBreadcrumb";
-import { formatDateTime } from "./uiModel";
+import { formatDateTime, updateSummary } from "./uiModel";
 
 const STATE_LABELS: Record<SystemUpdateStatusResponse["state"], string> = {
   idle: "空闲",
@@ -159,17 +159,7 @@ export function SystemUpdateView() {
   }
 
   const busy = status?.state === "queued" || status?.state === "running";
-  const summary = !status?.enabled
-    ? "当前环境未启用在线更新"
-    : busy
-      ? STATE_LABELS[status.state]
-      : status.state === "failed"
-        ? "上次更新未完成"
-        : status.updateAvailable
-          ? "发现可用更新"
-          : status.currentDigest && status.latestDigest
-            ? "已是最新版本"
-            : "暂无可比较的镜像";
+  const summary = status && updateSummary(status, history);
   return (
     <PageContainer
       title="系统更新"
@@ -199,18 +189,8 @@ export function SystemUpdateView() {
             <Flex vertical gap={20}>
               <Alert
                 showIcon
-                type={
-                  status.state === "failed"
-                    ? "error"
-                    : status.enabled &&
-                        !busy &&
-                        !status.updateAvailable &&
-                        !!status.latestDigest &&
-                        !!status.currentDigest
-                      ? "success"
-                      : "info"
-                }
-                message={summary}
+                type={summary?.type}
+                message={summary?.message}
                 description={
                   busy
                     ? (stages[status.phase ?? ""] ?? "等待执行") +
@@ -290,13 +270,13 @@ export function SystemUpdateView() {
                   loading={requesting}
                   onClick={() => requestUpdate()}
                 >
-                  {status.state === "failed" ? "重试更新" : "一键更新"}
+                  {summary?.type === "error" ? "重试更新" : "一键更新"}
                 </Button>
               </Flex>
             </Flex>
           </ProCard>
           <ProCard
-            title="最近一次更新"
+            title="最近一次后台操作"
             extra={
               <Tag color={statusColor(status.state)}>
                 {STATE_LABELS[status.state]}
