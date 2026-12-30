@@ -26,3 +26,19 @@ jobs:
           sudo cp -R infra/deploy/single-host/. /opt/canvas-rehearsal/
       - name: Exercise single-host deployment, updates and restore
         run: sudo /usr/bin/python3 -u .github/single_host_rehearsal.py
+
+  recovery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm install --global npm@11.16.0
+      - run: npm ci
+      - name: Verify staging gates and encrypted recovery with disposable MinIO
+        run: python3 -u .github/staging_rehearsal.py
