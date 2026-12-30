@@ -22,8 +22,8 @@ function createClient(endpoint, region, accessKeyId, secretAccessKey) {
   });
 }
 
-export function primaryLifecycleRules(noncurrentRetentionDays) {
-  return [
+export function primaryLifecycleRules(noncurrentRetentionDays, minio = false) {
+  const rules = [
     {
       ID: "abort-incomplete-multipart",
       Status: "Enabled",
@@ -38,6 +38,10 @@ export function primaryLifecycleRules(noncurrentRetentionDays) {
       Expiration: { ExpiredObjectDeleteMarker: true },
     },
   ];
+  // The bundled MinIO handles unfinished uploads via MINIO_API_STALE_UPLOADS_EXPIRY.
+  return minio
+    ? rules.filter((rule) => !rule.AbortIncompleteMultipartUpload)
+    : rules;
 }
 
 export function backupLifecycleRules(retentionDays) {
@@ -98,6 +102,7 @@ export async function configureObjectLifecycle(env = process.env) {
           requiredEnv(env, "OBJECT_NONCURRENT_RETENTION_DAYS"),
           "OBJECT_NONCURRENT_RETENTION_DAYS",
         ),
+        env.S3_ENDPOINT === env.STAGING_MINIO_ENDPOINT,
       ),
     );
     await configureBucket(

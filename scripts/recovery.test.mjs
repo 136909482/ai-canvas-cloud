@@ -87,6 +87,13 @@ test("restore isolation requires distinct restore-only database, Redis, and buck
 test("object lifecycle retains current formal assets and expires backup snapshots separately", () => {
   const primary = primaryLifecycleRules(30);
   assert.equal(
+    primary[0].AbortIncompleteMultipartUpload.DaysAfterInitiation,
+    1,
+  );
+  assert.deepEqual(primaryLifecycleRules(30, true), [
+    primary.find((rule) => rule.ID === "retain-noncurrent-formal-assets"),
+  ]);
+  assert.equal(
     primary.some((rule) => rule.Expiration?.Days),
     false,
   );

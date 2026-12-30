@@ -180,7 +180,7 @@ PostgreSQL 与 Redis 继续使用 Compose 中固定版本的 Docker 官方镜像
 
 向 `rehearsal/single-host` 分支推送时，`Single-host rehearsal` 在独立的 GitHub 托管 Ubuntu 主机中演练。它使用公开的 `stable` 镜像、临时账号和测试域名，执行交互安装、二次完整部署、独立 PostgreSQL 恢复、两个前端分别切换、Admin API 更新与回退。测试变体只推送至该主机的回环镜像仓库。演练检查四个容器 ID、备份列表、旧资源与历史记录。正式切换前仍需下列真实预发布验收，尤其是独立对象存储、外部 HTTPS、预热和恢复审计。
 
-同一工作流的 `recovery` 任务在另一台临时主机上从 `staging.env.example` 生成独立凭据，分别运行配置检查、发布门禁、加密备份和恢复演练。源端、备份端与恢复端使用独立的 MinIO 实例。两个测试工作区和测试资产由脚本创建，恢复完成后核对原库指纹。测试域名仅用于配置校验。
+同一工作流的 `recovery` 任务在另一台临时主机上从 `staging.env.example` 生成独立凭据，分别运行配置检查、发布门禁、加密备份和恢复演练。工作流按固定的上游提交构建 MinIO 和 mc，镜像仅供该主机使用。源端、备份端与恢复端使用独立的 MinIO 实例。内置 MinIO 以 `MINIO_API_STALE_UPLOADS_EXPIRY=24h` 清理未完成的分片，外部 S3 端点继续使用 Bucket 生命周期规则。两个测试工作区和测试资产由脚本创建，恢复完成后核对原库指纹。测试域名仅用于配置校验。
 
 1. 为 staging 准备独立主机、两个测试域名、PostgreSQL、Redis、私有对象存储和独立凭据。单机 Compose 使用固定名称与卷，必须与正式机隔离。核对资源标识和凭据隔离后，用同一候选镜像完成全新安装和旧版升级，记录实际 digest。
 2. 在隔离测试环境依次运行 `npm run deploy:staging:check`、`npm run deploy:staging:gate`，再运行 `node scripts/staging-release-gate.mjs --env-file infra/deploy/staging/staging.env --web-url <普通站地址> --api-url <API地址>` 检查真实站点和健康接口。测试进程中的本地连接变量会优先于配置文件，须在启动门禁前核对作用域。
