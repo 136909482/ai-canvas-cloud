@@ -18,8 +18,7 @@ function createInput(
     isReady: true,
     isPersisting: false,
     lastPersistenceError: null,
-    hasPersistedChanges: false,
-    hasUnsavedChanges: false,
+    autosavePending: false,
     persistenceMeta: null,
     ...overrides,
   };
@@ -57,37 +56,25 @@ function runProjectPersistenceStatusTests() {
   );
 
   assert(
-    resolveProjectPersistenceStatus(createInput({ hasPersistedChanges: true }))
+    resolveProjectPersistenceStatus(createInput({ autosavePending: true }))
       .kind === "pending-autosave",
     "persisted changes should wait for autosave",
   );
   assert(
     resolveProjectPersistenceStatus(
-      createInput({ persistenceMeta: { mode: "auto", at: 10 } }),
+      createInput({ persistenceMeta: { at: 10 } }),
     ).kind === "auto-saved",
     "auto save metadata should be visible",
   );
   assert(
     resolveProjectPersistenceStatus(
-      createInput({
-        persistenceMeta: { mode: "auto", at: 10 },
-        hasUnsavedChanges: true,
-      }),
-    ).kind === "auto-saved-manual-dirty",
-    "auto persisted changes should still surface manual save dirtiness",
+      createInput({ persistenceMeta: { at: 10 }, autosavePending: true }),
+    ).kind === "pending-autosave",
+    "new edits must override the previous successful sync",
   );
   assert(
-    resolveProjectPersistenceStatus(
-      createInput({
-        persistenceMeta: { mode: "manual", at: 20 },
-        hasUnsavedChanges: true,
-      }),
-    ).kind === "manual-saved",
-    "manual save metadata should remain the primary savepoint state",
-  );
-  assert(
-    resolveProjectPersistenceStatus(createInput()).kind === "not-saved",
-    "projects without persistence metadata should be marked unsaved",
+    resolveProjectPersistenceStatus(createInput()).kind === "synced",
+    "opening an unchanged cloud project requires no manual save",
   );
 }
 

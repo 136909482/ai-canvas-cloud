@@ -3,6 +3,7 @@ import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
 import { DEFAULT_SITE_CONFIG } from "@ai-canvas-cloud/contracts/site-config";
+import { applyProjectGraphOperations } from "@ai-canvas-cloud/project-graph";
 
 const base = process.env.CANVAS_BROWSER_URL;
 const playwright = process.env.BROWSER_TEST_PLAYWRIGHT_MODULE;
@@ -30,12 +31,12 @@ function project(name, id = randomUUID()) {
   };
 }
 
-async function withHome(run) {
+async function withHome(run, colorScheme = "dark") {
   const { chromium } = await import(pathToFileURL(playwright).href);
   const browser = await chromium.launch({ headless: true, executablePath });
   const page = await browser.newPage({
     viewport: { width: 1400, height: 945 },
-    colorScheme: "dark",
+    colorScheme,
   });
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
@@ -47,6 +48,7 @@ async function withHome(run) {
     failList: false,
     creates: [],
     patches: [],
+    patchProjects: [],
     reads: [],
     requests: [],
     items: Array.from({ length: 25 }, (_, i) => project("画册 " + (i + 1))),
@@ -86,14 +88,41 @@ async function withHome(run) {
             },
           })
         : fail();
-    if (path === "/auth/login") state.signedIn = true;
+    if (path === "/auth/registration/email-code")
+      return route.fulfill({ json: { ok: true, resendAfterSeconds: 60 } });
+    if (path === "/auth/password/forgot" || path === "/auth/password/reset")
+      return route.fulfill({ json: { ok: true } });
+    if (
+      path === "/auth/login" &&
+      state.loginConflict &&
+      !req.postDataJSON().force
+    ) {
+      return route.fulfill({
+        status: 409,
+        json: {
+          error: { code: "ACTIVE_SESSION_EXISTS", message: "另一设备已登录" },
+        },
+      });
+    }
+    if (path === "/auth/register") {
+      const { acceptedTermsAndPrivacy, emailVerificationCode } =
+        req.postDataJSON();
+      const expectedCode = state.site?.features
+        .registrationEmailVerificationRequired
+        ? "123456"
+        : undefined;
+      if (!acceptedTermsAndPrivacy || emailVerificationCode !== expectedCode)
+        return fail(400);
+    }
+    if (path === "/auth/login" || path === "/auth/register")
+      state.signedIn = true;
     if (path === "/auth/logout") {
       state.signedIn = false;
       return route.fulfill({ json: {} });
     }
     if (!state.signedIn) return fail(401);
     let json = {};
-    if (path === "/auth/login" || path === "/auth/session")
+    if (["/auth/login", "/auth/register", "/auth/session"].includes(path))
       json = { user, workspace };
     else if (path === "/workspaces/current") json = { workspace };
     else if (path === "/settings")
@@ -135,6 +164,14 @@ async function withHome(run) {
       const item = state.items.find((p) => p.id === id);
       if (!item) return fail(404);
       json = { project: item };
+      if (path.endsWith("/changes")) {
+        json = {
+          changes: [],
+          version: item.version,
+          sequence: item.lastSequence,
+          hasMore: false,
+        };
+      }
       if (path.endsWith("/graph")) {
         const graph = graphs.get(id) ?? {
           projectId: id,
@@ -146,6 +183,13 @@ async function withHome(run) {
         if (method === "PATCH") {
           const body = req.postDataJSON();
           state.patches.push(body);
+          state.patchProjects.push(id);
+          if (state.pausePatch) {
+            const pause = state.pausePatch;
+            state.pausePatch = null;
+            await pause;
+          }
+          if (state.rejectPatch) return fail();
           if (state.concurrentEdit) {
             state.concurrentEdit = false;
             graph.version =
@@ -162,14 +206,14 @@ async function withHome(run) {
             });
           }
           if (graph.version !== body.baseVersion) return fail(409);
-          graph.nodes = body.operations
-            .filter((o) => o.type === "upsertNode")
-            .map((o) => o.node);
-          graph.sequence++;
-          graph.version++;
+          Object.assign(
+            graph,
+            applyProjectGraphOperations(graph, body.operations),
+          );
           item.version = graph.version;
           item.lastSequence = graph.sequence;
           item.nodeCount = graph.nodes.length;
+          item.edgeCount = graph.edges.length;
           graphs.set(id, graph);
           if (state.losePatch) {
             state.losePatch = false;
@@ -178,6 +222,10 @@ async function withHome(run) {
           json = { ...graph, updatedAt: stamp, applied: true };
         } else {
           state.reads.push(id);
+          if (state.failGraphRead === id) {
+            state.failGraphRead = null;
+            return fail();
+          }
           json = graph;
         }
       }
@@ -187,9 +235,12 @@ async function withHome(run) {
   const go = (path = "/") => page.goto(new URL(path, base).href);
   const button = (name) => page.getByRole("button", { name, exact: true });
   const login = async () => {
-    await page.getByPlaceholder("用户名或 you@example.com").fill("tester");
-    await page.getByPlaceholder("至少 10 个字符").fill("home-test-scenario");
-    await page.locator(".auth-modal__submit").click();
+    const form = page.locator(".auth-modal__form");
+    await form.locator('input[autocomplete="username"]').fill("tester");
+    await form
+      .locator('input[autocomplete="current-password"]')
+      .fill("home-test-scenario");
+    await form.locator(".auth-modal__submit").click();
   };
   const ready = async () => {
     await page.locator(".react-flow").waitFor();
@@ -215,6 +266,619 @@ async function withHome(run) {
     await browser.close();
   }
 }
+
+function withAutosave(run) {
+  return withHome(async ({ page, state, go, ready, button }) => {
+    state.signedIn = true;
+    const [first, second] = state.items;
+    const open = async (project) => {
+      await go("/canvas?projectId=" + project.id);
+      return ready();
+    };
+    const waitStatus = (kind) =>
+      page
+        .locator(
+          `[data-testid="project-persistence-status"][data-status-kind="${kind}"]`,
+        )
+        .waitFor();
+    const edit = (text, id) =>
+      page.evaluate(
+        async ({ text, id }) => {
+          const { useCanvasStore } =
+            await import("/src/store/useCanvasStore.ts");
+          const canvas = useCanvasStore.getState();
+          const target = id ?? canvas.addTextNode({ x: 210, y: 160 });
+          canvas.updateNodeData(target, { text });
+          return target;
+        },
+        { text, id },
+      );
+    await open(first);
+    await waitStatus("synced");
+    assert.equal(state.patches.length, 0);
+    await run({
+      page,
+      state,
+      first,
+      second,
+      ready,
+      button,
+      open,
+      edit,
+      waitStatus,
+    });
+    assert.ok(!state.requests.some((path) => path.endsWith("/checkpoints")));
+  });
+}
+
+test(
+  "canvas autosave coalesces edits and retains edits made while the first save is pending",
+  options,
+  () =>
+    withAutosave(async ({ page, state, ready, edit, waitStatus }) => {
+      const release = Promise.withResolvers();
+      state.pausePatch = release.promise;
+      try {
+        const id = await edit("草稿");
+        await Promise.all([
+          page.waitForRequest(
+            (request) =>
+              request.method() === "PATCH" && request.url().endsWith("/graph"),
+          ),
+          edit("第一版", id).then(() => waitStatus("pending-autosave")),
+        ]);
+        await waitStatus("saving");
+        await edit("第二版", id);
+      } finally {
+        release.resolve();
+      }
+      await waitStatus("auto-saved");
+      assert.deepEqual(
+        state.patches.map((batch) => batch.baseVersion),
+        [0, 1],
+      );
+      assert.deepEqual(
+        state.patches.map((batch) => batch.operations[0].node.data.text),
+        ["第一版", "第二版"],
+      );
+      assert.ok(
+        state.patches.every(
+          (batch) => batch.idempotencyKey && batch.batchId && batch.clientId,
+        ),
+      );
+      await page.reload();
+      const { nodes } = await ready();
+      assert.equal(nodes.length, 1);
+      assert.equal(nodes[0].data.text, "第二版");
+      assert.equal(state.patches.length, 2);
+    }),
+);
+
+test(
+  "canvas autosave persists edges and settled geometry with incremental operations",
+  options,
+  () =>
+    withAutosave(async ({ page, state, ready, edit, waitStatus }) => {
+      const source = await edit("素材说明");
+      const target = await page.evaluate(async (source) => {
+        const { useCanvasStore } = await import("/src/store/useCanvasStore.ts");
+        const canvas = useCanvasStore.getState();
+        const target = canvas.addGenerateNode({ x: 640, y: 180 });
+        canvas.onConnect({
+          source,
+          target,
+          sourceHandle: "output",
+          targetHandle: "prompt",
+        });
+        return target;
+      }, source);
+      await waitStatus("auto-saved");
+      assert.deepEqual(
+        state.patches[0].operations.map((op) => op.type).sort(),
+        ["upsertEdge", "upsertNode", "upsertNode"],
+      );
+      await page.evaluate(async (source) => {
+        const { useCanvasStore } = await import("/src/store/useCanvasStore.ts");
+        useCanvasStore.getState().onNodesChange([
+          {
+            type: "position",
+            id: source,
+            position: { x: 120, y: 150 },
+            dragging: false,
+          },
+          {
+            type: "dimensions",
+            id: source,
+            dimensions: { width: 310, height: 240 },
+            resizing: false,
+            setAttributes: true,
+          },
+        ]);
+      }, source);
+      await waitStatus("pending-autosave");
+      await waitStatus("auto-saved");
+      const changes = state.patches[1].operations;
+      assert.deepEqual(
+        changes.map((op) => op.node.id),
+        [source],
+      );
+      assert.deepEqual(changes[0].node.size, { width: 310, height: 240 });
+      await page.reload();
+      const { nodes } = await ready();
+      assert.equal(nodes.length, 2);
+      assert.deepEqual(nodes.find((node) => node.id === source).position, {
+        x: 120,
+        y: 150,
+      });
+      await page.evaluate(
+        async ({ source, target }) => {
+          const { useCanvasStore } =
+            await import("/src/store/useCanvasStore.ts");
+          useCanvasStore.getState().deleteEdgesBySourceTarget(source, target);
+        },
+        { source, target },
+      );
+      await waitStatus("auto-saved");
+      assert.ok(
+        state.patches.at(-1).operations.some((op) => op.type === "deleteEdge"),
+      );
+    }),
+);
+
+test(
+  "canvas autosave flushes the previous project on switching and before returning home",
+  options,
+  () =>
+    withAutosave(async ({ page, state, first, second, open, edit, button }) => {
+      await edit("切换前");
+      await button(`当前项目：${first.name}，切换项目画布`).click();
+      await page
+        .getByRole("menuitem", { name: second.name, exact: true })
+        .click();
+      await button(`当前项目：${second.name}，切换项目画布`).waitFor();
+      assert.deepEqual(state.patchProjects, [first.id]);
+      await edit("返回前");
+      await page.getByTestId("return-home-button").click();
+      await page.waitForURL(new URL("/", base).href);
+      assert.deepEqual(state.patchProjects, [first.id, second.id]);
+      assert.equal((await open(first)).nodes[0].data.text, "切换前");
+      assert.equal((await open(second)).nodes[0].data.text, "返回前");
+    }),
+);
+
+test(
+  "canvas autosave stays on the current canvas when loading another graph fails",
+  options,
+  () =>
+    withAutosave(
+      async ({
+        page,
+        state,
+        first,
+        second,
+        open,
+        ready,
+        edit,
+        button,
+        waitStatus,
+      }) => {
+        // A second read would succeed. Falling back to a summary and saving it
+        // would erase the target's existing node.
+        await open(second);
+        await edit("目标项目原有内容");
+        await waitStatus("auto-saved");
+        await open(first);
+        await edit("当前项目改动");
+        state.failGraphRead = second.id;
+        await button(`当前项目：${first.name}，切换项目画布`).click();
+        await page
+          .getByRole("menuitem", { name: second.name, exact: true })
+          .click();
+        await page.getByText("项目切换失败", { exact: true }).first().waitFor();
+        const current = await ready();
+        assert.equal(current.id, first.id);
+        assert.equal(current.nodes[0].data.text, "当前项目改动");
+        assert.deepEqual(state.patchProjects, [second.id, first.id]);
+        assert.equal(
+          (await open(second)).nodes[0].data.text,
+          "目标项目原有内容",
+        );
+      },
+    ),
+);
+
+test(
+  "canvas autosave keeps the final drag position when returning home immediately after mouseup",
+  options,
+  () =>
+    withAutosave(async ({ page, state, first, open, edit, waitStatus }) => {
+      const id = await edit("拖动后立即退出");
+      await waitStatus("auto-saved");
+      const original = state.patches[0].operations[0].node;
+      const node = page.getByTestId(`node-${id}`);
+      const scale = await node.evaluate(
+        (el) => el.getBoundingClientRect().width / el.offsetWidth,
+      );
+      const handle = page.getByTestId(`text-body-${id}`);
+      const body = await handle.boundingBox();
+      const x = Math.round(body.x + body.width / 2);
+      const y = Math.round(body.y + body.height / 2);
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x + 80, y + 48, { steps: 6 });
+      const live = await handle.boundingBox();
+      assert.ok(live.x > body.x + 40 && live.y > body.y + 20);
+      assert.equal(state.patches.length, 1);
+      await page.mouse.up();
+      // Navigate before the normal delayed drag commit can run.
+      await page.getByTestId("return-home-button").click();
+      await page.waitForURL(new URL("/", base).href);
+      assert.deepEqual(state.patchProjects, [first.id, first.id]);
+      const { position } = (await open(first)).nodes[0];
+      for (const axis of ["x", "y"]) {
+        const moved = (position[axis] - original.position[axis]) * scale;
+        assert.ok(Math.abs(moved - (live[axis] - body[axis])) < 1);
+      }
+    }),
+);
+
+test("canvas autosave finishes the last edit before logging out", options, () =>
+  withAutosave(async ({ page, state, button, edit, waitStatus }) => {
+    const release = Promise.withResolvers();
+    state.pausePatch = release.promise;
+    try {
+      await edit("退出前的最后修改");
+      await button("用户菜单").click();
+      await page.getByRole("menuitem", { name: "退出登录" }).click();
+      await waitStatus("saving");
+      assert.ok(!state.requests.includes("/auth/logout"));
+    } finally {
+      release.resolve();
+    }
+    await page.locator(".react-flow").waitFor({ state: "detached" });
+    assert.equal(state.signedIn, false);
+    assert.equal(state.patches.length, 1);
+    assert.equal(
+      state.patches[0].operations[0].node.data.text,
+      "退出前的最后修改",
+    );
+  }),
+);
+
+test(
+  "canvas autosave blocks navigation on failure and retries the original batch on reconnect",
+  options,
+  () =>
+    withAutosave(async ({ page, state, edit, waitStatus, ready }) => {
+      state.rejectPatch = true;
+      await edit("断线后保留");
+      await page.getByTestId("return-home-button").click();
+      await waitStatus("error");
+      assert.equal(new URL(page.url()).pathname, "/canvas");
+      assert.equal((await ready()).nodes[0].data.text, "断线后保留");
+      state.rejectPatch = false;
+      await page.evaluate(() => window.dispatchEvent(new Event("online")));
+      await waitStatus("auto-saved");
+      assert.equal(state.patches.length, 2);
+      assert.deepEqual(state.patches[0], state.patches[1]);
+    }),
+);
+
+test(
+  "canvas autosave never replays a conflicting graph after reconnecting",
+  options,
+  () =>
+    withAutosave(async ({ page, state, edit, waitStatus, ready }) => {
+      state.concurrentEdit = true;
+      await edit("本地修改");
+      await waitStatus("error");
+      await page.evaluate(() => window.dispatchEvent(new Event("online")));
+      await waitStatus("error");
+      assert.equal((await ready()).nodes[0].data.text, "本地修改");
+      assert.equal(state.patches.length, 1);
+    }),
+);
+
+// This case also runs on the built site. Avoid Vite-only /src store imports.
+for (const system of ["light", "dark"]) {
+  test(
+    `home auth keeps the ${system} field background on browser autofill`,
+    options,
+    () =>
+      withHome(async ({ page, go }) => {
+        await go("/auth/login");
+        const dialog = page.locator(`.auth-modal[data-mode="${system}"]`);
+        await dialog.getByRole("heading").click();
+        const session = await page.context().newCDPSession(page);
+        await session.send("DOM.enable");
+        await session.send("CSS.enable");
+        const { root } = await session.send("DOM.getDocument");
+        for (const name of ["current-password", "username"]) {
+          const selector = `.auth-modal input[autocomplete="${name}"]`;
+          const input = page.locator(selector);
+          const { nodeId } = await session.send("DOM.querySelector", {
+            nodeId: root.nodeId,
+            selector,
+          });
+          // Sample painted pixels away from text. Chromium keeps its own
+          // computed background color even when the field covers it.
+          const { x, y, width } = await input.boundingBox();
+          const clip = { x: x + width - 40, y: y + 10, width: 12, height: 12 };
+          const manual = await page.screenshot({ clip });
+          await session.send("CSS.forcePseudoState", {
+            nodeId,
+            forcedPseudoClasses: ["autofill"],
+          });
+          assert.ok(await input.evaluate((el) => el.matches(":autofill")));
+          const filled = await page.screenshot({ clip });
+          assert.ok(
+            filled.equals(manual),
+            `${name} background changed on autofill`,
+          );
+        }
+      }, system),
+  );
+
+  test(
+    `home theme overrides a ${system} system across the entire page`,
+    options,
+    () =>
+      withHome(async ({ page, state, go, button }) => {
+        state.signedIn = true;
+        state.site = { ...DEFAULT_SITE_CONFIG, themePreset: "system" };
+        const checkTheme = async (mode) => {
+          const dark = mode === "dark";
+          await button(dark ? "切换到明亮模式" : "切换到暗黑模式").waitFor();
+          const styles = await page
+            .locator(`main[data-mode="${mode}"]`)
+            .evaluate((home) => {
+              const tools = home.querySelector(
+                'section[aria-label="快速创作"]',
+              );
+              const cover = home.querySelector("picture img");
+              return {
+                background: getComputedStyle(home).backgroundColor,
+                text: getComputedStyle(home).color,
+                tools: getComputedStyle(tools).backgroundColor,
+                footer: getComputedStyle(home.querySelector("footer")).color,
+                cover: cover.getAttribute("src"),
+              };
+            });
+          assert.equal(
+            styles.background,
+            dark ? "rgb(11, 12, 16)" : "rgb(247, 248, 252)",
+          );
+          assert.equal(
+            styles.text,
+            dark ? "rgb(247, 248, 253)" : "rgb(16, 24, 40)",
+          );
+          assert.equal(
+            styles.footer,
+            dark ? "rgb(172, 176, 188)" : "rgb(74, 86, 107)",
+          );
+          assert.ok(
+            styles.tools.startsWith(
+              dark ? "rgba(190, 205, 249," : "rgba(255, 255, 255,",
+            ),
+          );
+          assert.match(styles.cover, dark ? /evening/ : /morning/);
+        };
+        await go();
+        await checkTheme(system);
+        await button(
+          system === "light" ? "切换到暗黑模式" : "切换到明亮模式",
+        ).click();
+        const chosen = system === "light" ? "dark" : "light";
+        await checkTheme(chosen);
+        await page.setViewportSize({ width: 390, height: 844 });
+        await page.reload();
+        await checkTheme(chosen);
+      }, system),
+  );
+}
+
+test(
+  "home auth follows light mode and completes verified registration on a narrow screen",
+  options,
+  () =>
+    withHome(async ({ page, state, go, button }) => {
+      state.site = {
+        ...DEFAULT_SITE_CONFIG,
+        features: {
+          ...DEFAULT_SITE_CONFIG.features,
+          registrationEmailVerificationRequired: true,
+        },
+      };
+      await page.setViewportSize({ width: 360, height: 640 });
+      await go();
+      await button("切换到明亮模式").click();
+      await page
+        .locator("header")
+        .getByRole("button", { name: /登录/ })
+        .click();
+      const dialog = page.locator('.auth-modal[data-mode="light"]');
+      assert.equal(
+        await dialog.evaluate((el) => getComputedStyle(el).colorScheme),
+        "light",
+      );
+      await dialog.getByRole("button", { name: "注册", exact: true }).click();
+      await dialog.locator('input[autocomplete="new-password"]').waitFor();
+      const compactLayout = await dialog
+        .locator(".auth-modal__submit")
+        .boundingBox();
+      assert.ok(compactLayout && compactLayout.y + compactLayout.height <= 640);
+      await dialog
+        .locator('input[autocomplete="email"]')
+        .fill("qa@example.test");
+      await dialog.locator('input[autocomplete="username"]').fill("tester");
+      await dialog
+        .getByRole("button", { name: /发送验证码|获取验证码/ })
+        .click();
+      await dialog.getByRole("button", { name: /秒后重发/ }).waitFor();
+      await dialog
+        .locator('input[autocomplete="one-time-code"]')
+        .fill("123456");
+      await dialog
+        .locator('input[autocomplete="new-password"]')
+        .fill("home-test-scenario");
+      await dialog.getByRole("link", { name: /用户协议/ }).waitFor();
+      await dialog.getByRole("link", { name: /隐私政策/ }).waitFor();
+      assert.ok(
+        await dialog.evaluate((el) => {
+          const rect = el.getBoundingClientRect();
+          return (
+            rect.left >= 0 &&
+            rect.right <= innerWidth &&
+            el.scrollWidth <= el.clientWidth
+          );
+        }),
+      );
+      const submit = dialog.locator(".auth-modal__submit");
+      assert.ok(await submit.evaluate((el) => el.disabled));
+      await dialog.getByRole("checkbox").check();
+      await submit.click();
+      await button("账号菜单").waitFor();
+      assert.equal(
+        state.requests.filter((r) => r === "/auth/registration/email-code")
+          .length,
+        1,
+      );
+    }),
+);
+
+test(
+  "home auth skips the code field when email verification is disabled",
+  options,
+  () =>
+    withHome(async ({ page, state, go, button }) => {
+      state.site = {
+        ...DEFAULT_SITE_CONFIG,
+        features: {
+          ...DEFAULT_SITE_CONFIG.features,
+          registrationEmailVerificationRequired: false,
+        },
+      };
+      await go("/auth/login");
+      await button("注册").click();
+      const dialog = page.getByRole("dialog");
+      await dialog.locator('input[autocomplete="username"]').fill("tester");
+      await dialog
+        .locator('input[autocomplete="email"]')
+        .fill("qa@example.test");
+      assert.equal(
+        await dialog.locator('input[autocomplete="one-time-code"]').count(),
+        0,
+      );
+      await dialog
+        .locator('input[autocomplete="new-password"]')
+        .fill("home-test-scenario");
+      await dialog.getByRole("checkbox").check();
+      await dialog.locator(".auth-modal__submit").click();
+      await button("账号菜单").waitFor();
+      assert.equal(
+        state.requests.includes("/auth/registration/email-code"),
+        false,
+      );
+    }),
+);
+
+test(
+  "home auth keeps password fields private and requires confirmation on a second device",
+  options,
+  () =>
+    withHome(async ({ page, state, go, login, button }) => {
+      state.loginConflict = true;
+      await go("/auth/login");
+      const dialog = page.getByRole("dialog");
+      const password = dialog.locator('input[autocomplete="current-password"]');
+      await dialog.locator('input[autocomplete="username"]').fill("tester");
+      await page.keyboard.press("Tab");
+      assert.ok(await password.evaluate((el) => el === document.activeElement));
+      await password.fill("home-test-scenario");
+      await button("显示密码").click();
+      assert.equal(await password.getAttribute("type"), "text");
+      await button("注册").click();
+      const newPassword = dialog.locator('input[autocomplete="new-password"]');
+      assert.equal(await newPassword.inputValue(), "");
+      assert.equal(await newPassword.getAttribute("type"), "password");
+      await dialog.getByRole("button", { name: "登录", exact: true }).click();
+      await login();
+      await button("取消").click();
+      assert.equal(state.signedIn, false);
+      await dialog.locator(".auth-modal__submit").click();
+      await button("继续登录").click();
+      await button("账号菜单").waitFor();
+      assert.equal(state.signedIn, true);
+    }),
+);
+
+test(
+  "home auth keeps dark mode from sign-in through password recovery and back",
+  options,
+  () =>
+    withHome(async ({ page, go, button }) => {
+      await go();
+      await button("切换到暗黑模式").click();
+      await page
+        .locator("header")
+        .getByRole("button", { name: /登录/ })
+        .click();
+      const dialog = page.locator('.auth-modal[data-mode="dark"]');
+      assert.equal(
+        await dialog.evaluate((el) => getComputedStyle(el).colorScheme),
+        "dark",
+      );
+      await dialog.getByRole("button", { name: /忘记密码/ }).click();
+      await dialog
+        .locator('input[autocomplete="email"]')
+        .fill("qa@example.test");
+      await dialog.locator(".auth-modal__submit").click();
+      await dialog.locator('input[autocomplete="one-time-code"]').waitFor();
+      assert.equal(
+        await dialog.locator('input[autocomplete="new-password"]').count(),
+        2,
+      );
+      await dialog.getByRole("button", { name: "返回登录" }).click();
+      await dialog.locator('input[autocomplete="current-password"]').waitFor();
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "hidden" });
+    }, "light"),
+);
+
+test(
+  "home auth verifies matching new passwords before returning to sign-in",
+  options,
+  () =>
+    withHome(async ({ page, state, go }) => {
+      await go("/auth/reset-password");
+      const dialog = page.getByRole("dialog");
+      await dialog
+        .locator('input[autocomplete="email"]')
+        .fill("qa@example.test");
+      await dialog
+        .locator('input[autocomplete="one-time-code"]')
+        .fill("123456");
+      const inputs = dialog.locator('input[autocomplete="new-password"]');
+      await inputs.first().fill("home-test-scenario");
+      await inputs.last().fill("home-test-mismatch");
+      await dialog.locator(".auth-modal__submit").click();
+      await dialog.getByText("两次输入的新密码不一致").waitFor();
+      assert.equal(state.requests.includes("/auth/password/reset"), false);
+      await inputs.last().fill("home-test-scenario");
+      await dialog.locator(".auth-modal__submit").click();
+      await dialog.getByText(/密码已重置/).waitFor();
+      assert.equal(
+        await dialog
+          .locator('input[autocomplete="current-password"]')
+          .inputValue(),
+        "",
+      );
+      assert.equal(
+        state.requests.filter((p) => p === "/auth/password/reset").length,
+        1,
+      );
+    }),
+);
 
 test(
   "home keeps guest examples public, cancels sign-in actions and opens only the selected project",
@@ -386,6 +1050,7 @@ test(
       await page.locator("nav").getByRole("button", { name: /社区/ }).click();
       await page.getByRole("dialog").waitFor();
       assert.equal(await page.locator(".auth-mode-switch").count(), 0);
+      await page.getByRole("dialog").getByText("试着画一幅画").waitFor();
       assert.equal(state.requests.includes("/community/posts"), false);
       await login();
       await page.getByRole("heading", { name: "社区灵感" }).waitFor();

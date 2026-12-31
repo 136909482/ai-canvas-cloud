@@ -24,6 +24,7 @@ import {
 import { changeAuthPassword } from "./api";
 import { ProfileHeader } from "./ProfileHeader";
 import { useAuthStore } from "./useAuthStore";
+import { saveBeforeNavigation } from "@/features/projectManager/saveBeforeNavigation";
 
 import {
   useSettingsDialogStore,
@@ -458,8 +459,10 @@ export function AccountMenu() {
           tabIndex={-1}
           className={`${rowClass} mt-1.5 hover:bg-red-500/10 hover:text-red-600 dark:hover:text-red-300`}
           onClick={() => {
-            setIsOpen(false);
-            void logout();
+            void saveBeforeNavigation(async () => {
+              setIsOpen(false);
+              await logout();
+            });
           }}
         >
           <LogOut size={15} />

@@ -34,7 +34,7 @@ export function getProjectManagerStatusView(
     case "saving":
       return {
         label: "保存中",
-        title: "正在写入当前项目文件。",
+        title: "正在将画布改动同步到云端。",
         tone: "info",
       };
     case "error":
@@ -49,29 +49,17 @@ export function getProjectManagerStatusView(
         title: "当前改动尚未同步到云端，等待下一次自动保存。",
         tone: "warning",
       };
-    case "auto-saved-manual-dirty":
-      return {
-        label: "已自动保存",
-        title: `已在 ${new Date(status.at).toLocaleString("zh-CN")} 自动同步到云端，但尚未手动保存为项目保存点。`,
-        tone: "warning",
-      };
     case "auto-saved":
       return {
         label: "已自动保存",
         title: `已在 ${new Date(status.at).toLocaleString("zh-CN")} 自动同步到云端。`,
         tone: "success",
       };
-    case "manual-saved":
+    case "synced":
       return {
-        label: "已手动保存",
-        title: `已在 ${new Date(status.at).toLocaleString("zh-CN")} 手动保存。`,
+        label: "已同步",
+        title: "画布已与云端同步，后续改动会自动保存。",
         tone: "success",
-      };
-    case "not-saved":
-      return {
-        label: "尚未保存",
-        title: "当前项目还没有写入记录。",
-        tone: "neutral",
       };
   }
 }

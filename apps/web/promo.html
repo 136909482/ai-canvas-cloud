@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="theme-color" content="#f8f9fc" />
+    <meta
+      name="description"
+      content="用 30 秒看一张水母海报的创作过程。在 AI Canvas 连接参考图和提示词，尝试不同风格，把作品保存在云端。"
+    />
+    <title>AI Canvas · 把灵感连成作品</title>
+    <link rel="icon" href="/favicon-32.png" />
+    <link rel="stylesheet" href="./src/promo/promo.css" />
+  </head>
+  <body>
+    <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <defs>
+        <symbol id="external" viewBox="0 0 24 24">
+          <path d="M5 19 19 5M5 5h14v14" />
+        </symbol>
+        <symbol id="arrow" viewBox="0 0 24 24">
+          <path d="M3 12h18m-8-8 8 8-8 8" />
+        </symbol>
+        <symbol id="share" viewBox="0 0 24 24">
+          <circle cx="18" cy="5" r="3" />
+          <circle cx="18" cy="19" r="3" />
+          <circle cx="6" cy="12" r="3" />
+          <path d="m9 10.5 6-4m-6 7 6 4" />
+        </symbol>
+        <symbol id="expand" viewBox="0 0 24 24">
+          <path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5" />
+        </symbol>
+        <symbol id="shrink" viewBox="0 0 24 24">
+          <path d="M9 4v5H4m11-5v5h5m-5 11v-5h5M9 20v-5H4" />
+        </symbol>
+        <symbol id="play" viewBox="0 0 24 24">
+          <path fill="currentColor" d="m6 4 14 8-14 8Z" />
+        </symbol>
+        <symbol id="pause" viewBox="0 0 24 24">
+          <path stroke-width="4" d="M8 5v14m8-14v14" />
+        </symbol>
+        <symbol id="copy" viewBox="0 0 24 24">
+          <rect x="8" y="8" width="12" height="13" rx="2" />
+          <path d="M15 5V4q0-1-2-1H5Q3 3 3 5v9q0 2 2 2" />
+        </symbol>
+        <symbol id="close" viewBox="0 0 24 24">
+          <path d="M5 5l14 14M19 5 5 19" />
+        </symbol>
+        <symbol id="image" viewBox="0 0 24 24">
+          <rect x="3" y="3" width="18" height="18" rx="3" />
+          <circle cx="9" cy="9" r="1.5" />
+          <path d="m6 21 10-11 5 5" />
+        </symbol>
+        <symbol id="type" viewBox="0 0 24 24">
+          <path d="M4 8V4h16v4M12 4v16m-4 0h8" />
+        </symbol>
+        <symbol id="cloud" viewBox="0 0 24 24">
+          <path d="M7 18a5 5 0 1 1-.9-10A6 6 0 0 1 18 9a4.5 4.5 0 1 1 0 9Z" />
+          <path d="m9 12 2 2 4-4" />
+        </symbol>
+        <symbol id="spark" viewBox="0 0 24 24">
+          <path
+            d="M10 4q1 8 9 9-8 1-9 9-1-8-9-9 8-1 9-9Z"
+            fill="currentColor"
+          />
+          <path d="M19 1v6m-3-3h6" />
+        </symbol>
+      </defs>
+    </svg>
+    <div class="page">
+      <header>
+        <a
+          class="brand"
+          href="https://canvas.aspilin.net/"
+          target="_blank"
+          rel="noopener"
+        >
+          <img
+            src="/brand/ai-canvas-mark.png"
+            alt=""
+            width="40"
+            height="40"
+          />AI Canvas
+        </a>
+        <button id="full" class="round" aria-label="全屏演示" title="全屏演示">
+          <svg><use href="#expand" /></svg>
+        </button>
+        <button id="invite">
+          <svg><use href="#share" /></svg>分享给同事
+        </button>
+      </header>
+      <main>
+        <div class="intro">
+          <div class="eyebrow">
+            <svg><use href="#spark" /></svg><span>AI 视觉创作平台</span>
+          </div>
+          <div id="script" aria-live="polite">
+            <h1>
+              <span id="line">把灵感，</span><br /><span id="lead">连成</span
+              ><em id="accent">作品</em>。
+            </h1>
+            <p id="desc">
+              把参考图、提示词和生成结果放在同一张画布上。<br />试试把这只水母，做成一张蓝晒海报。
+            </p>
+          </div>
+          <div class="actions">
+            <a
+              class="primary"
+              href="https://canvas.aspilin.net/"
+              target="_blank"
+              rel="noopener"
+              >开始创作<svg><use href="#external" /></svg
+            ></a>
+            <button id="demo">
+              <svg><use href="#play" /></svg><span>30 秒演示</span>
+            </button>
+          </div>
+        </div>
+
+        <section class="stage" aria-label="交互式作品示例">
+          <div class="scene" id="canvas">
+            <svg class="wires" viewBox="0 0 700 580" aria-hidden="true">
+              <path d="M240 130 C319 130 272 267 345 267" />
+              <path d="M258 423 C336 423 274 267 345 267" />
+            </svg>
+            <button
+              class="ref floating"
+              data-art="tide"
+              aria-label="预览参考图，潮汐之外"
+            >
+              <img alt="海岸上空发光的紫色水母" />
+              <span class="badge"
+                ><svg><use href="#image" /></svg>参考图</span
+              >
+              <i class="port"></i>
+            </button>
+            <button
+              class="note floating"
+              data-art="print"
+              aria-label="查看并复制海报提示词"
+            >
+              <span class="note-label"
+                ><svg><use href="#type" /></svg>提示词<svg>
+                  <use href="#expand" /></svg
+              ></span>
+              <span>宝蓝色水母，米白纹理纸，蓝晒印刷，衬线标题 Drift。</span
+              ><i class="port"></i>
+            </button>
+            <button
+              class="poster"
+              data-art="print"
+              aria-label="预览作品，蓝晒海报"
+            >
+              <img alt="蓝晒水母海报 Drift" />
+              <i class="port"></i>
+              <i class="handle"></i><i class="handle"></i><i class="handle"></i
+              ><i class="handle"></i>
+              <svg class="marks" viewBox="0 0 68 60" aria-hidden="true">
+                <path d="M10 32Q14 16 24 5M26 41Q40 26 56 20M33 54l26-2" />
+              </svg>
+              <span class="pointer"
+                ><svg viewBox="0 0 38 40">
+                  <path d="M3 2 34 20 19 23 12 37Z" /></svg
+                >查看作品</span
+              >
+            </button>
+          </div>
+          <div class="scene fan" hidden>
+            <button data-art="coast">
+              <img alt="盛夏海岸" /><span>盛夏海岸</span>
+            </button>
+            <button data-art="tide">
+              <img alt="潮汐之外" /><span>潮汐之外</span>
+            </button>
+            <button data-art="fish">
+              <img alt="朱砂与银" /><span>朱砂与银</span>
+            </button>
+          </div>
+          <div class="scene variations" hidden>
+            <div class="frame floating">
+              <button class="variant-art" data-art="dream">
+                <img alt="深海入梦" />
+              </button>
+              <div>
+                <strong id="variant-title"></strong>
+                <p id="variant-prompt"></p>
+                <button class="copy-prompt">
+                  <svg><use href="#copy" /></svg>复制提示词
+                </button>
+              </div>
+            </div>
+            <div class="choices" role="group" aria-label="切换示例风格">
+              <button data-style="dream">双重曝光</button>
+              <button data-style="tide">梦幻逆光</button>
+              <button data-style="print">蓝晒海报</button>
+            </div>
+          </div>
+          <div class="scene project" hidden>
+            <div class="folder floating">
+              <div class="folder-top">
+                <b>水母海报企划</b
+                ><span
+                  ><svg><use href="#cloud" /></svg>已保存到云端</span
+                >
+              </div>
+              <div class="files">
+                <button data-art="tide">
+                  <img alt="参考图" /><span>灵感参考</span>
+                </button>
+                <button data-art="dream">
+                  <img alt="双重曝光" /><span>风格探索</span>
+                </button>
+                <button data-art="print">
+                  <img alt="蓝晒海报" /><span>海报成品</span>
+                </button>
+              </div>
+            </div>
+            <button class="scan floating">
+              <img
+                src="./src/promo/site-qr.png"
+                alt="AI Canvas 网站二维码"
+              /><span>扫码开始创作<small>canvas.aspilin.net</small></span>
+            </button>
+          </div>
+        </section>
+      </main>
+      <footer>
+        <nav aria-label="演示章节">
+          <button aria-current="step"><span>01</span>创作画布</button>
+          <button><span>02</span>精选灵感</button>
+          <button><span>03</span>风格探索</button>
+          <button><span>04</span>云端项目</button>
+        </nav>
+        <div class="controls">
+          <button
+            class="round"
+            id="prev"
+            aria-label="上一幕"
+            title="上一幕（←）"
+          >
+            <svg><use href="#arrow" /></svg>
+          </button>
+          <button
+            class="round"
+            id="next"
+            aria-label="下一幕"
+            title="下一幕（→）"
+          >
+            <svg><use href="#arrow" /></svg>
+          </button>
+        </div>
+      </footer>
+    </div>
+    <dialog id="detail" aria-labelledby="art-title">
+      <button class="close round" aria-label="关闭">
+        <svg><use href="#close" /></svg>
+      </button>
+      <article>
+        <img id="preview" alt="" />
+        <div>
+          <small>精选灵感 · 示例作品</small>
+          <h2 id="art-title"></h2>
+          <p id="prompt"></p>
+          <button class="copy-prompt primary">
+            <svg><use href="#copy" /></svg>复制提示词
+          </button>
+          <a
+            href="https://canvas.aspilin.net/#gallery"
+            target="_blank"
+            rel="noopener"
+            >去灵感画廊<svg><use href="#external" /></svg
+          ></a>
+        </div>
+      </article>
+    </dialog>
+    <dialog id="share-dialog" aria-labelledby="share-title">
+      <button class="close round" aria-label="关闭">
+        <svg><use href="#close" /></svg>
+      </button>
+      <h2 id="share-title">分享 AI Canvas</h2>
+      <p>扫码打开网站，或复制邀请语发给同事。</p>
+      <img src="./src/promo/site-qr.png" alt="AI Canvas 网站二维码" />
+      <a href="https://canvas.aspilin.net/" target="_blank" rel="noopener"
+        >canvas.aspilin.net<svg><use href="#external" /></svg
+      ></a>
+      <button class="primary" id="copy-invite">
+        <svg><use href="#copy" /></svg>复制邀请语
+      </button>
+    </dialog>
+    <script type="module" src="./src/promo/promo.ts"></script>
+  </body>
+</html>

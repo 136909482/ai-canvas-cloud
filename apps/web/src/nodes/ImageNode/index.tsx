@@ -1,6 +1,5 @@
-﻿import { memo, useState, useRef, useCallback, useEffect } from "react";
-import { useMemo } from "react";
-import { Handle, Position, type OnResizeEnd } from "@xyflow/react";
+﻿import { memo, useState, useRef, useCallback, useEffect, useMemo } from "react";
+import { Handle, Position } from "@xyflow/react";
 import {
   Brush,
   Image as ImageIcon,
@@ -12,7 +11,9 @@ import { importImageFile } from "@/features/imageImport/runtime";
 import {
   getImportedImageNodeSize,
   getLegacyImportedImageNodeSize,
-  IMAGE_NODE_BORDER_SIZE,
+  getStoredImageSize,
+  IMAGE_RESIZE_MIN,
+  IMAGE_RESIZE_MAX,
 } from "@/features/imageImport/imageImportSizing";
 import { getClipboardImageFiles } from "@/components/canvas/canvasClipboard";
 import { shouldIgnoreCanvasPaste } from "@/components/canvas/canvasDomUtils";
@@ -55,16 +56,6 @@ const UI_TEXT = {
 const NODE_TOOLBAR_CLASS_NAME = `nodrag nopan flex items-center gap-1 p-[5px] ${themeClasses.nodeToolbarPanel}`;
 const NODE_TOOLBAR_BUTTON_CLASS_NAME = `${themeClasses.nodeToolbarButton} h-7 w-7`;
 
-function getStoredImageDimension(...values: unknown[]) {
-  for (const value of values) {
-    if (typeof value === "number" && Number.isFinite(value) && value > 0) {
-      return Math.round(value);
-    }
-  }
-
-  return 0;
-}
-
 export const ImageNode = memo(function ImageNode({
   id,
   data,
@@ -72,17 +63,8 @@ export const ImageNode = memo(function ImageNode({
   dragging,
 }: ImageNodeProps) {
   recordComponentRender("ImageNode");
-  const MIN_IMAGE_NODE_WIDTH = 180;
-  const MIN_IMAGE_NODE_HEIGHT = 180;
   const updateNodeData = useCanvasStore((s) => s.updateNodeData);
-  const nodeWidth = useCanvasStore(
-    (s) => s.nodes.find((node) => node.id === id)?.width,
-  );
-  const nodeHeight = useCanvasStore(
-    (s) => s.nodes.find((node) => node.id === id)?.height,
-  );
   const openImageEditor = useImageEditorStore((s) => s.open);
-  const beginTransaction = useHistoryStore((s) => s.beginTransaction);
   const runTracked = useHistoryStore((s) => s.runTracked);
   const workspaceConfigured = useSettingsStore(
     (s) => s.runtime.workspaceConfigured,
@@ -95,38 +77,14 @@ export const ImageNode = memo(function ImageNode({
   const [showCommunitySubmission, setShowCommunitySubmission] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const storedImageInfo = useMemo(() => {
-    const width = getStoredImageDimension(
-      data.imageAsset?.originalWidth,
-      data.imageNaturalWidth,
-      data.imageWidth,
-    );
-    const height = getStoredImageDimension(
-      data.imageAsset?.originalHeight,
-      data.imageNaturalHeight,
-      data.imageHeight,
-    );
-
-    if (width <= 0 || height <= 0) {
-      return null;
-    }
+    const size = getStoredImageSize(data);
+    if (!size) return null;
 
     return {
-      width,
-      height,
-      name:
-        typeof data.name === "string" && data.name.trim().length > 0
-          ? data.name
-          : "",
+      ...size,
+      name: typeof data.name === "string" && data.name.trim() ? data.name : "",
     };
-  }, [
-    data.imageAsset?.originalHeight,
-    data.imageAsset?.originalWidth,
-    data.imageHeight,
-    data.imageNaturalHeight,
-    data.imageNaturalWidth,
-    data.imageWidth,
-    data.name,
-  ]);
+  }, [data]);
 
   const handleFile = useCallback(
     async (file: File) => {
@@ -224,9 +182,7 @@ export const ImageNode = memo(function ImageNode({
     if (
       !data.imageUrl ||
       effectiveImageInfo.width <= 0 ||
-      effectiveImageInfo.height <= 0 ||
-      nodeWidth === undefined ||
-      nodeHeight === undefined
+      effectiveImageInfo.height <= 0
     )
       return;
 
@@ -234,7 +190,9 @@ export const ImageNode = memo(function ImageNode({
       effectiveImageInfo.width,
       effectiveImageInfo.height,
     );
-    if (nodeWidth !== legacySize.width || nodeHeight !== legacySize.height)
+    // Check legacy padding when the image loads, not on every manual resize.
+    const node = useCanvasStore.getState().nodes.find((item) => item.id === id);
+    if (node?.width !== legacySize.width || node.height !== legacySize.height)
       return;
 
     const currentSize = getImportedImageNodeSize(
@@ -244,31 +202,11 @@ export const ImageNode = memo(function ImageNode({
     updateNodeData(id, currentSize);
   }, [
     data.imageUrl,
-    effectiveImageInfo,
+    effectiveImageInfo.width,
+    effectiveImageInfo.height,
     id,
-    nodeHeight,
-    nodeWidth,
     updateNodeData,
   ]);
-
-  const handleResizeEnd: OnResizeEnd = useCallback(
-    (_event, params) => {
-      if (!data.imageUrl || effectiveImageInfo.width === 0) return;
-
-      const imgAspect = effectiveImageInfo.width / effectiveImageInfo.height;
-      const width = Math.max(Math.round(params.width), MIN_IMAGE_NODE_WIDTH);
-      const height = Math.max(
-        Math.round((width - IMAGE_NODE_BORDER_SIZE) / imgAspect) +
-          IMAGE_NODE_BORDER_SIZE,
-        MIN_IMAGE_NODE_HEIGHT,
-      );
-
-      runTracked(() => {
-        updateNodeData(id, { width, height });
-      });
-    },
-    [data.imageUrl, effectiveImageInfo, id, runTracked, updateNodeData],
-  );
 
   useEffect(() => {
     if (!data.imageUrl) {
@@ -409,13 +347,11 @@ export const ImageNode = memo(function ImageNode({
       >
         <NodeResizerPreset
           selected={selected}
-          minWidth={MIN_IMAGE_NODE_WIDTH}
-          minHeight={MIN_IMAGE_NODE_HEIGHT}
-          maxWidth={800}
-          maxHeight={800}
+          minWidth={IMAGE_RESIZE_MIN}
+          minHeight={IMAGE_RESIZE_MIN}
+          maxWidth={IMAGE_RESIZE_MAX}
+          maxHeight={IMAGE_RESIZE_MAX}
           keepAspectRatio={Boolean(data.imageUrl)}
-          onResizeStart={data.imageUrl ? beginTransaction : undefined}
-          onResizeEnd={data.imageUrl ? handleResizeEnd : undefined}
           hideVisuals
         />
 

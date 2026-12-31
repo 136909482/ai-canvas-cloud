@@ -166,7 +166,7 @@ GET   /api/v1/settings
 PATCH /api/v1/settings
 ```
 
-两个接口都从可信 session 取得 `userId` 与当前 `workspaceId`，不接受客户端身份字段。GET 在尚未初始化时返回 `{ settings: null, updatedAt: null }`；初始化后返回完整画布偏好和更新时间。PATCH 至少包含一个字段并按字段合并，只接受 `autosaveIntervalMs`、`canvasTopBarCollapsed`、`alignmentGuidesEnabled`、`incomingEdgeAnimationEnabled`、`themeMode`、`canvasPerformanceMode`、`canvasGridEnabled`、`canvasEdgesEnabled`、`edgeStyle` 和 `lowQualityPreviewEnabled`。自动保存间隔只允许 `15000|30000|60000|120000|300000`，未知字段、Provider 配置、Key 和身份字段统一拒绝。
+两个接口都从可信 session 取得 `userId` 与当前 `workspaceId`，不接受客户端身份字段。GET 在尚未初始化时返回 `{ settings: null, updatedAt: null }`；初始化后返回完整画布偏好和更新时间。PATCH 至少包含一个字段并按字段合并，只接受 `autosaveIntervalMs`、`canvasTopBarCollapsed`、`alignmentGuidesEnabled`、`incomingEdgeAnimationEnabled`、`themeMode`、`canvasPerformanceMode`、`canvasGridEnabled`、`canvasEdgesEnabled`、`edgeStyle` 和 `lowQualityPreviewEnabled`。连续编辑时的最长自动保存间隔（毫秒）只允许 `15000|30000|60000|120000|300000`，未知字段、Provider 配置、Key 和身份字段统一拒绝。
 
 `canvasEdgesEnabled` 默认为 `true`，只控制节点连接线的显示，不修改连接关系；历史偏好缺少此字段时读取为 `true`，并保留其他偏好值。
 

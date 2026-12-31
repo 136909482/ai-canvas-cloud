@@ -32,13 +32,17 @@ import {
   getNodeBox,
   getResizeAlignmentSnap,
   type AlignmentGuides,
+  type NodeBox,
 } from "@/features/canvasAlignment/alignmentSnapping";
 import {
   getCanvasImagePreviewQuality,
   type CanvasImagePreviewQuality,
 } from "@/features/canvasPerformance/rendering";
 import { nodeTypes } from "@/nodes/nodeRegistry";
+import { getResizedImageBox } from "@/features/imageImport/imageImportSizing";
+import { FLUSH_SETTLED_DRAG } from "@/features/projectManager/projectAutosave";
 import { applyVisualNodeChanges } from "@/store/canvasLayoutGeometry";
+import { useHistoryStore } from "@/store/useHistoryStore";
 import { recordComponentRender } from "@/utils/performanceDiagnostics";
 import {
   clearCanvasImagePreviewCache,
@@ -193,6 +197,22 @@ function applyResizeSnapToChanges(
 
 function hasAlignmentGuides(guides: AlignmentGuides) {
   return Boolean(guides.vertical || guides.horizontal);
+}
+
+function imageResizeChanges(
+  { id, x, y, width, height }: NodeBox,
+  resizing: boolean,
+): NodeChange[] {
+  return [
+    { id, type: "position", position: { x, y } },
+    {
+      id,
+      type: "dimensions",
+      resizing,
+      setAttributes: true,
+      dimensions: { width, height },
+    },
+  ];
 }
 
 function isActivePositionDragChange(change: NodeChange) {
@@ -491,7 +511,7 @@ export function CanvasFlowLayer({
   const isNodeDragRenderingActiveRef = useRef(false);
   const [interactiveNodes, setInteractiveNodes] = useState<Node[]>(nodes);
   const [alignmentGuides, setAlignmentGuides] = useState<AlignmentGuides>({});
-  const dragStopSnapFrameRef = useRef<number | null>(null);
+  const imageResizeRef = useRef<NodeBox | null>(null);
   const dragStopCommitFrameRef = useRef<number | null>(null);
   const nodeDragRenderRestoreTimeoutRef = useRef<number | null>(null);
   const nodeDragRenderRestoreFrameRef = useRef<number | null>(null);
@@ -589,7 +609,17 @@ export function CanvasFlowLayer({
 
   useEffect(() => {
     flushPendingNodeDragRef.current = flushNodeDragSettledChanges;
+    const flushSettled = () => {
+      if (
+        !isNodeDraggingRef.current &&
+        pendingNodeDragSettledChangesRef.current.length
+      ) {
+        flushNodeDragSettledChanges();
+      }
+    };
+    window.addEventListener(FLUSH_SETTLED_DRAG, flushSettled);
     return () => {
+      window.removeEventListener(FLUSH_SETTLED_DRAG, flushSettled);
       if (flushPendingNodeDragRef.current === flushNodeDragSettledChanges) {
         flushPendingNodeDragRef.current = null;
       }
@@ -933,11 +963,20 @@ export function CanvasFlowLayer({
 
       const resizeChange = effectiveChanges.find(isResizeDimensionChange);
 
-      if (!resizeChange || !shouldShowAlignmentGuides) {
-        if (resizeChange?.resizing === false) {
-          clearAlignmentGuides();
-        }
+      if (!resizeChange) {
         onNodesChange(effectiveChanges);
+        return;
+      }
+
+      // The end event only carries raw dimensions. Keep the last preview's
+      // snapped position too, especially for left/top handles.
+      const preview = imageResizeRef.current;
+      if (!resizeChange.resizing && preview?.id === resizeChange.id) {
+        imageResizeRef.current = null;
+        clearAlignmentGuides();
+        useHistoryStore.getState().runTracked(() => {
+          onNodesChange(imageResizeChanges(preview, false));
+        });
         return;
       }
 
@@ -954,27 +993,59 @@ export function CanvasFlowLayer({
         effectiveChanges,
         resizeChange,
       );
-      const nextNodes = nodes.map((currentNode) =>
-        currentNode.id === resizedNode.id ? resizedNode : currentNode,
-      );
-      const alignmentSnap = getResizeAlignmentSnap(
-        originalNode,
-        resizedNode,
-        nextNodes,
-      );
-      const snappedChanges = applyResizeSnapToChanges(
-        effectiveChanges,
-        originalNode,
-        resizedNode,
-        alignmentSnap.nextBox,
-      );
-
-      if (resizeChange.resizing) {
+      const alignmentSnap = shouldShowAlignmentGuides
+        ? getResizeAlignmentSnap(originalNode, resizedNode, nodes)
+        : null;
+      if (
+        resizeChange.resizing &&
+        alignmentSnap &&
+        hasAlignmentGuides(alignmentSnap.guides)
+      ) {
         setAlignmentGuides(alignmentSnap.guides);
       } else {
         clearAlignmentGuides();
       }
-      onNodesChange(snappedChanges);
+
+      if (
+        resizeChange.resizing &&
+        originalNode.type === "imageNode" &&
+        originalNode.data.imageUrl &&
+        effectiveChanges.every(
+          (change) =>
+            (change.type === "position" || change.type === "dimensions") &&
+            change.id === originalNode.id,
+        )
+      ) {
+        const box = getResizedImageBox(
+          originalNode.data,
+          originalNode.position,
+          alignmentSnap?.nextBox ?? getNodeBox(resizedNode),
+          Boolean(
+            alignmentSnap?.guides.horizontal && !alignmentSnap.guides.vertical,
+          ),
+        );
+        const nextPreview = { id: originalNode.id, ...box };
+        imageResizeRef.current = nextPreview;
+        // Keep pointer moves out of project subscribers and autosave.
+        const flow = flowStoreApi.getState();
+        flow.setNodes(
+          applyVisualNodeChanges(
+            flow.nodes,
+            imageResizeChanges(nextPreview, true),
+          ),
+        );
+        return;
+      }
+      onNodesChange(
+        alignmentSnap
+          ? applyResizeSnapToChanges(
+              effectiveChanges,
+              originalNode,
+              resizedNode,
+              alignmentSnap.nextBox,
+            )
+          : effectiveChanges,
+      );
     },
     [
       clearAlignmentGuides,
@@ -1118,26 +1189,12 @@ export function CanvasFlowLayer({
         applyNodePositions(currentNodes, settledPositions, false),
       );
 
-      if (!shouldSnap) {
-        queueNodeDragSettledChanges(
-          buildSettledPositionChanges(finalPositions),
-          { commit: true },
-        );
-        return;
-      }
-
-      if (dragStopSnapFrameRef.current !== null) {
-        window.cancelAnimationFrame(dragStopSnapFrameRef.current);
-      }
-
-      dragStopSnapFrameRef.current = window.requestAnimationFrame(() => {
-        queueNodeDragSettledChanges(
-          buildSettledPositionChanges(settledPositions),
-          { commit: true },
-        );
-
-        dragStopSnapFrameRef.current = null;
-      });
+      // Make the final snapped coordinates available even if navigation starts
+      // before the next animation frame. The usual delayed flush still applies.
+      queueNodeDragSettledChanges(
+        buildSettledPositionChanges(settledPositions),
+        { commit: true },
+      );
     },
     [
       clearAlignmentGuides,
@@ -1161,11 +1218,6 @@ export function CanvasFlowLayer({
       clearNodeDragRenderRestoreTimers();
       pendingNodeDragSettledChangesRef.current = [];
       shouldCommitNodeDragSettledChangesRef.current = false;
-
-      if (dragStopSnapFrameRef.current !== null) {
-        window.cancelAnimationFrame(dragStopSnapFrameRef.current);
-        dragStopSnapFrameRef.current = null;
-      }
 
       if (dragStopCommitFrameRef.current !== null) {
         window.cancelAnimationFrame(dragStopCommitFrameRef.current);

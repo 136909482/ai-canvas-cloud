@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import {
   Archive,
   ArrowUpDown,
@@ -14,6 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { getProjectManagerStatusView } from "@/features/projectManager/projectManagerStatus";
+import { saveBeforeNavigation } from "@/features/projectManager/saveBeforeNavigation";
 import { hasInterruptibleSynchronousImageTask } from "@/features/generateQueue/taskQueueView";
 import {
   formatStorageBytes,
@@ -42,52 +44,6 @@ import {
   type ProjectSortMode,
   type ProjectViewMode,
 } from "@/components/projectManager/projectManagerModel";
-
-async function confirmProceedWhenDirty(
-  dirty: boolean,
-  saveActiveProject: () => Promise<"saved" | "storage-required" | "no-project">,
-  confirm: ReturnType<typeof useFeedbackStore.getState>["confirm"],
-  notify: ReturnType<typeof useFeedbackStore.getState>["notify"],
-) {
-  if (!dirty) {
-    return true;
-  }
-
-  const shouldSave = await confirm({
-    title: "保存当前改动",
-    message: "当前项目有未保存的改动，是否先保存？",
-    confirmLabel: "先保存",
-    cancelLabel: "不保存",
-  });
-
-  if (shouldSave) {
-    let result: Awaited<ReturnType<typeof saveActiveProject>>;
-    try {
-      result = await saveActiveProject();
-    } catch {
-      // The project store reports the structured diagnostic and user feedback.
-      return false;
-    }
-
-    if (result === "storage-required") {
-      notify({
-        tone: "warning",
-        title: "需要缓存目录",
-        message: "首次保存前请先在存储设置里配置缓存目录。",
-      });
-      return false;
-    }
-
-    return result === "saved";
-  }
-
-  return confirm({
-    title: "放弃未保存改动",
-    message: "不保存当前改动，继续切换吗？",
-    confirmLabel: "继续切换",
-    tone: "danger",
-  });
-}
 
 function ProjectImportConflictDialog({
   candidate,
@@ -211,10 +167,8 @@ export function ProjectManagerDialog() {
   const commitProjectImport = useProjectStore(
     (state) => state.commitProjectImport,
   );
-  const saveActiveProject = useProjectStore((state) => state.saveActiveProject);
-  const hasUnsavedChanges = useProjectStore((state) => state.hasUnsavedChanges);
-  const getActivePersistenceStatus = useProjectStore(
-    (state) => state.getActivePersistenceStatus,
+  const activePersistenceStatus = useProjectStore(
+    useShallow((state) => state.getActivePersistenceStatus()),
   );
   const confirm = useFeedbackStore((state) => state.confirm);
   const notify = useFeedbackStore((state) => state.notify);
@@ -305,59 +259,40 @@ export function ProjectManagerDialog() {
   };
 
   const handleOpenProject = async (projectId: string) => {
-    if (
-      projectId !== activeProjectId &&
-      !(await confirmAndPersistRunningTasks())
-    ) {
-      return;
-    }
-
-    const shouldProceed = await confirmProceedWhenDirty(
-      hasUnsavedChanges(),
-      saveActiveProject,
-      confirm,
-      notify,
-    );
-
-    if (!shouldProceed) {
-      return;
-    }
-
-    const success = await loadProject(projectId);
-
-    if (success) {
+    if (projectId === activeProjectId) {
       close();
+      return;
+    }
+    if (!(await confirmAndPersistRunningTasks())) return;
+
+    try {
+      await saveBeforeNavigation(async () => {
+        if (await loadProject(projectId)) close();
+      });
+    } catch (error) {
+      notify({
+        tone: "error",
+        title: "项目切换失败",
+        message: error instanceof Error ? error.message : String(error),
+      });
     }
   };
 
   const handleCreateProject = async (name: string) => {
-    setDialogState(null);
-    if (!(await confirmAndPersistRunningTasks())) {
-      return;
-    }
+    if (!(await confirmAndPersistRunningTasks())) return;
 
-    const shouldProceed = await confirmProceedWhenDirty(
-      hasUnsavedChanges(),
-      saveActiveProject,
-      confirm,
-      notify,
-    );
+    await saveBeforeNavigation(async () => {
+      const projectId = await createProject(name);
+      if (projectId) {
+        close();
+        return;
+      }
 
-    if (!shouldProceed) {
-      return;
-    }
-
-    const projectId = await createProject(name);
-
-    if (projectId) {
-      close();
-      return;
-    }
-
-    notify({
-      tone: "error",
-      title: "项目创建失败",
-      message: "云端服务暂时不可用，请稍后重试。",
+      notify({
+        tone: "error",
+        title: "项目创建失败",
+        message: "云端服务暂时不可用，请稍后重试。",
+      });
     });
   };
 
@@ -369,7 +304,13 @@ export function ProjectManagerDialog() {
       return;
     }
 
-    await renameProject(target.id, name);
+    if (target.id === activeProjectId) {
+      await saveBeforeNavigation(async () => {
+        await renameProject(target.id, name);
+      });
+    } else {
+      await renameProject(target.id, name);
+    }
   };
 
   const handleDeleteProject = async (project: ProjectRecord) => {
@@ -447,15 +388,18 @@ export function ProjectManagerDialog() {
   ) => {
     setImportBusy(true);
     try {
-      const result = await commitProjectImport(
-        candidate.candidateId,
-        resolution,
-      );
-      setImportCandidate(null);
-      notify({
-        tone: "success",
-        title: resolution === "replace" ? "项目已替换" : "项目已导入",
-        message: `${result.project.name} 已导入云端，共导入 ${result.importedAssetCount} 个资产。`,
+      if (!(await confirmAndPersistRunningTasks())) return;
+      await saveBeforeNavigation(async () => {
+        const result = await commitProjectImport(
+          candidate.candidateId,
+          resolution,
+        );
+        setImportCandidate(null);
+        notify({
+          tone: "success",
+          title: resolution === "replace" ? "项目已替换" : "项目已导入",
+          message: `${result.project.name} 已导入云端，共导入 ${result.importedAssetCount} 个资产。`,
+        });
       });
     } catch (error) {
       notify({
@@ -491,16 +435,6 @@ export function ProjectManagerDialog() {
   };
 
   const handleArchiveProject = async (project: ProjectRecord) => {
-    if (project.id === activeProjectId) {
-      const shouldProceed = await confirmProceedWhenDirty(
-        hasUnsavedChanges(),
-        saveActiveProject,
-        confirm,
-        notify,
-      );
-      if (!shouldProceed) return;
-    }
-
     const confirmed = await confirm({
       title: "归档项目",
       message:
@@ -514,14 +448,18 @@ export function ProjectManagerDialog() {
       confirmLabel: "归档",
     });
     if (!confirmed) return;
-    if (project.id === activeProjectId && !(await persistActiveTaskQueue())) {
-      return;
+    const archive = async () => {
+      await archiveProject(project.id);
+      setSelectedProjectIds((current) =>
+        current.filter((id) => id !== project.id),
+      );
+    };
+    if (project.id === activeProjectId) {
+      if (!(await persistActiveTaskQueue())) return;
+      await saveBeforeNavigation(archive);
+    } else {
+      await archive();
     }
-
-    await archiveProject(project.id);
-    setSelectedProjectIds((current) =>
-      current.filter((id) => id !== project.id),
-    );
   };
 
   const handleRestoreProject = async (project: ProjectRecord) => {
@@ -580,7 +518,6 @@ export function ProjectManagerDialog() {
   };
 
   const hasProjects = filteredProjects.length > 0;
-  const activePersistenceStatus = getActivePersistenceStatus();
   const activeProjectStatusView = getProjectManagerStatusView(
     activePersistenceStatus,
   );

@@ -48,6 +48,16 @@ export function HomeBackground({ dark }: { dark: boolean }) {
   );
 }
 
+export function HomeHeadline({ headline }: { headline: string }) {
+  if (
+    headline === FALLBACK_SITE_CONFIG.config.home.headline ||
+    headline === "今天，想创作什么？"
+  ) {
+    return <img src={title} alt="今天，想创作什么？" />;
+  }
+  return headline;
+}
+
 export function HomeHero({
   home,
   create,
@@ -62,19 +72,12 @@ export function HomeHero({
   busy: boolean;
 }) {
   const defaults = FALLBACK_SITE_CONFIG.config.home;
-  const useHandwriting =
-    home.headline === defaults.headline ||
-    home.headline === "今天，想创作什么？";
   return (
     <>
       <div className={s.hero}>
         <div className={s.intro}>
           <h1>
-            {useHandwriting ? (
-              <img src={title} alt="今天，想创作什么？" />
-            ) : (
-              home.headline
-            )}
+            <HomeHeadline headline={home.headline} />
           </h1>
           <div className={s.primary}>
             <button

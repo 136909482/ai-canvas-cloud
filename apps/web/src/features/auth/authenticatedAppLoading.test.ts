@@ -97,37 +97,37 @@ test("anonymous application entry has no static canvas imports", async () => {
   );
 });
 
-test("authentication dialog keeps readable dark controls under the public light theme", async () => {
-  const css = await readFile("apps/web/src/index.css", "utf8");
-  const authModal = css.match(/\.auth-modal\s*\{([\s\S]*?)\}/)?.[1];
-
-  assert.ok(authModal, "authentication dialog styles must exist");
-  assert.match(authModal, /color-scheme:\s*dark/);
-  assert.match(authModal, /--text-primary:\s*#f7f7f4/);
-  assert.match(authModal, /--text-secondary:\s*#d8d8d4/);
-  assert.match(authModal, /--text-muted:\s*#a1a1aa/);
-  assert.match(authModal, /--control-bg:\s*rgba\(255, 255, 255, 0\.06\)/);
+test("authentication dialog follows the homepage theme for native and styled controls", async () => {
+  const [source, css] = await Promise.all([
+    readFile("apps/web/src/features/auth/AuthDialog.tsx", "utf8"),
+    readFile("apps/web/src/features/auth/AuthDialog.css", "utf8"),
+  ]);
+  assert.match(source, /data-mode=\{site\.dark \? "dark" : "light"\}/);
+  assert.match(
+    css,
+    /\.auth-modal\[data-mode="light"\]\s*\{\s*color-scheme:\s*light/,
+  );
+  assert.match(
+    css,
+    /\.auth-modal\[data-mode="dark"\]\s*\{\s*color-scheme:\s*dark/,
+  );
 });
 
 test("authentication dialog closes only through explicit controls", async () => {
-  const [source, css] = await Promise.all([
-    readFile("apps/web/src/features/auth/AuthGate.tsx", "utf8"),
-    readFile("apps/web/src/index.css", "utf8"),
-  ]);
-  const authBackdrop = css.match(/\.auth-modal-backdrop\s*\{([\s\S]*?)\}/)?.[1];
-  const authModal = css.match(/\.auth-modal\s*\{([\s\S]*?)\}/)?.[1];
-
-  assert.ok(authBackdrop, "authentication backdrop styles must exist");
-  assert.ok(authModal, "authentication dialog styles must exist");
-  assert.match(authBackdrop, /background:\s*rgba\(0, 0, 0, 0\.6\)/);
-  assert.doesNotMatch(authBackdrop, /backdrop-filter/);
-  assert.doesNotMatch(css, /\.home-scene-node/);
-  assert.match(authModal, /0 14px 32px rgba\(0, 0, 0, 0\.34\)/);
-  assert.doesNotMatch(authModal, /100px/);
-  assert.match(source, /event\.key === "Escape"[\s\S]*closeAuth\(\)/);
+  const source = await readFile(
+    "apps/web/src/features/auth/AuthDialog.tsx",
+    "utf8",
+  );
   assert.match(
     source,
-    /className="auth-modal__close"[\s\S]*onClick=\{closeAuth\}/,
+    /useDialogFocus<HTMLElement>\([\s\S]*if \(!isSubmitting\) onClose\(\)/,
   );
-  assert.doesNotMatch(source, /auth-modal-backdrop[\s\S]{0,240}onMouseDown/);
+  assert.match(
+    source,
+    /className="auth-modal__close"[\s\S]*onClick=\{onClose\}/,
+  );
+  assert.doesNotMatch(
+    source,
+    /className="auth-modal-backdrop"[^>]+on(?:Click|MouseDown|PointerDown)/,
+  );
 });

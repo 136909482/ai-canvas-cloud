@@ -93,11 +93,11 @@ export function CanvasPreferencesPanel() {
       </SettingsGroup>
       <SettingsGroup title="保存">
         <SettingsRow
-          label="自动保存间隔"
-          hint="定时保存画布变更，也可随时手动保存。"
+          label="连续编辑时的最长保存间隔"
+          hint="停止编辑约 1 秒后自动保存。连续编辑时，按所选间隔保存。"
         >
           <Choice
-            label="自动保存间隔"
+            label="连续编辑时的最长保存间隔"
             options={AUTOSAVE_INTERVAL_OPTIONS.map(({ value, label }) => ({
               id: value,
               label,

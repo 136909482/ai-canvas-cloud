@@ -1,3 +1,11 @@
+/* Keep these in CSS so the production light-dark() fallbacks use the
+   homepage selection even when the system theme is different. */
+.home[data-mode="light"] {
+  color-scheme: light;
+}
+.home[data-mode="dark"] {
+  color-scheme: dark;
+}
 .home {
   container: home / inline-size;
   isolation: isolate;

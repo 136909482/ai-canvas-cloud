@@ -149,7 +149,6 @@ export function HomePage({
       inert={authOpen}
       data-mode={site.dark ? "dark" : "light"}
       data-view={full ? view : "home"}
-      style={{ colorScheme: site.dark ? "dark" : "light" }}
     >
       <HomeBackground dark={site.dark} />
       <HomeHeader

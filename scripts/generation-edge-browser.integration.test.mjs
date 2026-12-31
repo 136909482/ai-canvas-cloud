@@ -284,6 +284,98 @@ test(
 );
 
 test(
+  "image corners resize live without project updates until a single undoable release",
+  browserOptions,
+  () =>
+    withCanvas(async (page) => {
+      const id = await page.evaluate(async () => {
+        const { useCanvasStore } = await import("/src/store/useCanvasStore.ts");
+        const canvas = useCanvasStore.getState();
+        const id = canvas.addNodeByType(
+          "imageNode",
+          { x: 410, y: 310 },
+          "exact",
+        );
+        const image = document.createElement("canvas");
+        image.width = 174;
+        image.height = 100;
+        canvas.updateNodeData(id, {
+          imageUrl: image.toDataURL(),
+          imageNaturalWidth: 8749,
+          imageNaturalHeight: 5033,
+          width: 502,
+          height: 290,
+        });
+        canvas.selectNode(id);
+        return id;
+      });
+      const node = page.getByTestId(`node-${id}`);
+      await node.locator("img.opacity-100").waitFor();
+      const readGeometry = (action) =>
+        page.evaluate(
+          async ({ id, action }) => {
+            const { useCanvasStore } =
+              await import("/src/store/useCanvasStore.ts");
+            const { useHistoryStore } =
+              await import("/src/store/useHistoryStore.ts");
+            if (action) useHistoryStore.getState()[action]();
+            const { width, height, position } = useCanvasStore
+              .getState()
+              .nodes.find((n) => n.id === id);
+            return {
+              width,
+              height,
+              position,
+              past: useHistoryStore.getState().past.length,
+            };
+          },
+          { id, action },
+        );
+      for (const [corner, dx, dy] of [
+        ["bottom.right", 72, 41],
+        ["top.left", 72, 41],
+        ["top.right", 72, -41],
+        ["bottom.left", 72, -41],
+      ]) {
+        // Restoring history clears the selection.
+        await page.evaluate(async (id) => {
+          const { useCanvasStore } =
+            await import("/src/store/useCanvasStore.ts");
+          useCanvasStore.getState().selectNode(id);
+        }, id);
+        const handle = node.locator(
+          ".react-flow__resize-control.handle." + corner,
+        );
+        const bounds = await handle.boundingBox();
+        const before = await node.boundingBox();
+        const initial = await readGeometry();
+        const x = bounds.x + bounds.width / 2;
+        const y = bounds.y + bounds.height / 2;
+        await page.mouse.move(x, y);
+        await page.mouse.down();
+        await page.mouse.move(x + dx, y + dy, { steps: 12 });
+        const live = await node.boundingBox();
+        assert.ok(Math.abs(live.width - before.width) > 50, corner);
+        assert.deepEqual(await readGeometry(), initial, corner);
+        const fixedX = (r) => r.x + (corner.includes("left") ? r.width : 0);
+        const fixedY = (r) => r.y + (corner.includes("top") ? r.height : 0);
+        assert.ok(Math.abs(fixedX(live) - fixedX(before)) < 1, corner);
+        assert.ok(Math.abs(fixedY(live) - fixedY(before)) < 1, corner);
+        await page.mouse.up();
+        const final = await readGeometry();
+        assert.equal(final.past, initial.past + 1, corner);
+        assert.equal(
+          final.height,
+          Math.round(((final.width - 2) * 5033) / 8749) + 2,
+        );
+        assert.deepEqual(await node.boundingBox(), live, corner);
+        assert.deepEqual(await readGeometry("undo"), initial, corner);
+        assert.deepEqual(await readGeometry("redo"), final, corner);
+      }
+    }),
+);
+
+test(
   "resizing any group corner leaves the image and comparison nodes in place",
   browserOptions,
   () =>

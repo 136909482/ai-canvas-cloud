@@ -7,6 +7,7 @@ import {
 } from "@/store/useSettingsDialogStore";
 import { useDialogFocus } from "@/hooks/useDialogFocus";
 import { useAuthStore } from "@/features/auth/useAuthStore";
+import { saveBeforeNavigation } from "@/features/projectManager/saveBeforeNavigation";
 import { StorageSettingsPanel } from "../StorageSettingsDialog";
 import { AccountSettingsPanel } from "@/features/auth/AccountMenu";
 import { CommunityPostingSettings } from "@/features/auth/CommunityPostingSettings";
@@ -118,8 +119,10 @@ export function SettingsDialog() {
             className="settings-nav-item sc-logout"
             data-testid="settings-logout-button"
             onClick={() => {
-              close();
-              void logout();
+              void saveBeforeNavigation(async () => {
+                close();
+                await logout();
+              });
             }}
           >
             <LogOut size={15} />

@@ -31,30 +31,14 @@ function runProjectManagerStatusTests() {
     "pending autosave should be a warning",
   );
 
-  const autoSavedManualDirty = getProjectManagerStatusView({
-    kind: "auto-saved-manual-dirty",
-    at: 1,
-  });
+  const saved = getProjectManagerStatusView({ kind: "auto-saved", at: 1 });
   assert(
-    autoSavedManualDirty.label === "已自动保存",
-    "auto-saved manual dirty state should stay compact",
+    saved.label === "已自动保存" && saved.tone === "success",
+    "cloud sync completes the save",
   );
   assert(
-    autoSavedManualDirty.title.includes("尚未手动保存"),
-    "auto-saved manual dirty title should explain the manual savepoint",
-  );
-
-  const manualSaved = getProjectManagerStatusView({
-    kind: "manual-saved",
-    at: 1,
-  });
-  assert(
-    manualSaved.label === "已手动保存",
-    "manual save state should be visible",
-  );
-  assert(
-    manualSaved.tone === "success",
-    "manual save should be a success state",
+    getProjectManagerStatusView({ kind: "synced" }).tone === "success",
+    "opening a saved project should not show a warning",
   );
 
   const error = getProjectManagerStatusView({

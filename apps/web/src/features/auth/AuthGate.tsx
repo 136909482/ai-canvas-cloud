@@ -1,20 +1,21 @@
 import {
   useCallback,
   useEffect,
-  useMemo,
   useRef,
   useState,
   type ReactNode,
 } from "react";
 import {
+  ArrowLeft,
+  ArrowRight,
   Eye,
   EyeOff,
   Loader2,
   LockKeyhole,
-  LogIn,
+  Mail,
   ShieldAlert,
-  UserPlus,
-  X,
+  ShieldCheck,
+  UserRound,
 } from "lucide-react";
 import {
   AUTH_SESSION_EXPIRED_EVENT,
@@ -38,6 +39,7 @@ import {
   parseLoginConflictDetails,
   type LoginConflict,
 } from "./loginConflict";
+import { AuthDialog, AuthField, type AuthMode } from "./AuthDialog";
 import { useAuthStore } from "./useAuthStore";
 import {
   isWorkspaceRoute,
@@ -49,9 +51,6 @@ import { themeClasses } from "@/styles/themeClasses";
 interface AuthGateProps {
   children: ReactNode;
 }
-
-type AuthMode = "login" | "register" | "forgot" | "reset";
-type AuthModalAnimationPhase = "enter" | "settled" | "out" | "in";
 
 const USERNAME_PATTERN = /^[A-Za-z][A-Za-z0-9_]{2,29}$/;
 const RESERVED_USERNAMES = new Set([
@@ -136,12 +135,6 @@ export function AuthGate({ children }: AuthGateProps) {
   const [mode, setMode] = useState<AuthMode>(() =>
     window.location.pathname === "/auth/reset-password" ? "reset" : "login",
   );
-  const [authModalAnimationPhase, setAuthModalAnimationPhase] =
-    useState<AuthModalAnimationPhase>("enter");
-  const [pendingAuthMode, setPendingAuthMode] = useState<Extract<
-    AuthMode,
-    "login" | "register"
-  > | null>(null);
   const [isAuthOpen, setIsAuthOpen] = useState(
     () =>
       window.location.pathname === "/auth/reset-password" ||
@@ -198,27 +191,14 @@ export function AuthGate({ children }: AuthGateProps) {
   const sessionProbeInFlightRef = useRef(false);
   const lastSessionProbeAtRef = useRef(0);
 
-  const openAuth = (nextMode: Extract<AuthMode, "login" | "register">) => {
+  const openAuth = (nextMode: Exclude<AuthMode, "reset">) => {
     setSubmitError(null);
     setSubmitMessage(null);
     setLoginConflict(null);
 
-    const shouldFlip =
-      isAuthOpen &&
-      (mode === "login" || mode === "register") &&
-      mode !== nextMode &&
-      authModalAnimationPhase !== "out" &&
-      authModalAnimationPhase !== "in" &&
-      !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-
-    if (shouldFlip) {
-      setPendingAuthMode(nextMode);
-      setAuthModalAnimationPhase("out");
-      return;
-    }
-
-    setPendingAuthMode(null);
-    setAuthModalAnimationPhase(isAuthOpen ? "settled" : "enter");
+    setPassword("");
+    setConfirmPassword("");
+    setShowPassword(false);
     setMode(nextMode);
     setIsAuthOpen(true);
   };
@@ -234,9 +214,10 @@ export function AuthGate({ children }: AuthGateProps) {
 
     setHomeAction(null);
     setIsAuthOpen(false);
+    setPassword("");
+    setConfirmPassword("");
+    setShowPassword(false);
     setMode("login");
-    setPendingAuthMode(null);
-    setAuthModalAnimationPhase("enter");
     setEmailVerificationCode("");
     setAcceptedTermsAndPrivacy(false);
     setRegistrationCodeCooldown(0);
@@ -271,9 +252,9 @@ export function AuthGate({ children }: AuthGateProps) {
       mode === "register" &&
       !registrationSiteConfig.features.registrationEnabled
     ) {
+      setPassword("");
+      setShowPassword(false);
       setMode("login");
-      setPendingAuthMode(null);
-      setAuthModalAnimationPhase("settled");
     }
   }, [mode, registrationSiteConfig.features.registrationEnabled]);
 
@@ -307,31 +288,6 @@ export function AuthGate({ children }: AuthGateProps) {
       );
     };
   }, [checkSession]);
-
-  useEffect(() => {
-    if (
-      !isAuthOpen ||
-      status === "checking" ||
-      (status === "authenticated" && mode !== "reset")
-    ) {
-      return;
-    }
-
-    const previousOverflow = document.body.style.overflow;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !isSubmitting) {
-        closeAuth();
-      }
-    };
-
-    document.body.style.overflow = "hidden";
-    window.addEventListener("keydown", handleKeyDown);
-
-    return () => {
-      document.body.style.overflow = previousOverflow;
-      window.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [closeAuth, isAuthOpen, isSubmitting, status, mode]);
 
   useEffect(() => {
     if (status !== "authenticated" || mode === "reset") return;
@@ -392,25 +348,6 @@ export function AuthGate({ children }: AuthGateProps) {
     };
   }, [checkSession, mode, session, status]);
 
-  const helperText = useMemo(() => {
-    if (mode === "login") {
-      return "登录后继续访问你的项目。";
-    }
-
-    if (mode === "register") {
-      return "注册后即可创建和管理多个项目。";
-    }
-
-    if (mode === "forgot") {
-      return "输入邮箱后，我们会发送 6 位密码重置验证码。";
-    }
-
-    return "输入邮箱验证码并设置新密码，重置成功后请重新登录。";
-  }, [mode]);
-  const isAuthModeTransitioning =
-    authModalAnimationPhase === "out" || authModalAnimationPhase === "in";
-  const authFlipDirection =
-    (pendingAuthMode ?? mode) === "register" ? "forward" : "backward";
   const usernameValidationMessage =
     mode === "register" && username.length > 0
       ? getUsernameValidationMessage(username)
@@ -418,30 +355,6 @@ export function AuthGate({ children }: AuthGateProps) {
   const loginConflictPresentation = loginConflict
     ? getLoginConflictPresentation(loginConflict)
     : null;
-
-  const handleAuthModeAnimationEnd = (
-    event: React.AnimationEvent<HTMLElement>,
-  ) => {
-    if (event.target !== event.currentTarget) {
-      return;
-    }
-
-    if (authModalAnimationPhase === "enter") {
-      setAuthModalAnimationPhase("settled");
-      return;
-    }
-
-    if (authModalAnimationPhase === "out" && pendingAuthMode) {
-      setMode(pendingAuthMode);
-      setAuthModalAnimationPhase("in");
-      return;
-    }
-
-    if (authModalAnimationPhase === "in") {
-      setPendingAuthMode(null);
-      setAuthModalAnimationPhase("settled");
-    }
-  };
 
   const handleSendRegistrationCode = async () => {
     const normalizedEmail = email.trim();
@@ -558,6 +471,7 @@ export function AuthGate({ children }: AuthGateProps) {
         setConfirmPassword("");
         setPasswordResetCode("");
         setPasswordResetCodeCooldown(0);
+        setShowPassword(false);
         setMode("login");
         await checkSession();
         setSubmitMessage("密码已重置，请用新密码登录。");
@@ -607,6 +521,16 @@ export function AuthGate({ children }: AuthGateProps) {
   }
 
   if (!showHome) return children;
+
+  const codeId =
+    mode === "reset"
+      ? "password-reset-email-code"
+      : "register-email-verification-code";
+  const cooldown =
+    mode === "reset" ? passwordResetCodeCooldown : registrationCodeCooldown;
+  const sendingCode =
+    mode === "reset" ? isSendingPasswordResetCode : isSendingRegistrationCode;
+
   return (
     <>
       <HomePage
@@ -630,464 +554,322 @@ export function AuthGate({ children }: AuthGateProps) {
       />
 
       {isAuthOpen && !authenticated ? (
-        <div className="auth-modal-backdrop" role="presentation">
-          <section
-            className={`auth-modal ${themeClasses.strongPanel}`}
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="auth-modal-title"
-            aria-busy={isSubmitting || isAuthModeTransitioning}
-            data-flip-phase={authModalAnimationPhase}
-            data-flip-direction={authFlipDirection}
-            onAnimationEnd={handleAuthModeAnimationEnd}
-          >
-            <button
-              type="button"
-              className="auth-modal__close"
-              onClick={closeAuth}
-              disabled={isSubmitting || isAuthModeTransitioning}
-              aria-label="关闭"
-            >
-              <X aria-hidden="true" />
-            </button>
-
-            <div className="auth-modal__header">
-              <img src={site.logoUrl} alt="" width="42" height="42" />
-              <div>
-                <h2 id="auth-modal-title">
-                  {mode === "login"
-                    ? "欢迎回来"
-                    : mode === "register"
-                      ? "创建 Cloud 账号"
-                      : mode === "forgot"
-                        ? "找回密码"
-                        : "重置密码"}
-                </h2>
-                <p>{helperText}</p>
-              </div>
-            </div>
-
-            {(mode === "login" || mode === "register") &&
-            registrationSiteConfig.features.registrationEnabled ? (
-              <div
-                className="auth-mode-switch"
-                data-mode={mode}
-                aria-label="认证方式"
+        <AuthDialog
+          site={site}
+          mode={mode}
+          isSubmitting={isSubmitting}
+          onClose={closeAuth}
+        >
+          <form onSubmit={handleSubmit} className="auth-modal__form">
+            {mode === "login" ? (
+              <AuthField
+                id="auth-identifier"
+                label="用户名或邮箱"
+                icon={UserRound}
               >
-                <button
-                  type="button"
-                  data-active={mode === "login"}
-                  disabled={isAuthModeTransitioning}
-                  onClick={() => openAuth("login")}
-                >
-                  登录
-                </button>
-                <button
-                  type="button"
-                  data-active={mode === "register"}
-                  disabled={isAuthModeTransitioning}
-                  onClick={() => openAuth("register")}
-                >
-                  注册
-                </button>
-              </div>
+                <input
+                  id="auth-identifier"
+                  value={identifier}
+                  onChange={(event) => {
+                    setIdentifier(event.target.value);
+                    setSubmitError(null);
+                    setLoginConflict(null);
+                  }}
+                  autoComplete="username"
+                  required
+                  placeholder="请输入用户名或邮箱"
+                />
+              </AuthField>
             ) : null}
 
-            <form onSubmit={handleSubmit} className="auth-modal__form">
-              {mode === "register" ? (
-                <label className="block">
-                  <span
-                    className={`mb-1.5 block text-xs font-medium ${themeClasses.textSecondary}`}
-                  >
-                    用户名
-                  </span>
-                  <input
-                    value={username}
-                    onChange={(event) => {
-                      setUsername(event.target.value);
-                      setSubmitError(null);
-                    }}
-                    type="text"
-                    autoComplete="username"
-                    autoFocus
-                    required
-                    minLength={3}
-                    maxLength={30}
-                    pattern="[A-Za-z][A-Za-z0-9_]{2,29}"
-                    aria-invalid={Boolean(usernameValidationMessage)}
-                    aria-describedby="register-username-hint"
-                    className={`h-11 w-full px-3 text-sm ${themeClasses.input}`}
-                    placeholder="hello_01"
-                  />
-                  <span
-                    id="register-username-hint"
-                    className={`mt-1.5 block text-[11px] leading-4 ${
-                      usernameValidationMessage
-                        ? "text-red-500 dark:text-red-300"
-                        : themeClasses.textMuted
-                    }`}
-                  >
+            {mode === "register" ? (
+              <AuthField
+                id="auth-username"
+                label="用户名"
+                icon={UserRound}
+                hint={
+                  <p id="register-username-hint" className="auth-field__hint">
                     {usernameValidationMessage ??
-                      "3–30 位，首字符为字母，仅支持字母、数字和下划线"}
-                  </span>
-                </label>
-              ) : null}
+                      "3–30 位，以字母开头，可包含数字和下划线"}
+                  </p>
+                }
+              >
+                <input
+                  id="auth-username"
+                  value={username}
+                  onChange={(event) => {
+                    setUsername(event.target.value);
+                    setSubmitError(null);
+                  }}
+                  autoComplete="username"
+                  required
+                  minLength={3}
+                  maxLength={30}
+                  pattern="[A-Za-z][A-Za-z0-9_]{2,29}"
+                  aria-invalid={Boolean(usernameValidationMessage)}
+                  aria-describedby="register-username-hint"
+                  placeholder="hello_01"
+                />
+              </AuthField>
+            ) : null}
 
-              {mode === "login" ? (
-                <label className="block">
-                  <span
-                    className={`mb-1.5 block text-xs font-medium ${themeClasses.textSecondary}`}
-                  >
-                    用户名或邮箱
-                  </span>
-                  <input
-                    value={identifier}
-                    onChange={(event) => {
-                      setIdentifier(event.target.value);
-                      setSubmitError(null);
-                      setLoginConflict(null);
-                    }}
-                    type="text"
-                    autoComplete="username"
-                    autoFocus
-                    required
-                    className={`h-11 w-full px-3 text-sm ${themeClasses.input}`}
-                    placeholder="用户名或 you@example.com"
-                  />
-                </label>
-              ) : null}
-
-              {mode === "register" || mode === "forgot" || mode === "reset" ? (
-                <label className="block">
-                  <span
-                    className={`mb-1.5 block text-xs font-medium ${themeClasses.textSecondary}`}
-                  >
-                    邮箱
-                  </span>
-                  <input
-                    value={email}
-                    onChange={(event) => {
-                      setEmail(event.target.value);
-                      setSubmitError(null);
-                      setLoginConflict(null);
-                    }}
-                    type="email"
-                    autoComplete="email"
-                    autoFocus={
-                      mode === "forgot" ||
-                      (mode === "reset" && email.length === 0)
-                    }
-                    required
-                    className={`h-11 w-full px-3 text-sm ${themeClasses.input}`}
-                    placeholder="you@example.com"
-                  />
-                </label>
-              ) : null}
-
-              {mode === "register" && registrationEmailVerificationRequired ? (
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between gap-3">
-                    <label
-                      htmlFor="register-email-verification-code"
-                      className={`text-xs font-medium ${themeClasses.textSecondary}`}
-                    >
-                      邮箱验证码
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() => void handleSendRegistrationCode()}
-                      disabled={
-                        isSendingRegistrationCode ||
-                        registrationCodeCooldown > 0
-                      }
-                      className="text-[11px] font-medium text-violet-500 transition hover:text-violet-400 disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      {isSendingRegistrationCode
-                        ? "发送中..."
-                        : registrationCodeCooldown > 0
-                          ? `${registrationCodeCooldown} 秒后重发`
-                          : "发送验证码"}
-                    </button>
-                  </div>
-                  <input
-                    id="register-email-verification-code"
-                    value={emailVerificationCode}
-                    onChange={(event) => {
-                      setEmailVerificationCode(
-                        event.target.value.replace(/\D/g, "").slice(0, 6),
-                      );
-                      setSubmitError(null);
-                    }}
-                    inputMode="numeric"
-                    autoComplete="one-time-code"
-                    required
-                    maxLength={6}
-                    className={`h-11 w-full px-3 font-mono text-sm tracking-[0.25em] ${themeClasses.input}`}
-                    placeholder="000000"
-                  />
-                </div>
-              ) : null}
-
-              {mode === "reset" ? (
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between gap-3">
-                    <label
-                      htmlFor="password-reset-email-code"
-                      className={`text-xs font-medium ${themeClasses.textSecondary}`}
-                    >
-                      邮箱验证码
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() => void handleSendPasswordResetCode()}
-                      disabled={
-                        isSendingPasswordResetCode ||
-                        passwordResetCodeCooldown > 0
-                      }
-                      className="text-[11px] font-medium text-violet-500 transition hover:text-violet-400 disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      {isSendingPasswordResetCode
-                        ? "发送中..."
-                        : passwordResetCodeCooldown > 0
-                          ? `${passwordResetCodeCooldown} 秒后重发`
-                          : "重新发送验证码"}
-                    </button>
-                  </div>
-                  <input
-                    id="password-reset-email-code"
-                    value={passwordResetCode}
-                    onChange={(event) => {
-                      setPasswordResetCode(
-                        event.target.value.replace(/\D/g, "").slice(0, 6),
-                      );
-                      setSubmitError(null);
-                    }}
-                    inputMode="numeric"
-                    autoComplete="one-time-code"
-                    autoFocus={email.length > 0}
-                    required
-                    maxLength={6}
-                    className={`h-11 w-full px-3 font-mono text-sm tracking-[0.25em] ${themeClasses.input}`}
-                    placeholder="000000"
-                  />
-                </div>
-              ) : null}
-
-              {mode !== "forgot" ? (
-                <label className="block">
-                  <span
-                    className={`mb-1.5 block text-xs font-medium ${themeClasses.textSecondary}`}
-                  >
-                    {mode === "reset" ? "新密码" : "密码"}
-                  </span>
-                  <div className="relative">
-                    <input
-                      value={password}
-                      onChange={(event) => {
-                        setPassword(event.target.value);
-                        setSubmitError(null);
-                        setLoginConflict(null);
-                      }}
-                      type={showPassword ? "text" : "password"}
-                      autoComplete={
-                        mode === "login" ? "current-password" : "new-password"
-                      }
-                      autoFocus={mode === "reset"}
-                      required
-                      minLength={10}
-                      className={`h-11 w-full px-3 pr-11 text-sm ${themeClasses.input}`}
-                      placeholder="至少 10 个字符"
-                    />
-                    <button
-                      type="button"
-                      aria-label={showPassword ? "隐藏密码" : "显示密码"}
-                      onClick={() => setShowPassword((current) => !current)}
-                      className={`${themeClasses.iconButton} absolute right-1.5 top-1.5 h-8 w-8`}
-                    >
-                      {showPassword ? (
-                        <EyeOff className="h-4 w-4" />
-                      ) : (
-                        <Eye className="h-4 w-4" />
-                      )}
-                    </button>
-                  </div>
-                </label>
-              ) : null}
-
-              {mode === "reset" ? (
-                <label className="block">
-                  <span
-                    className={`mb-1.5 block text-xs font-medium ${themeClasses.textSecondary}`}
-                  >
-                    确认新密码
-                  </span>
-                  <input
-                    value={confirmPassword}
-                    onChange={(event) => {
-                      setConfirmPassword(event.target.value);
-                      setSubmitError(null);
-                    }}
-                    type={showPassword ? "text" : "password"}
-                    autoComplete="new-password"
-                    required
-                    minLength={10}
-                    className={`h-11 w-full px-3 text-sm ${themeClasses.input}`}
-                    placeholder="再次输入新密码"
-                  />
-                </label>
-              ) : null}
-
-              {mode === "register" ? (
-                <div className="auth-registration-consent">
-                  <input
-                    id="register-policy-consent"
-                    type="checkbox"
-                    checked={acceptedTermsAndPrivacy}
-                    onChange={(event) => {
-                      setAcceptedTermsAndPrivacy(event.target.checked);
-                      setSubmitError(null);
-                    }}
-                    required
-                  />
-                  <label htmlFor="register-policy-consent">
-                    我已阅读并同意
-                    <a
-                      href={getPublicPageHref(registrationSiteConfig, "terms")}
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      《用户协议》
-                    </a>
-                    和
-                    <a
-                      href={getPublicPageHref(
-                        registrationSiteConfig,
-                        "privacy",
-                      )}
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      《隐私政策》
-                    </a>
-                  </label>
-                </div>
-              ) : null}
-
-              {submitError ? (
-                <div className="rounded-[8px] border border-red-400/20 bg-red-500/10 px-3 py-2 text-xs leading-5 text-red-200">
-                  {submitError}
-                </div>
-              ) : null}
-
-              {submitMessage ? (
-                <div className="rounded-[8px] border border-emerald-400/20 bg-emerald-500/10 px-3 py-2 text-xs leading-5 text-emerald-200">
-                  {submitMessage}
-                </div>
-              ) : null}
-
-              {mode === "login" && loginConflictPresentation ? (
-                <div
-                  role="alert"
-                  className="rounded-[8px] border border-amber-400/25 bg-amber-400/8 p-3"
-                >
-                  <div className="flex items-start gap-2.5">
-                    <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
-                    <div className="min-w-0">
-                      <div
-                        className={`text-xs font-semibold ${themeClasses.textPrimary}`}
-                      >
-                        {loginConflictPresentation.title}
-                      </div>
-                      <p
-                        className={`mt-1 text-[11px] leading-5 ${themeClasses.textMuted}`}
-                      >
-                        {loginConflictPresentation.activity}
-                      </p>
-                      <p
-                        className={`mt-0.5 text-[11px] leading-5 ${themeClasses.textMuted}`}
-                      >
-                        继续登录后，原设备会立即退出；设备记录仍会保留在设备管理中。
-                      </p>
-                    </div>
-                  </div>
-                  <div className="mt-3 flex justify-end gap-2">
-                    <button
-                      type="button"
-                      disabled={isSubmitting}
-                      onClick={() => setLoginConflict(null)}
-                      className="h-8 rounded-[7px] px-3 text-xs text-[var(--text-secondary)] transition hover:bg-[var(--control-bg-hover)] hover:text-[var(--text-primary)]"
-                    >
-                      取消
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isSubmitting}
-                      onClick={() => void handleConfirmLoginTakeover()}
-                      className="inline-flex h-8 items-center gap-1.5 rounded-[7px] bg-violet-500 px-3 text-xs font-medium text-white transition hover:bg-violet-400 disabled:cursor-not-allowed disabled:opacity-60"
-                    >
-                      {isSubmitting ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <LogIn className="h-3.5 w-3.5" />
-                      )}
-                      继续登录
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <button
-                  type="submit"
-                  disabled={
-                    isSubmitting ||
-                    (mode === "register" && !acceptedTermsAndPrivacy)
-                  }
-                  className="auth-modal__submit"
-                >
-                  {isSubmitting ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : mode === "login" ? (
-                    <LogIn className="h-4 w-4" />
-                  ) : mode === "register" ? (
-                    <UserPlus className="h-4 w-4" />
-                  ) : (
-                    <LockKeyhole className="h-4 w-4" />
-                  )}
-                  {getSubmitLabel(mode, isSubmitting)}
-                </button>
-              )}
-            </form>
-
-            <div className="auth-modal__footer">
-              {mode === "login" ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setHomeAction(null);
-                    setMode("forgot");
+            {mode !== "login" ? (
+              <AuthField id="auth-email" label="邮箱" icon={Mail}>
+                <input
+                  id="auth-email"
+                  value={email}
+                  onChange={(event) => {
+                    setEmail(event.target.value);
                     setSubmitError(null);
                     setSubmitMessage(null);
                   }}
-                >
-                  忘记密码？
-                </button>
-              ) : mode === "forgot" || mode === "reset" ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    window.history.replaceState(null, "", "/");
-                    openAuth("login");
-                    setPasswordResetCode("");
-                    setPasswordResetCodeCooldown(0);
+                  type="email"
+                  autoComplete="email"
+                  required
+                  placeholder="you@example.com"
+                />
+              </AuthField>
+            ) : null}
+
+            {mode === "reset" ||
+            (mode === "register" && registrationEmailVerificationRequired) ? (
+              <AuthField id={codeId} label="邮箱验证码" icon={ShieldCheck}>
+                <input
+                  id={codeId}
+                  value={
+                    mode === "reset" ? passwordResetCode : emailVerificationCode
+                  }
+                  onChange={(event) => {
+                    const code = event.target.value
+                      .replace(/\D/g, "")
+                      .slice(0, 6);
+                    if (mode === "reset") setPasswordResetCode(code);
+                    else setEmailVerificationCode(code);
+                    setSubmitError(null);
                   }}
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  required
+                  maxLength={6}
+                  placeholder="000000"
+                />
+                <button
+                  className="auth-field__code"
+                  type="button"
+                  onClick={
+                    mode === "reset"
+                      ? handleSendPasswordResetCode
+                      : handleSendRegistrationCode
+                  }
+                  disabled={isSubmitting || sendingCode || cooldown > 0}
                 >
-                  返回登录
+                  {sendingCode
+                    ? "发送中..."
+                    : cooldown > 0
+                      ? cooldown + " 秒后重发"
+                      : mode === "reset"
+                        ? "重新发送验证码"
+                        : "发送验证码"}
                 </button>
-              ) : (
-                <span>注册后即可开始创建云端项目</span>
-              )}
+              </AuthField>
+            ) : null}
+
+            {mode !== "forgot" ? (
+              <AuthField
+                id="auth-password"
+                label={mode === "reset" ? "新密码" : "密码"}
+                icon={LockKeyhole}
+                action={
+                  mode === "login" ? (
+                    <button
+                      type="button"
+                      disabled={isSubmitting}
+                      onClick={() => {
+                        setHomeAction(null);
+                        openAuth("forgot");
+                      }}
+                    >
+                      忘记密码？
+                    </button>
+                  ) : null
+                }
+              >
+                <input
+                  id="auth-password"
+                  value={password}
+                  onChange={(event) => {
+                    setPassword(event.target.value);
+                    setSubmitError(null);
+                    setLoginConflict(null);
+                  }}
+                  type={showPassword ? "text" : "password"}
+                  autoComplete={
+                    mode === "login" ? "current-password" : "new-password"
+                  }
+                  required
+                  minLength={10}
+                  placeholder={
+                    mode === "login" ? "请输入密码" : "至少 10 个字符"
+                  }
+                />
+                <button
+                  className="auth-field__visibility"
+                  type="button"
+                  aria-label={showPassword ? "隐藏密码" : "显示密码"}
+                  onClick={() => setShowPassword((current) => !current)}
+                >
+                  {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+                </button>
+              </AuthField>
+            ) : null}
+
+            {mode === "reset" ? (
+              <AuthField
+                id="auth-confirm-password"
+                label="确认新密码"
+                icon={LockKeyhole}
+              >
+                <input
+                  id="auth-confirm-password"
+                  value={confirmPassword}
+                  onChange={(event) => {
+                    setConfirmPassword(event.target.value);
+                    setSubmitError(null);
+                  }}
+                  type={showPassword ? "text" : "password"}
+                  autoComplete="new-password"
+                  required
+                  minLength={10}
+                  placeholder="再次输入新密码"
+                />
+              </AuthField>
+            ) : null}
+
+            {mode === "register" ? (
+              <div className="auth-registration-consent">
+                <input
+                  id="register-policy-consent"
+                  type="checkbox"
+                  checked={acceptedTermsAndPrivacy}
+                  onChange={(event) => {
+                    setAcceptedTermsAndPrivacy(event.target.checked);
+                    setSubmitError(null);
+                  }}
+                  required
+                />
+                <label htmlFor="register-policy-consent">
+                  我已阅读并同意
+                  <a
+                    href={getPublicPageHref(registrationSiteConfig, "terms")}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    《用户协议》
+                  </a>
+                  和
+                  <a
+                    href={getPublicPageHref(registrationSiteConfig, "privacy")}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    《隐私政策》
+                  </a>
+                </label>
+              </div>
+            ) : null}
+
+            {submitError ? (
+              <p className="auth-feedback" role="alert">
+                {submitError}
+              </p>
+            ) : null}
+            {submitMessage ? (
+              <p className="auth-feedback" role="status">
+                {submitMessage}
+              </p>
+            ) : null}
+
+            {mode === "login" && loginConflictPresentation ? (
+              <div role="alert" className="auth-conflict">
+                <strong>
+                  <ShieldAlert size={17} aria-hidden="true" />
+                  {loginConflictPresentation.title}
+                </strong>
+                <p>{loginConflictPresentation.activity}</p>
+                <p>
+                  继续登录后，原设备会立即退出。你仍可在设备管理中查看该设备。
+                </p>
+                <div className="auth-conflict__actions">
+                  <button
+                    type="button"
+                    disabled={isSubmitting}
+                    onClick={() => setLoginConflict(null)}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSubmitting}
+                    onClick={() => void handleConfirmLoginTakeover()}
+                    className="auth-modal__submit"
+                  >
+                    {isSubmitting ? (
+                      <Loader2 size={16} className="animate-spin" />
+                    ) : null}
+                    继续登录
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button
+                type="submit"
+                disabled={
+                  isSubmitting ||
+                  (mode === "register" && !acceptedTermsAndPrivacy)
+                }
+                className="auth-modal__submit"
+              >
+                {getSubmitLabel(mode, isSubmitting)}
+                {isSubmitting ? (
+                  <Loader2 size={17} className="animate-spin" />
+                ) : (
+                  <ArrowRight size={17} aria-hidden="true" />
+                )}
+              </button>
+            )}
+          </form>
+
+          {mode === "forgot" || mode === "reset" ? (
+            <div className="auth-mode-switch">
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={() => {
+                  window.history.replaceState(null, "", "/");
+                  openAuth("login");
+                  setPasswordResetCode("");
+                  setPasswordResetCodeCooldown(0);
+                }}
+              >
+                <ArrowLeft size={15} aria-hidden="true" />
+                返回登录
+              </button>
             </div>
-          </section>
-        </div>
+          ) : registrationSiteConfig.features.registrationEnabled ? (
+            <div className="auth-mode-switch">
+              {mode === "login" ? "还没有账号？" : "已有账号？"}
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={() =>
+                  openAuth(mode === "login" ? "register" : "login")
+                }
+              >
+                {mode === "login" ? "注册" : "登录"}
+              </button>
+            </div>
+          ) : null}
+        </AuthDialog>
       ) : null}
     </>
   );

@@ -29,6 +29,7 @@ import type {
   ProjectImportResolution,
   ProjectOpenOptions,
 } from "@/platform/types";
+import { useCanvasStore } from "@/store/useCanvasStore";
 import { useHistoryStore } from "@/store/useHistoryStore";
 import { reportDiagnostic } from "@/store/useDiagnosticsStore";
 import {
@@ -45,12 +46,14 @@ import {
   normalizeProjectName,
 } from "@/store/projectRecords";
 import { isProjectVersionConflictError } from "@/platform/errors";
-import { createSerialSaveQueue } from "@/features/projectManager/serialSave";
+import {
+  createSerialSaveQueue,
+  flushProjectSaves,
+} from "@/features/projectManager/serialSave";
 import type { ProjectRecord, ProjectSnapshot } from "@/types";
 
 type SaveProjectResult = "saved" | "storage-required" | "no-project";
 
-let manualSaveInFlight: Promise<SaveProjectResult> | null = null;
 const enqueueProjectSave = createSerialSaveQueue();
 let projectSaveSession = 0;
 
@@ -75,7 +78,7 @@ interface ProjectStore {
   persistenceConflictByProjectId: Record<string, ProjectPersistenceConflict>;
   isPersisting: boolean;
   lastPersistenceError: string | null;
-  lastThumbnailBackfillCount: number;
+  autosavePending: boolean;
   hasHydrated: boolean;
   isReady: boolean;
   resetForSession: () => void;
@@ -86,7 +89,6 @@ interface ProjectStore {
   persistWorkspaceFile: (options?: {
     checkpoint?: boolean;
   }) => Promise<SaveProjectResult>;
-  saveActiveProject: () => Promise<SaveProjectResult>;
   createProject: (name?: string) => Promise<string | null>;
   duplicateProject: (projectId: string) => Promise<string | null>;
   loadProject: (projectId: string) => Promise<boolean>;
@@ -100,8 +102,6 @@ interface ProjectStore {
     candidateId: string,
     resolution: ProjectImportResolution,
   ) => Promise<CommitProjectBundleImportResult>;
-  hasUnsavedChanges: () => boolean;
-  hasPersistedChanges: () => boolean;
   getActiveProject: () => ProjectRecord | null;
   getActivePersistenceConflict: () => ProjectPersistenceConflict | null;
   clearPersistenceConflict: (projectId?: string) => void;
@@ -117,7 +117,17 @@ async function restoreProjectWorkspace(
   replaceWorkspaceSnapshot(snapshot, projectId);
   useHistoryStore.getState().clearHistory();
   await resolveWorkspaceNodeAssetUrls();
+  const beforeTasks = useCanvasStore.getState();
   await restoreTaskQueueAfterSnapshotLoad();
+  // The editor subscription starts only once the restored project is ready.
+  const restored = useCanvasStore.getState();
+  if (
+    useProjectStore.getState().activeProjectId === projectId &&
+    (restored.nodes !== beforeTasks.nodes ||
+      restored.edges !== beforeTasks.edges)
+  ) {
+    useProjectStore.setState({ autosavePending: true });
+  }
 }
 
 async function persistWorkspaceProjectIfConfigured(
@@ -131,16 +141,27 @@ async function persistWorkspaceProjectIfConfigured(
     return false;
   }
 
+  const session = projectSaveSession;
   try {
     await platformBridge.saveWorkspaceProject({
       project: sanitizeProjectRecordForPersistence(project),
       activeProjectId: metadata.activeProjectId,
       lastOpenedProjectId: metadata.lastOpenedProjectId,
     });
-    setProjectPersistenceError(null);
-    return true;
+    return session === projectSaveSession;
   } catch (error) {
-    setProjectPersistenceError(error);
+    if (session !== projectSaveSession) return false;
+    if (project.id === useProjectStore.getState().activeProjectId) {
+      setProjectPersistenceError(error);
+    } else {
+      reportDiagnostic({
+        area: "persistence",
+        title: "项目保存失败",
+        error,
+        code: "WORKSPACE_PERSIST_FAILED",
+        context: { projectId: project.id },
+      });
+    }
     return false;
   }
 }
@@ -189,26 +210,11 @@ function setProjectPersistenceError(
   error: unknown,
   operation = "background-save",
 ) {
-  if (error === null || error === undefined) {
-    const projectId = useProjectStore.getState().activeProjectId;
-    useProjectStore.setState((state) => ({
-      lastPersistenceError: null,
-      persistenceConflictByProjectId: withoutProjectConflict(
-        state.persistenceConflictByProjectId,
-        projectId,
-      ),
-    }));
-    return;
-  }
-
   const diagnostic = reportDiagnostic({
     area: "persistence",
-    title: operation === "manual-save" ? "项目保存失败" : "项目同步失败",
+    title: "项目同步失败",
     error,
-    code:
-      operation === "manual-save"
-        ? "PROJECT_SAVE_FAILED"
-        : "WORKSPACE_PERSIST_FAILED",
+    code: "WORKSPACE_PERSIST_FAILED",
     context: {
       operation,
       projectId: useProjectStore.getState().activeProjectId,
@@ -239,6 +245,21 @@ function setProjectPersistenceError(
 }
 
 export const useProjectStore = create<ProjectStore>()((set, get) => {
+  // A generation can finish while we are fetching the project to open.
+  const flushLateEdits = async () => {
+    const state = get();
+    if (
+      state.activeProjectId &&
+      !state.getActivePersistenceConflict() &&
+      (state.autosavePending || state.isPersisting)
+    ) {
+      await flushProjectSaves(
+        state.persistWorkspaceFile,
+        () => get().autosavePending,
+      );
+    }
+  };
+
   const hydrateProjectsFromWorkspace = async (target?: ProjectTarget) => {
     const generation = projectSaveSession;
     set({ isReady: false });
@@ -298,7 +319,7 @@ export const useProjectStore = create<ProjectStore>()((set, get) => {
           persistenceConflictByProjectId: {},
           isPersisting: false,
           lastPersistenceError: null,
-          lastThumbnailBackfillCount: 0,
+          autosavePending: false,
           hasHydrated: true,
           isReady: false,
         });
@@ -344,7 +365,7 @@ export const useProjectStore = create<ProjectStore>()((set, get) => {
         persistenceConflictByProjectId: {},
         isPersisting: false,
         lastPersistenceError: null,
-        lastThumbnailBackfillCount: 0,
+        autosavePending: false,
         hasHydrated: true,
         isReady: true,
       });
@@ -372,7 +393,7 @@ export const useProjectStore = create<ProjectStore>()((set, get) => {
       persistenceConflictByProjectId: {},
       isPersisting: false,
       lastPersistenceError: null,
-      lastThumbnailBackfillCount: 0,
+      autosavePending: false,
       hasHydrated: true,
       isReady: false,
     });
@@ -394,13 +415,12 @@ export const useProjectStore = create<ProjectStore>()((set, get) => {
     persistenceConflictByProjectId: {},
     isPersisting: false,
     lastPersistenceError: null,
-    lastThumbnailBackfillCount: 0,
+    autosavePending: false,
     hasHydrated: false,
     isReady: false,
 
     resetForSession: () => {
       projectSaveSession++;
-      manualSaveInFlight = null;
       platformBridge.resetSessionCache();
       resetWorkspaceToEmpty();
       useHistoryStore.getState().clearHistory();
@@ -413,7 +433,7 @@ export const useProjectStore = create<ProjectStore>()((set, get) => {
         persistenceConflictByProjectId: {},
         isPersisting: false,
         lastPersistenceError: null,
-        lastThumbnailBackfillCount: 0,
+        autosavePending: false,
         hasHydrated: false,
         isReady: false,
       });
@@ -462,40 +482,53 @@ export const useProjectStore = create<ProjectStore>()((set, get) => {
 
     persistWorkspaceFile: (options) => {
       const session = projectSaveSession;
+      const projectId = get().activeProjectId;
+      const isCurrent = () =>
+        session === projectSaveSession &&
+        get().activeProjectId === projectId &&
+        get().isReady;
       return enqueueProjectSave(async () => {
-        if (session !== projectSaveSession) return "no-project";
         const state = get();
-        const projectId = state.activeProjectId;
-        const project = state.projects.find((item) => item.id === projectId);
+        const project = state.getActiveProject();
+        if (!isCurrent() || !projectId || !project) return "no-project";
+        const conflict = state.getActivePersistenceConflict();
+        if (conflict) throw new Error(conflict.message);
+        // A navigation flush may already have saved this batch while it was queued.
+        if (!state.autosavePending) return "saved";
+        if (!isStorageConfigured()) return "storage-required";
 
-        if (!projectId || !project) {
-          return "no-project";
-        }
-
-        if (!isStorageConfigured()) {
-          return "storage-required";
-        }
-
-        set({ isPersisting: true, lastPersistenceError: null });
-
+        // Edits after this point mark the next batch pending, even during a slow upload.
+        set({
+          isPersisting: true,
+          autosavePending: false,
+          lastPersistenceError: null,
+        });
         try {
-          const stats = { thumbnailBackfillCount: 0 };
+          const current = takeWorkspaceSnapshot();
+          if (
+            !state.lastPersistenceError &&
+            serializeProjectSnapshot(current) ===
+              state.persistedSnapshotByProjectId[projectId]
+          ) {
+            set({ isPersisting: false });
+            return "saved";
+          }
           const snapshot = sanitizeProjectSnapshotForPersistence(
-            await prepareSnapshotAssetMetadata(takeWorkspaceSnapshot(), {
+            await prepareSnapshotAssetMetadata(current, {
               updateLiveCanvas: true,
-              stats,
             }),
           );
-          if (session !== projectSaveSession) return "no-project";
+          if (!isCurrent()) return "no-project";
           await platformBridge.saveWorkspaceProject({
             project: sanitizeProjectRecordForPersistence({
               ...project,
-              workingSnapshot: cloneProjectSnapshot(snapshot),
+              savedSnapshot: snapshot,
+              workingSnapshot: snapshot,
             }),
             activeProjectId: state.activeProjectId,
             lastOpenedProjectId: state.lastOpenedProjectId,
           });
-          if (session !== projectSaveSession) return "no-project";
+          if (!isCurrent()) return "no-project";
           const persistedAt = Date.now();
           const serializedSnapshot = serializeProjectSnapshot(snapshot);
 
@@ -504,6 +537,8 @@ export const useProjectStore = create<ProjectStore>()((set, get) => {
               project.id === projectId
                 ? {
                     ...project,
+                    updatedAt: persistedAt,
+                    savedSnapshot: snapshot,
                     workingSnapshot: cloneProjectSnapshot(snapshot),
                   }
                 : project,
@@ -516,7 +551,6 @@ export const useProjectStore = create<ProjectStore>()((set, get) => {
               ...currentState.persistenceMetaByProjectId,
               [projectId]: {
                 at: persistedAt,
-                mode: "auto",
               },
             },
             isPersisting: false,
@@ -525,7 +559,6 @@ export const useProjectStore = create<ProjectStore>()((set, get) => {
               currentState.persistenceConflictByProjectId,
               projectId,
             ),
-            lastThumbnailBackfillCount: stats.thumbnailBackfillCount,
           }));
 
           if (options?.checkpoint !== false)
@@ -533,129 +566,28 @@ export const useProjectStore = create<ProjectStore>()((set, get) => {
               .createProjectCheckpoint(projectId, {
                 checkpointType: "periodic",
               })
-              .catch((error) =>
-                setProjectPersistenceError(error, "periodic-checkpoint"),
-              );
+              .catch((error) => {
+                if (isCurrent())
+                  reportDiagnostic({
+                    area: "persistence",
+                    title: "定期检查点创建失败",
+                    error,
+                    code: "WORKSPACE_PERSIST_FAILED",
+                    context: { projectId, operation: "periodic-checkpoint" },
+                  });
+              });
 
           return "saved";
         } catch (error) {
-          if (session !== projectSaveSession) return "no-project";
+          if (!isCurrent()) return "no-project";
           set({
             isPersisting: false,
-            lastThumbnailBackfillCount: 0,
+            autosavePending: true,
           });
           setProjectPersistenceError(error, "autosave");
           throw error;
         }
       });
-    },
-
-    saveActiveProject: () => {
-      if (manualSaveInFlight) {
-        return manualSaveInFlight;
-      }
-
-      const session = projectSaveSession;
-      const save = enqueueProjectSave(async () => {
-        if (session !== projectSaveSession) return "no-project";
-        const state = get();
-        const activeProject = state.projects.find(
-          (project) => project.id === state.activeProjectId,
-        );
-
-        if (!state.activeProjectId || !activeProject) {
-          return "no-project";
-        }
-
-        if (!isStorageConfigured()) {
-          return "storage-required";
-        }
-
-        const now = Date.now();
-        set({ isPersisting: true, lastPersistenceError: null });
-
-        try {
-          const stats = { thumbnailBackfillCount: 0 };
-          const snapshot = sanitizeProjectSnapshotForPersistence(
-            await prepareSnapshotAssetMetadata(takeWorkspaceSnapshot(), {
-              updateLiveCanvas: true,
-              stats,
-            }),
-          );
-          const nextActiveProject = {
-            ...activeProject,
-            savedSnapshot: cloneProjectSnapshot(snapshot),
-            workingSnapshot: cloneProjectSnapshot(snapshot),
-            updatedAt: now,
-            lastOpenedAt: now,
-          };
-          const nextProjects = state.projects.map((project) =>
-            project.id === state.activeProjectId ? nextActiveProject : project,
-          );
-
-          const nextState = {
-            projects: nextProjects,
-            activeProjectId: state.activeProjectId,
-            lastOpenedProjectId: state.activeProjectId,
-          };
-
-          if (session !== projectSaveSession) return "no-project";
-          await platformBridge.saveWorkspaceProject({
-            project: sanitizeProjectRecordForPersistence(nextActiveProject),
-            activeProjectId: nextState.activeProjectId,
-            lastOpenedProjectId: nextState.lastOpenedProjectId,
-          });
-          if (session !== projectSaveSession) return "no-project";
-          await platformBridge.createProjectCheckpoint(state.activeProjectId);
-          if (session !== projectSaveSession) return "no-project";
-
-          const serializedSnapshot = serializeProjectSnapshot(snapshot);
-
-          set((currentState) => ({
-            ...nextState,
-            persistedSnapshotByProjectId: currentState.activeProjectId
-              ? {
-                  ...currentState.persistedSnapshotByProjectId,
-                  [currentState.activeProjectId]: serializedSnapshot,
-                }
-              : currentState.persistedSnapshotByProjectId,
-            persistenceMetaByProjectId: currentState.activeProjectId
-              ? {
-                  ...currentState.persistenceMetaByProjectId,
-                  [currentState.activeProjectId]: {
-                    at: now,
-                    mode: "manual",
-                  },
-                }
-              : currentState.persistenceMetaByProjectId,
-            isPersisting: false,
-            lastPersistenceError: null,
-            persistenceConflictByProjectId: withoutProjectConflict(
-              currentState.persistenceConflictByProjectId,
-              currentState.activeProjectId,
-            ),
-            lastThumbnailBackfillCount: stats.thumbnailBackfillCount,
-          }));
-          return "saved";
-        } catch (error) {
-          if (session !== projectSaveSession) return "no-project";
-          set({
-            isPersisting: false,
-            lastThumbnailBackfillCount: 0,
-          });
-          setProjectPersistenceError(error, "manual-save");
-          throw error;
-        }
-      });
-
-      manualSaveInFlight = save;
-      const clearManualSave = () => {
-        if (manualSaveInFlight === save) {
-          manualSaveInFlight = null;
-        }
-      };
-      void save.then(clearManualSave, clearManualSave);
-      return save;
     },
 
     createProject: async (name) => {
@@ -666,31 +598,29 @@ export const useProjectStore = create<ProjectStore>()((set, get) => {
       get().syncActiveWorkingSnapshot();
 
       const project = createProjectRecord(name);
+      const persisted = await persistWorkspaceProjectIfConfigured(project, {
+        activeProjectId: project.id,
+        lastOpenedProjectId: project.id,
+      });
+      if (!persisted) return null;
+      await flushLateEdits();
 
       set((state) => ({
         projects: [...state.projects, project],
         activeProjectId: project.id,
         lastOpenedProjectId: project.id,
+        persistedSnapshotByProjectId: {
+          ...state.persistedSnapshotByProjectId,
+          [project.id]: serializeProjectSnapshot(project.workingSnapshot),
+        },
+        autosavePending: false,
+        isPersisting: false,
+        lastPersistenceError: null,
         isReady: false,
       }));
 
       await restoreProjectWorkspace(project.workingSnapshot, project.id);
       set({ isReady: true });
-
-      const persisted = await persistWorkspaceProjectIfConfigured(project, {
-        activeProjectId: project.id,
-        lastOpenedProjectId: project.id,
-      });
-
-      if (persisted) {
-        set((currentState) => ({
-          persistedSnapshotByProjectId: {
-            ...currentState.persistedSnapshotByProjectId,
-            [project.id]: serializeProjectSnapshot(project.workingSnapshot),
-          },
-        }));
-      }
-
       return project.id;
     },
 
@@ -701,8 +631,7 @@ export const useProjectStore = create<ProjectStore>()((set, get) => {
       const sourceProject =
         projectId === currentState.activeProjectId
           ? currentState.projects.find((item) => item.id === projectId)
-          : ((await loadWorkspaceProjectForStore(projectId)) ??
-            currentState.projects.find((item) => item.id === projectId));
+          : await loadWorkspaceProjectForStore(projectId);
 
       if (!sourceProject) {
         return null;
@@ -713,24 +642,18 @@ export const useProjectStore = create<ProjectStore>()((set, get) => {
         sourceProject.workingSnapshot,
       );
 
-      set((state) => ({
-        projects: [...state.projects, project],
-      }));
-
       const persisted = await persistWorkspaceProjectIfConfigured(project, {
         activeProjectId: get().activeProjectId,
         lastOpenedProjectId: get().lastOpenedProjectId,
       });
-
-      if (persisted) {
-        set((currentState) => ({
-          persistedSnapshotByProjectId: {
-            ...currentState.persistedSnapshotByProjectId,
-            [project.id]: serializeProjectSnapshot(project.workingSnapshot),
-          },
-        }));
-      }
-
+      if (!persisted) return null;
+      set((state) => ({
+        projects: [...state.projects, project],
+        persistedSnapshotByProjectId: {
+          ...state.persistedSnapshotByProjectId,
+          [project.id]: serializeProjectSnapshot(project.workingSnapshot),
+        },
+      }));
       return project.id;
     },
 
@@ -741,14 +664,16 @@ export const useProjectStore = create<ProjectStore>()((set, get) => {
         return true;
       }
 
-      const project =
-        (await loadWorkspaceProjectForStore(projectId)) ??
-        get().projects.find((item) => item.id === projectId);
+      // A project list entry contains an empty placeholder, never a graph to save.
+      const project = await loadWorkspaceProjectForStore(projectId, {
+        activeOnly: true,
+      });
 
       if (!project || project.archivedAt) {
         return false;
       }
 
+      await flushLateEdits();
       const now = Date.now();
       const openedProject = {
         ...project,
@@ -765,6 +690,9 @@ export const useProjectStore = create<ProjectStore>()((set, get) => {
           ...state.persistedSnapshotByProjectId,
           [projectId]: serializeProjectSnapshot(openedProject.workingSnapshot),
         },
+        autosavePending: false,
+        isPersisting: false,
+        lastPersistenceError: null,
         isReady: false,
       }));
 
@@ -789,8 +717,9 @@ export const useProjectStore = create<ProjectStore>()((set, get) => {
 
       const state = get();
       const project =
-        (await loadWorkspaceProjectForStore(projectId)) ??
-        state.projects.find((item) => item.id === projectId);
+        projectId === state.activeProjectId
+          ? state.getActiveProject()
+          : await loadWorkspaceProjectForStore(projectId);
 
       if (!project) {
         return false;
@@ -836,8 +765,9 @@ export const useProjectStore = create<ProjectStore>()((set, get) => {
 
       const state = get();
       const project =
-        (await loadWorkspaceProjectForStore(projectId)) ??
-        state.projects.find((item) => item.id === projectId);
+        projectId === state.activeProjectId
+          ? state.getActiveProject()
+          : await loadWorkspaceProjectForStore(projectId);
 
       if (!project || project.archivedAt) {
         return false;
@@ -884,6 +814,9 @@ export const useProjectStore = create<ProjectStore>()((set, get) => {
           lastOpenedProjectId: null,
           persistedSnapshotByProjectId: {},
           persistenceMetaByProjectId: {},
+          autosavePending: false,
+          isPersisting: false,
+          lastPersistenceError: null,
           isReady: true,
         });
         resetWorkspaceToEmpty();
@@ -897,8 +830,10 @@ export const useProjectStore = create<ProjectStore>()((set, get) => {
       const loadedFallbackProject = await loadWorkspaceProjectForStore(
         fallbackProject.id,
       );
+      if (!loadedFallbackProject || loadedFallbackProject.archivedAt)
+        return false;
       const openedFallbackProject = {
-        ...(loadedFallbackProject ?? fallbackProject),
+        ...loadedFallbackProject,
         lastOpenedAt: now,
       };
       set({
@@ -913,6 +848,9 @@ export const useProjectStore = create<ProjectStore>()((set, get) => {
           ),
         },
         persistenceMetaByProjectId: {},
+        autosavePending: false,
+        isPersisting: false,
+        lastPersistenceError: null,
         isReady: false,
       });
       await restoreProjectWorkspace(
@@ -934,8 +872,9 @@ export const useProjectStore = create<ProjectStore>()((set, get) => {
     restoreProject: async (projectId) => {
       const state = get();
       const project =
-        (await loadWorkspaceProjectForStore(projectId)) ??
-        state.projects.find((item) => item.id === projectId);
+        projectId === state.activeProjectId
+          ? state.getActiveProject()
+          : await loadWorkspaceProjectForStore(projectId);
 
       if (!project || !project.archivedAt) {
         return false;
@@ -1002,6 +941,9 @@ export const useProjectStore = create<ProjectStore>()((set, get) => {
           lastOpenedProjectId: null,
           persistedSnapshotByProjectId: {},
           persistenceMetaByProjectId: {},
+          autosavePending: false,
+          isPersisting: false,
+          lastPersistenceError: null,
           isReady: true,
         });
         resetWorkspaceToEmpty();
@@ -1022,6 +964,9 @@ export const useProjectStore = create<ProjectStore>()((set, get) => {
           lastOpenedProjectId: null,
           persistedSnapshotByProjectId: {},
           persistenceMetaByProjectId: {},
+          autosavePending: false,
+          isPersisting: false,
+          lastPersistenceError: null,
           isReady: true,
         });
         resetWorkspaceToEmpty();
@@ -1044,8 +989,10 @@ export const useProjectStore = create<ProjectStore>()((set, get) => {
         const loadedFallbackProject = await loadWorkspaceProjectForStore(
           fallbackProject.id,
         );
+        if (!loadedFallbackProject || loadedFallbackProject.archivedAt)
+          return null;
         const nextFallbackProject = {
-          ...(loadedFallbackProject ?? fallbackProject),
+          ...loadedFallbackProject,
           lastOpenedAt: now,
         };
 
@@ -1069,6 +1016,9 @@ export const useProjectStore = create<ProjectStore>()((set, get) => {
               ([id]) => id !== projectId,
             ),
           ),
+          autosavePending: false,
+          isPersisting: false,
+          lastPersistenceError: null,
           isReady: false,
         });
 
@@ -1126,8 +1076,9 @@ export const useProjectStore = create<ProjectStore>()((set, get) => {
 
       const state = get();
       const project =
-        (await loadWorkspaceProjectForStore(projectId)) ??
-        state.projects.find((item) => item.id === projectId);
+        projectId === state.activeProjectId
+          ? state.getActiveProject()
+          : await loadWorkspaceProjectForStore(projectId);
 
       if (!project) {
         return false;
@@ -1157,45 +1108,6 @@ export const useProjectStore = create<ProjectStore>()((set, get) => {
       });
       await get().reloadFromWorkspace();
       return result;
-    },
-
-    hasUnsavedChanges: () => {
-      const state = get();
-      const activeProject = state.projects.find(
-        (project) => project.id === state.activeProjectId,
-      );
-
-      if (!activeProject || !state.isReady) {
-        return false;
-      }
-
-      return (
-        serializeProjectSnapshot(takeWorkspaceSnapshot()) !==
-        serializeProjectSnapshot(activeProject.savedSnapshot)
-      );
-    },
-
-    hasPersistedChanges: () => {
-      const state = get();
-      const activeProject = state.projects.find(
-        (project) => project.id === state.activeProjectId,
-      );
-
-      if (!activeProject || !state.isReady) {
-        return false;
-      }
-
-      const persistedSnapshot = state.activeProjectId
-        ? state.persistedSnapshotByProjectId[state.activeProjectId]
-        : null;
-
-      if (!persistedSnapshot) {
-        return true;
-      }
-
-      return (
-        serializeProjectSnapshot(takeWorkspaceSnapshot()) !== persistedSnapshot
-      );
     },
 
     getActiveProject: () => {
@@ -1257,8 +1169,7 @@ export const useProjectStore = create<ProjectStore>()((set, get) => {
         isReady: state.isReady,
         isPersisting: state.isPersisting,
         lastPersistenceError: state.lastPersistenceError,
-        hasPersistedChanges: state.hasPersistedChanges(),
-        hasUnsavedChanges: state.hasUnsavedChanges(),
+        autosavePending: state.autosavePending,
         persistenceMeta: state.getActivePersistenceMeta(),
       });
     },

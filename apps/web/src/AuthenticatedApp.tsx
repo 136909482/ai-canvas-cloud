@@ -9,7 +9,7 @@ import { LoaderCircle, Plus } from "lucide-react";
 import { AppFeedbackHost } from "@/components/AppFeedbackHost";
 import { AppTooltipHost } from "@/components/AppTooltipHost";
 import { Canvas } from "@/components/Canvas";
-import { CanvasSaveButton, CanvasTopBar } from "@/components/CanvasTopBar";
+import { CanvasTopBar } from "@/components/CanvasTopBar";
 import { CanvasGenerationBar } from "@/components/CanvasGenerationBar";
 import { CanvasTextGenerationBar } from "@/components/CanvasTextGenerationBar";
 import { resetTextGenerationRuntime } from "@/features/textGeneration/orchestrator";
@@ -140,15 +140,7 @@ function AppContent() {
         aria-hidden={page === "assets" || undefined}
         className={`canvas-workspace relative h-dvh w-full overflow-clip ${themeClasses.canvas} ${page === "assets" ? "invisible pointer-events-none" : ""}`}
       >
-        <Toolbar
-          leftSlot={<CanvasTopBar />}
-          rightSlot={
-            <>
-              <CanvasSaveButton />
-              <AccountMenu />
-            </>
-          }
-        />
+        <Toolbar leftSlot={<CanvasTopBar />} rightSlot={<AccountMenu />} />
         {page === "canvas" && (
           <FloatingToolbar
             handToolActive={handToolActive}

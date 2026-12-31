@@ -6,8 +6,6 @@ import {
   libraryItemToImageAsset,
   validateLibraryUpload,
 } from "./model.ts";
-import { saveBeforeLibraryNavigation } from "./saveBeforeNavigation.ts";
-import { createSerialSaveQueue } from "../projectManager/serialSave.ts";
 
 const item: AssetLibraryItem = {
   id: "item",
@@ -61,56 +59,4 @@ test("upload rejects unsupported formats and quota-sized files before uploading"
   assert.throws(() =>
     validateLibraryUpload({ type: "image/png", size: 50 * 1024 * 1024 + 1 }),
   );
-});
-
-test("navigation flushes results arriving during a save without creating checkpoints", async () => {
-  const calls: unknown[] = [];
-  await saveBeforeLibraryNavigation(
-    async (options) => {
-      calls.push(options);
-      return "saved";
-    },
-    () => calls.length < 2,
-  );
-  assert.deepEqual(calls, [{ checkpoint: false }, { checkpoint: false }]);
-});
-
-test("failed or unconfigured saves block the navigation continuation", async () => {
-  let navigated = false;
-  await assert.rejects(async () => {
-    await saveBeforeLibraryNavigation(
-      async () => {
-        throw new Error("409 PROJECT_VERSION_CONFLICT");
-      },
-      () => false,
-    );
-    navigated = true;
-  }, /PROJECT_VERSION_CONFLICT/);
-  assert.equal(navigated, false);
-  await assert.rejects(
-    saveBeforeLibraryNavigation(
-      async () => "storage-required",
-      () => false,
-    ),
-  );
-});
-
-test("queued saves read state after predecessors and recover after a rejected save", async () => {
-  const queue = createSerialSaveQueue();
-  let release!: () => void;
-  let version = 0;
-  const first = queue(async () => {
-    await new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    version++;
-    throw new Error("response lost");
-  });
-  const firstRejected = assert.rejects(first, /response lost/);
-  const next = queue(async () => version);
-  await Promise.resolve();
-  assert.equal(version, 0);
-  release();
-  assert.equal(await next, 1);
-  await firstRejected;
 });

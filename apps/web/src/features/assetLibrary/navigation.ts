@@ -1,40 +1,17 @@
-import { create } from "zustand";
 import { canvasHref } from "@/features/home/homeActions";
 import { useProjectStore } from "@/store/useProjectStore";
-import { useFeedbackStore } from "@/store/useFeedbackStore";
-import { saveBeforeLibraryNavigation } from "./saveBeforeNavigation";
-import { getLibraryScope } from "./runtime";
+import {
+  saveBeforeNavigation,
+  useCanvasPage,
+  type CanvasPage,
+} from "@/features/projectManager/saveBeforeNavigation";
 
-type CanvasPage = "canvas" | "assets";
-export const useCanvasPage = create<{ page: CanvasPage; pending: boolean }>(
-  () => ({
-    page:
-      typeof window !== "undefined" && window.location.pathname === "/assets"
-        ? "assets"
-        : "canvas",
-    pending: false,
-  }),
-);
+export { useCanvasPage };
 
 export async function navigateCanvasPage(page: CanvasPage, replace = false) {
   const current = useCanvasPage.getState();
   if (current.pending || current.page === page) return;
-  const scope = getLibraryScope();
-  useCanvasPage.setState({ pending: true });
-  try {
-    if (page === "assets") {
-      const store = useProjectStore.getState();
-      if (store.activeProjectId) {
-        // The first queued call also waits for any automatic/manual save in flight.
-        await saveBeforeLibraryNavigation(
-          store.persistWorkspaceFile,
-          () =>
-            scope === getLibraryScope() &&
-            useProjectStore.getState().hasPersistedChanges(),
-        );
-      }
-    }
-    if (scope !== getLibraryScope()) return;
+  const navigate = () => {
     window.history[replace ? "replaceState" : "pushState"](
       {},
       "",
@@ -43,16 +20,9 @@ export async function navigateCanvasPage(page: CanvasPage, replace = false) {
         : canvasHref(useProjectStore.getState().activeProjectId),
     );
     useCanvasPage.setState({ page });
-  } catch (error) {
-    if (scope !== getLibraryScope()) return;
-    useFeedbackStore.getState().notify({
-      tone: "error",
-      title: "无法打开资产管理",
-      message: error instanceof Error ? error.message : "请保存画布后重试",
-    });
-  } finally {
-    useCanvasPage.setState({ pending: false });
-  }
+  };
+  if (page === "assets") await saveBeforeNavigation(navigate);
+  else navigate();
 }
 
 export function handleCanvasPagePopState() {

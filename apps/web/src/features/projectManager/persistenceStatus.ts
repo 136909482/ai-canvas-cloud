@@ -1,8 +1,5 @@
-export type ProjectPersistenceMode = "manual" | "auto";
-
 export interface ProjectPersistenceMeta {
   at: number;
-  mode: ProjectPersistenceMode;
 }
 
 export type ProjectPersistenceStatus =
@@ -12,10 +9,8 @@ export type ProjectPersistenceStatus =
   | { kind: "saving" }
   | { kind: "error"; message: string }
   | { kind: "pending-autosave" }
-  | { kind: "auto-saved-manual-dirty"; at: number }
   | { kind: "auto-saved"; at: number }
-  | { kind: "manual-saved"; at: number }
-  | { kind: "not-saved" };
+  | { kind: "synced" };
 
 export interface ResolveProjectPersistenceStatusInput {
   activeProjectId: string | null;
@@ -23,8 +18,7 @@ export interface ResolveProjectPersistenceStatusInput {
   isReady: boolean;
   isPersisting: boolean;
   lastPersistenceError: string | null;
-  hasPersistedChanges: boolean;
-  hasUnsavedChanges: boolean;
+  autosavePending: boolean;
   persistenceMeta: ProjectPersistenceMeta | null;
 }
 
@@ -51,19 +45,11 @@ export function resolveProjectPersistenceStatus(
     return { kind: "error", message: input.lastPersistenceError };
   }
 
-  if (input.hasPersistedChanges) {
+  if (input.autosavePending) {
     return { kind: "pending-autosave" };
   }
 
-  if (input.persistenceMeta?.mode === "auto") {
-    return input.hasUnsavedChanges
-      ? { kind: "auto-saved-manual-dirty", at: input.persistenceMeta.at }
-      : { kind: "auto-saved", at: input.persistenceMeta.at };
-  }
-
-  if (input.persistenceMeta?.mode === "manual") {
-    return { kind: "manual-saved", at: input.persistenceMeta.at };
-  }
-
-  return { kind: "not-saved" };
+  return input.persistenceMeta
+    ? { kind: "auto-saved", at: input.persistenceMeta.at }
+    : { kind: "synced" };
 }

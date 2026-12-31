@@ -43,6 +43,10 @@ export default defineConfig({
     target: "chrome120",
     chunkSizeWarningLimit: 700,
     rolldownOptions: {
+      input: {
+        index: path.resolve(__dirname, "index.html"),
+        promo: path.resolve(__dirname, "promo.html"),
+      },
       output: {
         strictExecutionOrder: true,
         codeSplitting: {

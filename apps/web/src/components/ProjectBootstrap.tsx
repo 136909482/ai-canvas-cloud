@@ -5,8 +5,14 @@ import { useProjectStore } from "@/store/useProjectStore";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import { useTaskQueueStore } from "@/store/useTaskQueueStore";
 import { useAuthStore } from "@/features/auth/useAuthStore";
-import type { CanvasSnapshot } from "@/types";
-import { hasGraphDeletion } from "@/features/projectManager/projectAutosave";
+import { CloudApiError } from "@/api/cloudApiClient";
+import {
+  createAutosaveTimer,
+  flushSettledDrag,
+  hasCanvasEdit,
+  hasGraphDeletion,
+  isEditingGeometry,
+} from "@/features/projectManager/projectAutosave";
 import { hasInterruptibleSynchronousImageTask } from "@/features/generateQueue/taskQueueView";
 import { themeClasses } from "@/styles/themeClasses";
 import {
@@ -16,12 +22,8 @@ import {
 } from "@/features/home/homeActions";
 import { buildStarterCanvas } from "@/store/configuredNode";
 
-const AUTOSAVE_IDLE_TIMEOUT_MS = 2_000;
+const AUTOSAVE_RETRY_MS = 5_000;
 const PROJECT_BOOTSTRAP_TIMEOUT_MS = 12_000;
-
-function hasDraggingNode({ nodes }: CanvasSnapshot) {
-  return nodes.some((node) => node.dragging);
-}
 
 export function ProjectBootstrap() {
   const userId = useAuthStore((state) => state.session?.user.id ?? null);
@@ -201,172 +203,99 @@ export function ProjectBootstrap() {
   }, [activeProjectId]);
 
   useEffect(() => {
-    if (!settingsHydrated || !hasHydrated || !isReady || workspaceConfigured) {
+    if (!settingsHydrated || !hasHydrated || !isReady || !activeProjectId)
       return;
-    }
 
-    const handleBeforeUnloadWithoutWorkspace = (event: BeforeUnloadEvent) => {
-      if (!useProjectStore.getState().hasUnsavedChanges()) {
-        return;
-      }
-
-      event.preventDefault();
-      event.returnValue = "";
-    };
-
-    window.addEventListener("beforeunload", handleBeforeUnloadWithoutWorkspace);
-
-    return () => {
-      window.removeEventListener(
-        "beforeunload",
-        handleBeforeUnloadWithoutWorkspace,
+    let disposed = false;
+    let retryMs = AUTOSAVE_RETRY_MS;
+    const isCurrent = () => {
+      const project = useProjectStore.getState();
+      return (
+        !disposed &&
+        project.isReady &&
+        project.activeProjectId === activeProjectId
       );
     };
-  }, [hasHydrated, isReady, settingsHydrated, workspaceConfigured]);
+    const timer = createAutosaveTimer(runAutosave, autosaveIntervalMs);
 
-  useEffect(() => {
-    if (
-      !settingsHydrated ||
-      !hasHydrated ||
-      !isReady ||
-      !activeProjectId ||
-      !workspaceConfigured
-    ) {
-      return;
-    }
-
-    let debounceId: number | null = null;
-    let cancelScheduledIdleSave: (() => void) | null = null;
-    let isPersisting = false;
-    let pendingAfterPersist = false;
-
-    const cancelIdleSave = () => {
-      if (!cancelScheduledIdleSave) {
-        return;
-      }
-
-      cancelScheduledIdleSave();
-      cancelScheduledIdleSave = null;
-    };
-
-    const cancelDebounce = () => {
-      if (debounceId === null) {
-        return;
-      }
-
-      window.clearTimeout(debounceId);
-      debounceId = null;
-    };
-
-    const runAutosave = () => {
-      cancelScheduledIdleSave = null;
-
-      if (isPersisting) {
-        pendingAfterPersist = true;
-        return;
-      }
-
-      if (!useProjectStore.getState().hasPersistedChanges()) {
-        return;
-      }
-
-      isPersisting = true;
-      void persistWorkspaceFile()
-        .catch(() => undefined)
-        .finally(() => {
-          isPersisting = false;
-
-          if (pendingAfterPersist) {
-            pendingAfterPersist = false;
-            scheduleAutosave();
-          }
-        });
-    };
-
-    const scheduleIdleSave = () => {
-      cancelIdleSave();
-      const idleScheduler = globalThis as typeof globalThis & {
-        requestIdleCallback?: Window["requestIdleCallback"];
-        cancelIdleCallback?: Window["cancelIdleCallback"];
-      };
-
+    function runAutosave() {
+      const project = useProjectStore.getState();
       if (
-        idleScheduler.requestIdleCallback &&
-        idleScheduler.cancelIdleCallback
-      ) {
-        const idleId = idleScheduler.requestIdleCallback(runAutosave, {
-          timeout: AUTOSAVE_IDLE_TIMEOUT_MS,
-        });
-        cancelScheduledIdleSave = () =>
-          idleScheduler.cancelIdleCallback?.(idleId);
+        !isCurrent() ||
+        !workspaceConfigured ||
+        !project.autosavePending ||
+        project.getActivePersistenceConflict() ||
+        isEditingGeometry(useCanvasStore.getState())
+      )
         return;
-      }
-
-      const timeoutId = globalThis.setTimeout(runAutosave, 0);
-      cancelScheduledIdleSave = () => globalThis.clearTimeout(timeoutId);
-    };
-
-    function scheduleAutosave() {
-      cancelDebounce();
-      cancelIdleSave();
-      debounceId = window.setTimeout(() => {
-        debounceId = null;
-        scheduleIdleSave();
-      }, autosaveIntervalMs);
+      void persistWorkspaceFile().then(
+        () => {
+          retryMs = AUTOSAVE_RETRY_MS;
+        },
+        (error) => {
+          if (
+            !isCurrent() ||
+            useProjectStore.getState().getActivePersistenceConflict()
+          )
+            return;
+          const transient =
+            error instanceof TypeError ||
+            (error instanceof CloudApiError &&
+              (error.status === 408 ||
+                error.status === 429 ||
+                error.status >= 500));
+          if (transient) {
+            timer.schedule(retryMs);
+            retryMs = Math.min(retryMs * 2, 60_000);
+          }
+        },
+      );
     }
 
-    scheduleAutosave();
+    const unsubscribeCanvas = useCanvasStore.subscribe((state, previous) => {
+      if (
+        !isCurrent() ||
+        isEditingGeometry(state) ||
+        !hasCanvasEdit(state, previous)
+      )
+        return;
+      if (!useProjectStore.getState().autosavePending) {
+        useProjectStore.setState({ autosavePending: true });
+      }
+      timer.schedule(hasGraphDeletion(state, previous) ? 0 : undefined);
+    });
+    if (useProjectStore.getState().autosavePending) timer.schedule();
 
     const flushAutosave = () => {
-      cancelDebounce();
-      cancelIdleSave();
+      if (!isCurrent()) return;
+      flushSettledDrag();
+      timer.cancel();
       runAutosave();
     };
-
     const handleVisibilityChange = () => {
-      if (document.visibilityState === "hidden") {
-        flushAutosave();
-      }
+      if (document.visibilityState === "hidden") flushAutosave();
     };
-
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {
-      if (!useProjectStore.getState().hasPersistedChanges()) {
-        return;
-      }
-
       flushAutosave();
+      const project = useProjectStore.getState();
+      if (!project.autosavePending && !project.isPersisting) return;
       event.preventDefault();
       event.returnValue = "";
     };
 
-    const unsubscribeCanvas = useCanvasStore.subscribe(
-      (state, previousState) => {
-        if (hasDraggingNode(state) || hasDraggingNode(previousState)) {
-          if (hasDraggingNode(state)) {
-            return;
-          }
-        }
-
-        if (hasGraphDeletion(state, previousState)) {
-          cancelDebounce();
-          scheduleIdleSave();
-          return;
-        }
-
-        scheduleAutosave();
-      },
-    );
     document.addEventListener("visibilitychange", handleVisibilityChange);
+    window.addEventListener("online", flushAutosave);
     window.addEventListener("pagehide", flushAutosave);
     window.addEventListener("beforeunload", handleBeforeUnload);
 
     return () => {
+      disposed = true;
       unsubscribeCanvas();
+      timer.cancel();
       document.removeEventListener("visibilitychange", handleVisibilityChange);
+      window.removeEventListener("online", flushAutosave);
       window.removeEventListener("pagehide", flushAutosave);
       window.removeEventListener("beforeunload", handleBeforeUnload);
-      cancelDebounce();
-      cancelIdleSave();
     };
   }, [
     activeProjectId,
