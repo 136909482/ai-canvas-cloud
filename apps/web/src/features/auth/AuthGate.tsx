@@ -161,16 +161,18 @@ export function AuthGate({ children }: AuthGateProps) {
     Boolean(session),
     mode === "reset",
   );
-  const showHome =
+  // The private community route shares the home navigation and theme.
+  const showHomeShell =
     !authenticated ||
     Boolean(homeAction) ||
+    window.location.pathname === "/community" ||
     shouldShowAuthenticatedHome(
       status,
       Boolean(session),
       mode === "reset",
       window.location.pathname,
     );
-  const site = useHomeSite(status !== "checking" && showHome);
+  const site = useHomeSite(status !== "checking" && showHomeShell);
   const registrationSiteConfig = site.config;
   const { registrationEmailVerificationRequired } =
     registrationSiteConfig.features;
@@ -520,7 +522,7 @@ export function AuthGate({ children }: AuthGateProps) {
     );
   }
 
-  if (!showHome) return children;
+  if (!showHomeShell) return children;
 
   const codeId =
     mode === "reset"

@@ -1,4 +1,12 @@
-import { useState, useRef, useEffect, useCallback } from "react";
+import {
+  lazy,
+  Suspense,
+  type ReactNode,
+  useState,
+  useRef,
+  useEffect,
+  useCallback,
+} from "react";
 import {
   ArrowLeft,
   ChevronRight,
@@ -8,6 +16,7 @@ import {
 } from "lucide-react";
 import type { AuthSessionResponse } from "@ai-canvas-cloud/contracts";
 import { useAuthStore } from "@/features/auth/useAuthStore";
+import { CommunitySkeleton } from "@/features/community/CommunitySkeleton";
 import { HomeHeader } from "./HomeHeader";
 import { HomeHero, HomeBackground } from "./HomeHero";
 import { HomeProjects } from "./HomeProjects";
@@ -18,8 +27,27 @@ import { createHomeProject, type HomeAction, type Launch } from "./homeActions";
 import type { HomeExample } from "./homeExamples";
 import s from "./HomePage.module.css";
 
-type View = "home" | "projects" | "gallery" | "recent";
+const CommunityBrowsePage = lazy(async () => {
+  try {
+    const module = await import("@/features/community/CommunityBrowsePage");
+    return { default: module.CommunityBrowsePage };
+  } catch {
+    return { default: CommunityLoadError };
+  }
+});
+
+function CommunityLoadError() {
+  return (
+    <div className={s.status} role="alert">
+      社区页面加载失败
+      <button onClick={() => location.reload()}>刷新页面</button>
+    </div>
+  );
+}
+
+type View = "home" | "projects" | "gallery" | "recent" | "community";
 function initialView(): View {
+  if (location.pathname === "/community") return "community";
   if (location.hash === "#projects") return "projects";
   if (location.hash === "#gallery") return "gallery";
   if (location.hash === "#recent") return "recent";
@@ -52,7 +80,8 @@ export function HomePage({
   const full = view === "projects" || view === "gallery";
   const projects = view === "projects" || view === "recent";
   const navigate = useCallback((next: View) => {
-    const url = next === "home" ? "/" : "/#" + next;
+    const url =
+      next === "community" ? "/community" : next === "home" ? "/" : "/#" + next;
     if (location.pathname + location.hash !== url)
       history.pushState(null, "", url);
     setView(next);
@@ -60,7 +89,13 @@ export function HomePage({
   }, []);
   useEffect(() => {
     const pop = () => {
-      setView(initialView());
+      const next = initialView();
+      if (next === "community" && !useAuthStore.getState().session) {
+        // Re-enter the login gate for a history entry left by an earlier session.
+        location.reload();
+        return;
+      }
+      setView(next);
       setDetail(null);
     };
     const restore = (event: PageTransitionEvent) => {
@@ -115,8 +150,6 @@ export function HomePage({
       }
       switch (action.kind) {
         case "community":
-          location.assign("/community");
-          return;
         case "projects":
         case "recent":
           navigate(action.kind);
@@ -143,127 +176,156 @@ export function HomePage({
   const blank = () => act({ kind: "blank" });
   const list = () => act({ kind: "projects" });
   const home = () => navigate("home");
+  const community = view === "community" && !!session;
+  const renderLead = (management?: ReactNode) => (
+    <div className={s.lead}>
+      {full ? (
+        <>
+          <button className={s.back} onClick={home} aria-label="返回首页">
+            <ArrowLeft />
+            <span>返回首页</span>
+          </button>
+          <h2>{projects ? "我的项目" : "精选灵感"}</h2>
+        </>
+      ) : (
+        <div className={s.tabs} role="group" aria-label="作品与项目切换">
+          <button aria-pressed={!projects} onClick={() => navigate("home")}>
+            精选灵感
+          </button>
+          <button
+            aria-pressed={projects}
+            onClick={() => act({ kind: "recent" })}
+          >
+            最近项目
+          </button>
+        </div>
+      )}
+      <div className={s.trail}>
+        {management}
+        {full ? (
+          <button className={s.create} disabled={busy} onClick={blank}>
+            <Plus />
+            新建画布
+          </button>
+        ) : (
+          <>
+            {!projects && (
+              <button
+                className={s.swap}
+                aria-label="换一组作品"
+                onClick={() => setBatch(1 - batch)}
+              >
+                <RefreshCw />
+                <span>换一组</span>
+              </button>
+            )}
+            <button
+              className={s.more}
+              onClick={projects ? list : () => navigate("gallery")}
+            >
+              查看全部
+              <ChevronRight />
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  );
   return (
     <main
       className={s.home}
       inert={authOpen}
       data-mode={site.dark ? "dark" : "light"}
-      data-view={full ? view : "home"}
+      data-view={full || community ? view : "home"}
     >
-      <HomeBackground dark={site.dark} />
+      {!community && <HomeBackground dark={site.dark} />}
       <HomeHeader
         {...site}
         session={session}
-        projects={view === "projects"}
+        active={
+          community ? "community" : view === "projects" ? "projects" : "home"
+        }
         home={home}
         act={act}
         login={() => login()}
       />
-      <div className={s.shell}>
-        {!full && (
-          <HomeHero
-            home={site.config.home}
-            create={act}
-            busy={busy}
-            projects={list}
-            cover={() => setDetail("cover")}
-          />
-        )}
-        {(busy || failed) && (
-          <div role={busy ? "status" : "alert"} className={s.notice}>
-            {busy ? (
-              <>
-                <LoaderCircle className={s.spin} />
-                正在创建画布…
-              </>
-            ) : (
-              failed && (
+      {community ? (
+        <div className={s.shell}>
+          <Suspense fallback={<CommunitySkeleton goHome={home} />}>
+            <CommunityBrowsePage goHome={home} />
+          </Suspense>
+        </div>
+      ) : (
+        <div className={s.shell}>
+          {!full && (
+            <HomeHero
+              home={site.config.home}
+              create={act}
+              busy={busy}
+              projects={list}
+              cover={() => setDetail("cover")}
+            />
+          )}
+          {(busy || failed) && (
+            <div role={busy ? "status" : "alert"} className={s.notice}>
+              {busy ? (
                 <>
-                  创建未完成
-                  <button onClick={() => void create(failed.action, failed.id)}>
-                    重试
-                  </button>
-                  <button onClick={() => setFailed(null)}>取消</button>
+                  <LoaderCircle className={s.spin} />
+                  正在创建画布…
                 </>
-              )
-            )}
-          </div>
-        )}
-        <section className={s.collection} aria-label="作品与项目">
-          <div className={s.lead}>
-            {full ? (
-              <>
-                <button className={s.back} onClick={home}>
-                  <ArrowLeft />
-                  返回首页
-                </button>
-                <h2>{projects ? "我的项目" : "精选灵感"}</h2>
-              </>
-            ) : (
-              <div className={s.tabs} role="group" aria-label="作品与项目切换">
-                <button
-                  aria-pressed={!projects}
-                  onClick={() => navigate("home")}
-                >
-                  精选灵感
-                </button>
-                <button
-                  aria-pressed={projects}
-                  onClick={() => act({ kind: "recent" })}
-                >
-                  最近项目
-                </button>
-              </div>
-            )}
-            <div className={s.trail}>
-              {full ? (
-                <button className={s.create} disabled={busy} onClick={blank}>
-                  <Plus />
-                  新建画布
-                </button>
               ) : (
-                <>
-                  {!projects && (
+                failed && (
+                  <>
+                    创建未完成
                     <button
-                      className={s.swap}
-                      aria-label="换一组作品"
-                      onClick={() => setBatch(1 - batch)}
+                      onClick={() => void create(failed.action, failed.id)}
                     >
-                      <RefreshCw />
-                      <span>换一组</span>
+                      重试
                     </button>
-                  )}
-                  <button
-                    className={s.more}
-                    onClick={projects ? list : () => navigate("gallery")}
-                  >
-                    查看全部
-                    <ChevronRight />
-                  </button>
-                </>
+                    <button onClick={() => setFailed(null)}>取消</button>
+                  </>
+                )
               )}
             </div>
-          </div>
-          {projects ? (
-            session ? (
-              <HomeProjects key={view} full={full} create={blank} busy={busy} />
-            ) : (
-              <div className={s.status}>
-                <button
-                  onClick={() =>
-                    login({ kind: view === "projects" ? "projects" : "recent" })
-                  }
-                >
-                  登录后查看项目
-                </button>
-              </div>
-            )
-          ) : (
-            <InspirationGallery all={full} batch={batch} open={setDetail} />
           )}
-        </section>
-        <HomeFooter config={site.config} />
-      </div>
+          <section className={s.collection} aria-label="作品与项目">
+            {projects && session ? (
+              <HomeProjects
+                key={`${session.user.id}:${session.workspace.id}:${session.workspace.role}:${view}`}
+                session={session}
+                full={full}
+                create={blank}
+                busy={busy}
+                renderLead={renderLead}
+              />
+            ) : (
+              <>
+                {renderLead()}
+                {projects ? (
+                  <div className={s.status}>
+                    <button
+                      onClick={() =>
+                        login({
+                          kind: view === "projects" ? "projects" : "recent",
+                        })
+                      }
+                    >
+                      登录后查看项目
+                    </button>
+                  </div>
+                ) : (
+                  <InspirationGallery
+                    all={full}
+                    batch={batch}
+                    open={setDetail}
+                  />
+                )}
+              </>
+            )}
+          </section>
+          <HomeFooter config={site.config} />
+        </div>
+      )}
       {detail && (
         <InspirationDetail
           item={detail}

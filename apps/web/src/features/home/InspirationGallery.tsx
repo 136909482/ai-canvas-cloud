@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { X, ArrowUpRight } from "lucide-react";
 import { examples, type HomeExample } from "./homeExamples";
+import { useMasonryGrid } from "./useMasonryGrid";
 import s from "./HomePage.module.css";
 import day from "./art/morning.webp";
 import night from "./art/evening.webp";
@@ -15,8 +16,13 @@ export function InspirationGallery({
   open: (example: HomeExample) => void;
 }) {
   const items = all ? examples : examples.slice(batch * 4, batch * 4 + 4);
+  const grid = useMasonryGrid(all ? examples : null);
   return (
-    <div className={s.art} aria-live="polite">
+    <div
+      ref={grid}
+      className={all ? s.art + " " + s.masonry : s.art}
+      aria-live="polite"
+    >
       {items.map((item, i) => (
         <button
           key={item.id}

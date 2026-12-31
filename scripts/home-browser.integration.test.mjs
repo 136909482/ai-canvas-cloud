@@ -47,6 +47,7 @@ async function withHome(run, colorScheme = "dark") {
     losePatch: false,
     failList: false,
     creates: [],
+    deletes: [],
     patches: [],
     patchProjects: [],
     reads: [],
@@ -163,6 +164,13 @@ async function withHome(run, colorScheme = "dark") {
       const id = path.split("/")[2];
       const item = state.items.find((p) => p.id === id);
       if (!item) return fail(404);
+      if (method === "DELETE" && path === "/projects/" + id) {
+        state.deletes.push(id);
+        if (workspace.role === "viewer") return fail(403);
+        if (state.failDelete === id) return fail();
+        state.items = state.items.filter((p) => p.id !== id);
+        return route.fulfill({ json: { ok: true } });
+      }
       json = { project: item };
       if (path.endsWith("/changes")) {
         json = {
@@ -254,7 +262,7 @@ async function withHome(run, colorScheme = "dark") {
     });
   };
   try {
-    await run({ page, state, go, login, button, ready });
+    await run({ page, state, go, login, button, ready, workspace });
     assert.deepEqual(errors, []);
     assert.ok(
       !state.requests.some(
@@ -943,6 +951,230 @@ test(
 );
 
 test(
+  "home previews share signed thumbnails, handle missing images and never fetch graphs",
+  options,
+  () =>
+    withHome(async ({ page, state, go }) => {
+      state.signedIn = true;
+      const shared = randomUUID();
+      const broken = randomUUID();
+      state.items = [
+        { ...project("空白画布"), previewNodes: [] },
+        ...[shared, shared, broken].map((assetId, index) => ({
+          ...project("图片画布 " + index),
+          nodeCount: 1,
+          previewNodes: [
+            {
+              id: randomUUID(),
+              nodeType: "imageNode",
+              x: 10,
+              y: 20,
+              width: 320,
+              height: 180,
+              assetId,
+            },
+          ],
+        })),
+      ];
+      const signed = (id) => new URL(`/qa-preview/${id}?signed=1`, base).href;
+      const lookups = [];
+      await page.route("**/api/v1/assets/*/url", (route) => {
+        const { pathname } = new URL(route.request().url());
+        const assetId = pathname.split("/").at(-2);
+        lookups.push(assetId);
+        return route.fulfill({
+          json: {
+            assetId,
+            url: signed(assetId),
+            expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          },
+        });
+      });
+      await page.route("**/qa-preview/**", (route) =>
+        route.request().url() === signed(shared)
+          ? route.fulfill({
+              contentType: "image/svg+xml",
+              body: '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8"/></svg>',
+            })
+          : route.fulfill({ status: 404 }),
+      );
+      const [list] = await Promise.all([
+        page.waitForRequest(
+          (req) => new URL(req.url()).pathname === "/api/v1/projects",
+        ),
+        page.waitForResponse((res) => res.url() === signed(broken)),
+        go("/#projects"),
+      ]);
+      assert.equal(new URL(list.url()).searchParams.get("includePreview"), "1");
+      const cards = page.locator('a[href^="/canvas?projectId="]');
+      assert.equal(await cards.nth(0).locator("img").count(), 0);
+      const card = cards.nth(1);
+      const [cover, title, details] = await Promise.all(
+        ["div", "strong", "small"].map((tag) =>
+          card.locator(`:scope > ${tag}`).boundingBox(),
+        ),
+      );
+      assert.ok(cover && title && details);
+      assert.ok(Math.abs(cover.width / cover.height - 1.68) < 0.01);
+      assert.ok(title.y >= cover.y + cover.height);
+      assert.ok(details.y >= title.y + title.height);
+      for (const i of [1, 2]) {
+        const image = cards.nth(i).locator("img");
+        const src = await image.evaluate(async (img) => {
+          await img.decode();
+          return img.currentSrc;
+        });
+        assert.equal(src, signed(shared));
+      }
+      await cards.nth(3).locator("img").waitFor({ state: "detached" });
+      await cards.nth(3).locator(":scope > div span svg").waitFor();
+      assert.deepEqual(lookups.sort(), [shared, broken].sort());
+      assert.ok(!state.requests.some((path) => path.endsWith("/graph")));
+      await page.setViewportSize({ width: 390, height: 844 });
+      const meta = card.locator("small");
+      assert.match(await meta.innerText(), /1 个节点/);
+      assert.ok(await meta.evaluate((el) => el.scrollWidth <= el.clientWidth));
+    }),
+);
+
+test(
+  "home projects require confirmation before deleting an individual canvas",
+  options,
+  () =>
+    withHome(async ({ page, state, go, button }) => {
+      state.signedIn = true;
+      const item = project("风景习作");
+      state.items = [item];
+      await go("/#projects");
+      const card = page.getByRole("link", { name: /风景习作/ });
+      const remove = button("删除项目「风景习作」");
+      const dialog = page.getByRole("dialog");
+      await card.hover();
+      await remove.click();
+      assert.match(await dialog.innerText(), /风景习作/);
+      await button("取消").click();
+      await dialog.waitFor({ state: "hidden" });
+      assert.deepEqual(state.deletes, []);
+      await card.hover();
+      await remove.click();
+      await button("确认删除").click();
+      await page.getByText(/还没有项目/).waitFor();
+      assert.equal(await card.count(), 0);
+      assert.deepEqual(state.deletes, [item.id]);
+      assert.deepEqual(state.reads, []);
+    }),
+);
+
+test(
+  "home projects keep cross-page selections and retry only failed deletions",
+  options,
+  () =>
+    withHome(async ({ page, state, go, button }) => {
+      state.signedIn = true;
+      const first = state.items[0];
+      const last = state.items.at(-1);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await go("/#projects");
+      const checked = page.getByRole("checkbox", { checked: true });
+      const lastCard = page.getByRole("checkbox", { name: /画册 25/ });
+      await button("多选").click();
+      assert.ok(await button("删除所选").isDisabled());
+      await button("全选已加载").click();
+      assert.equal(await checked.count(), 24);
+      await button("取消全选").click();
+      assert.equal(await checked.count(), 0);
+      await page.getByRole("checkbox").first().click();
+      await button("加载更多").click();
+      await lastCard.waitFor();
+      assert.equal(await checked.count(), 1);
+      await lastCard.click();
+      await button("删除所选").click();
+      const dialog = page.getByRole("dialog");
+      assert.match(await dialog.innerText(), /2\s*个项目/);
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "hidden" });
+      assert.deepEqual(state.deletes, []);
+      assert.equal(await checked.count(), 2);
+      state.failDelete = last.id;
+      await button("删除所选").click();
+      await button("确认删除").click();
+      await page.getByRole("alert").waitFor();
+      assert.deepEqual(state.deletes, [first.id, last.id]);
+      assert.equal(await checked.count(), 1);
+      assert.ok(await lastCard.isChecked());
+      state.failDelete = null;
+      await button("删除所选").click();
+      await button("确认删除").click();
+      await button("多选").waitFor();
+      assert.deepEqual(state.deletes, [first.id, last.id, last.id]);
+      assert.equal(
+        await page.locator('a[href^="/canvas?projectId="]').count(),
+        23,
+      );
+      await button("多选").click();
+      await button("全选").click();
+      assert.equal(await checked.count(), 23);
+      await button("退出多选").click();
+      await button("多选").waitFor();
+      assert.equal(state.deletes.length, 3);
+      assert.deepEqual(state.reads, []);
+    }),
+);
+
+test(
+  "home projects stop on permission loss and refill a deleted page without selecting more",
+  options,
+  () =>
+    withHome(async ({ page, state, go, button, workspace }) => {
+      state.signedIn = true;
+      const ids = state.items.map((item) => item.id);
+      await go("/#projects");
+      await button("多选").click();
+      await button("全选已加载").click();
+      await button("删除所选").click();
+      // Permission changed after rendering the confirmation dialog.
+      workspace.role = "viewer";
+      await button("确认删除").click();
+      await page.getByRole("alert").waitFor();
+      assert.deepEqual(state.deletes, [ids[0]]);
+      assert.equal(
+        await page.getByRole("checkbox", { checked: true }).count(),
+        24,
+      );
+      workspace.role = "owner";
+      await button("删除所选").click();
+      await button("确认删除").click();
+      await page.getByRole("link", { name: /画册 25/ }).waitFor();
+      assert.deepEqual(state.deletes.slice(1), ids.slice(0, 24));
+      assert.deepEqual(
+        state.items.map((item) => item.id),
+        [ids[24]],
+      );
+      assert.equal(await page.getByRole("checkbox").count(), 0);
+    }),
+);
+
+test(
+  "home projects hide deletion controls in recent projects and for viewers",
+  options,
+  () =>
+    withHome(async ({ page, state, go, button, workspace }) => {
+      state.signedIn = true;
+      const checkReadOnly = async () => {
+        await page.locator('a[href^="/canvas?projectId="]').first().hover();
+        assert.equal(await button("多选").count(), 0);
+        assert.equal(await button("删除项目「画册 1」").count(), 0);
+      };
+      await go("/#recent");
+      await checkReadOnly();
+      workspace.role = "viewer";
+      await go("/#projects");
+      await page.reload();
+      await checkReadOnly();
+    }),
+);
+
+test(
   "home resumes an example after login and tolerates lost create and graph responses",
   options,
   () =>
@@ -1055,10 +1287,246 @@ test(
       await login();
       await page.getByRole("heading", { name: "社区灵感" }).waitFor();
       await page.waitForURL(new URL("/community", base).href);
+      // The header is interactive before the community module or its feed arrives.
+      await page.getByText("暂无公开作品").waitFor();
       await page.getByText("返回首页").click();
       await button("账号菜单").waitFor();
       assert.ok(state.requests.includes("/community/posts"));
       assert.equal(state.requests.includes("/projects"), false);
+    }),
+);
+
+async function mockCommunity(page, state) {
+  state.signedIn = true;
+  const posts = [60, 145, 120, 150, 130, 300, 90].map((height, index) => ({
+    id: randomUUID(),
+    title: "习作 " + (index + 1),
+    publicNickname: "作者",
+    tags: [index === 0 ? "插画" : "摄影"],
+    publishedAt: stamp,
+    imageUrl: new URL("/qa-community/" + height, base).href,
+  }));
+  await page.route("**/qa-community/*", (route) =>
+    route.fulfill({
+      contentType: "image/svg+xml",
+      body: `<svg xmlns="http://www.w3.org/2000/svg" width="100" height="${route.request().url().split("/").at(-1)}"/>`,
+    }),
+  );
+  await page.route("**/api/v1/community/posts**", async (route) => {
+    const { pathname, searchParams } = new URL(route.request().url());
+    if (!pathname.endsWith("/posts")) {
+      const post = posts.find((item) => pathname.endsWith("/" + item.id));
+      return route.fulfill({ json: { post } });
+    }
+    if (state.pauseCommunity) await state.pauseCommunity;
+    const tag = searchParams.get("tag");
+    const cursor = searchParams.get("cursor");
+    const items = tag
+      ? posts.filter((item) => item.tags.includes(tag))
+      : cursor === "next"
+        ? posts.slice(5) // A repeated boundary item must appear only once.
+        : posts.slice(0, 6);
+    return route.fulfill({
+      json: { items, nextCursor: tag || cursor ? null : "next" },
+    });
+  });
+  return posts;
+}
+
+test(
+  "community navigation keeps the page shell during a slow feed and follows browser history",
+  options,
+  () =>
+    withHome(async ({ page, state, go, button }) => {
+      const [first] = await mockCommunity(page, state);
+      const nav = page.getByRole("navigation", { name: "主导航" });
+      const community = nav.getByRole("button", { name: /社区/ });
+      const home = new URL("/", base).href;
+      const feed = new URL("/community", base).href;
+      await go();
+      await button("账号菜单").waitFor();
+      // A document reload loses this marker. Observe even short-lived fallbacks
+      // that could disappear before the delayed feed request starts.
+      await page.evaluate(() => {
+        window.communityShellStayedVisible = true;
+        new MutationObserver(() => {
+          if (
+            !document.querySelector("nav") ||
+            document.body.textContent.includes("正在加载社区")
+          )
+            window.communityShellStayedVisible = false;
+        }).observe(document.body, {
+          childList: true,
+          subtree: true,
+          characterData: true,
+        });
+      });
+      const release = Promise.withResolvers();
+      state.pauseCommunity = release.promise;
+      try {
+        await Promise.all([
+          page.waitForRequest("**/api/v1/community/posts**"),
+          community.click(),
+        ]);
+        await page.waitForURL(feed);
+        await page.getByRole("heading", { name: "社区灵感" }).waitFor();
+        await nav.waitFor();
+        await page.getByRole("textbox", { name: "搜索标题" }).waitFor();
+        await page.getByRole("textbox", { name: "筛选标签" }).waitFor();
+        await page.getByRole("status", { name: "正在加载作品" }).waitFor();
+        assert.equal(await button(first.title).count(), 0);
+        assert.equal(
+          await page.evaluate(() => window.communityShellStayedVisible),
+          true,
+        );
+        await button("返回首页").click();
+        await page.waitForURL(home);
+        await button("精选灵感").waitFor();
+      } finally {
+        release.resolve();
+      }
+      await community.click();
+      await button(first.title).waitFor();
+      assert.equal(
+        await page.getByRole("status", { name: "正在加载作品" }).count(),
+        0,
+      );
+      await page.evaluate(() => history.back());
+      await page.waitForURL(home);
+      await button("精选灵感").waitFor();
+      await page.evaluate(() => history.forward());
+      await page.waitForURL(feed);
+      await button(first.title).waitFor();
+      await nav.getByRole("button", { name: /项目/ }).click();
+      await page.waitForURL(new URL("/#projects", base).href);
+      await page.getByRole("heading", { name: "我的项目" }).waitFor();
+      assert.equal(
+        await page.evaluate(() => window.communityShellStayedVisible),
+        true,
+      );
+    }),
+);
+
+test(
+  "community fills the shortest column, filters from a tag and repacks into two mobile columns",
+  options,
+  () =>
+    withHome(async ({ page, state, go, button }) => {
+      const posts = await mockCommunity(page, state);
+      await go("/community");
+      const cards = page.locator("article");
+      await button(posts[5].title).waitFor();
+      const columns = async () =>
+        page.evaluate(async () => {
+          const cards = Array.from(document.querySelectorAll("article"));
+          await Promise.all(
+            cards.map((card) => card.querySelector("img").decode()),
+          );
+          await new Promise((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(resolve)),
+          );
+          const boxes = cards.map((card) => card.getBoundingClientRect());
+          const firstRow = boxes.filter(
+            (box) => Math.abs(box.y - boxes[0].y) < 1,
+          );
+          const next = boxes[firstRow.length];
+          return {
+            count: firstRow.length,
+            fillsGap:
+              next?.x === boxes[0].x &&
+              next.y >= boxes[0].bottom - 1 &&
+              next.y < boxes[1].bottom,
+            fits: document.documentElement.scrollWidth <= innerWidth,
+          };
+        });
+      const desktop = await columns();
+      assert.ok(desktop.count >= 3 && desktop.fillsGap && desktop.fits);
+      await button("加载更多").click();
+      await button(posts[6].title).waitFor();
+      assert.equal(await cards.count(), posts.length);
+      await cards.first().getByRole("button", { name: "#插画" }).click();
+      await button(posts[1].title).waitFor({ state: "detached" });
+      await button(posts[0].title).waitFor();
+      assert.equal(await cards.count(), 1);
+      assert.equal(await page.getByRole("dialog").count(), 0);
+      await button("清空筛选").click();
+      await button(posts[5].title).waitFor();
+      assert.equal(await cards.count(), 6);
+      await page.setViewportSize({ width: 390, height: 844 });
+      assert.deepEqual(await columns(), {
+        count: 2,
+        fillsGap: true,
+        fits: true,
+      });
+    }),
+);
+
+test(
+  "community keeps a long image within the viewer width, supports keyboard navigation and dismisses on the backdrop",
+  options,
+  () =>
+    withHome(async ({ page, state, go, button }) => {
+      const posts = await mockCommunity(page, state);
+      await go("/community");
+      const dialog = page.getByRole("dialog");
+      await button(posts[4].title).click();
+      await button("下一张").click();
+      await dialog.getByText(posts[5].title).waitFor();
+      await dialog.locator("img").evaluate((image) => image.decode());
+      await button("放大图片").click();
+      const zoom = await button("缩小图片").evaluate((image) => {
+        const stage = image.parentElement;
+        return (
+          stage.scrollWidth === stage.clientWidth &&
+          stage.scrollHeight > stage.clientHeight
+        );
+      });
+      assert.equal(zoom, true);
+      await page.keyboard.press("ArrowLeft");
+      await dialog.getByText(posts[4].title).waitFor();
+      await button("放大图片").waitFor();
+      await page.mouse.click(8, 8);
+      await dialog.waitFor({ state: "hidden" });
+      assert.equal(
+        await button(posts[4].title).evaluate(
+          (node) => document.activeElement === node,
+        ),
+        true,
+      );
+    }),
+);
+
+test(
+  "community previews immediately, ignores a closed request and opens a deep link outside the first page",
+  options,
+  () =>
+    withHome(async ({ page, state, go, button }) => {
+      const [first, second, ...others] = await mockCommunity(page, state);
+      const dialog = page.getByRole("dialog");
+      const heading = (post) =>
+        dialog.getByRole("heading", { name: post.title });
+      const pending = Promise.withResolvers();
+      const path = "/api/v1/community/posts/" + first.id;
+      await page.route("**" + path, (route) => pending.resolve(route));
+      await go("/community");
+      await Promise.all([
+        page.waitForRequest((request) => request.url().endsWith(path)),
+        button(first.title).click(),
+      ]);
+      await heading(first).waitFor();
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "hidden" });
+      await button(second.title).click();
+      await heading(second).waitFor();
+      await (await pending.promise).fulfill({ json: { post: first } });
+      await dialog.locator("img").evaluate((image) => image.decode());
+      assert.equal(await dialog.getByRole("heading").innerText(), second.title);
+      await dialog.getByRole("button", { name: "关闭" }).click();
+      await dialog.waitFor({ state: "hidden" });
+      const linked = others.at(-1);
+      await go("/community?postId=" + linked.id);
+      await heading(linked).waitFor();
+      assert.equal(new URL(page.url()).searchParams.has("postId"), false);
     }),
 );
 

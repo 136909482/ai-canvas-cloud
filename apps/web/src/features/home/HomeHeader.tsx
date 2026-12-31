@@ -12,7 +12,7 @@ export function HomeHeader({
   dark,
   toggle,
   session,
-  projects,
+  active,
   home,
   act,
   login,
@@ -22,7 +22,7 @@ export function HomeHeader({
   dark: boolean;
   toggle: () => void;
   session: AuthSessionResponse | null;
-  projects: boolean;
+  active: "home" | "projects" | "community";
   home: () => void;
   act: (action: HomeAction) => void;
   login: () => void;
@@ -61,20 +61,23 @@ export function HomeHeader({
       <nav aria-label="主导航">
         <button
           data-view="home"
-          aria-current={!projects ? "page" : undefined}
+          aria-current={active === "home" ? "page" : undefined}
           onClick={home}
         >
           首页
         </button>
         <button
-          aria-current={projects ? "page" : undefined}
+          aria-current={active === "projects" ? "page" : undefined}
           onClick={() => act({ kind: "projects" })}
         >
           <span>
             <span className={s.long}>我的</span>项目
           </span>
         </button>
-        <button onClick={() => act({ kind: "community" })}>
+        <button
+          aria-current={active === "community" ? "page" : undefined}
+          onClick={() => act({ kind: "community" })}
+        >
           <span>
             <span className={s.long}>灵感</span>社区
           </span>

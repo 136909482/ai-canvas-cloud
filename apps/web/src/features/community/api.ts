@@ -43,6 +43,7 @@ export function withdrawCommunityPost(postId: string) {
 
 export function fetchCommunityPosts(
   input: { q?: string; tag?: string; cursor?: string | null } = {},
+  signal?: AbortSignal,
 ) {
   const query = new URLSearchParams();
   if (input.q?.trim()) query.set("q", input.q.trim());
@@ -50,13 +51,13 @@ export function fetchCommunityPosts(
   if (input.cursor) query.set("cursor", input.cursor);
   return requestCloudJson<CommunityPublicPostsResponse>(
     `/community/posts${query.size ? `?${query}` : ""}`,
-    { method: "GET" },
+    { method: "GET", signal },
   );
 }
 
-export function fetchCommunityPost(postId: string) {
+export function fetchCommunityPost(postId: string, signal?: AbortSignal) {
   return requestCloudJson<CommunityPublicPostResponse>(
     `/community/posts/${encodeURIComponent(postId)}`,
-    { method: "GET" },
+    { method: "GET", signal },
   );
 }

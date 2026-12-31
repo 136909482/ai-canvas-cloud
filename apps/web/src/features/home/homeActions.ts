@@ -1,9 +1,10 @@
 import type {
   AuthSessionResponse,
+  DeleteProjectResponse,
   ProjectResponse,
   ProjectsResponse,
 } from "@ai-canvas-cloud/contracts";
-import { requestCloudJson } from "@/api/cloudApiClient";
+import { CloudApiError, requestCloudJson } from "@/api/cloudApiClient";
 import { examples, type HomeExample } from "./homeExamples";
 
 export const tools = {
@@ -47,7 +48,11 @@ export function fetchHomeProjects(
   cursor: string | null,
   signal: AbortSignal,
 ) {
-  const query = new URLSearchParams({ status: "active", limit: String(limit) });
+  const query = new URLSearchParams({
+    status: "active",
+    limit: String(limit),
+    includePreview: "1",
+  });
   if (cursor) query.set("cursor", cursor);
   return requestCloudJson<ProjectsResponse>("/projects?" + query, { signal });
 }
@@ -60,6 +65,54 @@ export function launchKey(session: AuthSessionResponse, id: string) {
   return ["ai-canvas-launch", session.user.id, session.workspace.id, id].join(
     ":",
   );
+}
+
+export async function deleteHomeProjects(
+  session: AuthSessionResponse,
+  ids: string[],
+  signal: AbortSignal,
+  progress: (completed: number) => void,
+) {
+  const deleted = new Set<string>();
+  let reason = "";
+  // Each DELETE takes the same workspace quota lock. Keep the confirmed batch
+  // sequential and stop scheduling requests if the page or session changes.
+  for (const [index, id] of ids.entries()) {
+    if (signal.aborted) break;
+    try {
+      const result = await requestCloudJson<DeleteProjectResponse>(
+        `/projects/${encodeURIComponent(id)}`,
+        { method: "DELETE", signal },
+      );
+      if (result?.ok !== true) throw new Error("Missing deletion confirmation");
+      deleted.add(id);
+      try {
+        sessionStorage.removeItem(launchKey(session, id));
+      } catch {
+        // Storage can be unavailable even when the cloud request succeeded.
+      }
+      void import("@/features/settings/localVault")
+        .then(({ deleteRememberedLocalTaskQueue }) =>
+          deleteRememberedLocalTaskQueue(session.user.id, id),
+        )
+        .catch(() => undefined);
+    } catch (error) {
+      if (error instanceof CloudApiError) {
+        if ([401, 403, 429].includes(error.status)) {
+          reason =
+            error.status === 429
+              ? "操作频繁，请稍后重试。"
+              : "请检查登录状态和删除权限。";
+          break;
+        }
+        if (error.code === "RESOURCE_NOT_FOUND")
+          reason = "项目已不存在或无法访问，请刷新列表。";
+      }
+      reason ||= "请刷新确认或稍后重试。";
+    }
+    progress(index + 1);
+  }
+  return { deleted, reason };
 }
 
 // Only a small allowlisted action is carried between documents. Never store prompts or model settings.
