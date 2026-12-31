@@ -259,6 +259,16 @@ export interface LogoutResponse {
 
 export type ProjectListStatus = "active" | "archived";
 
+export interface ProjectPreviewNode {
+  id: string;
+  nodeType: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  assetId: string | null;
+}
+
 export interface ProjectSummary {
   id: string;
   name: string;
@@ -266,6 +276,7 @@ export interface ProjectSummary {
   lastSequence: number;
   nodeCount: number;
   edgeCount: number;
+  previewNodes?: ProjectPreviewNode[];
   archivedAt: string | null;
   createdAt: string;
   updatedAt: string;

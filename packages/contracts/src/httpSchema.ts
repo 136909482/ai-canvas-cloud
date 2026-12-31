@@ -1312,6 +1312,19 @@ export const MigrationExportDownloadResponseSchema = Type.Object(
   { additionalProperties: false },
 );
 
+const ProjectPreviewNodeSchema = Type.Object(
+  {
+    id: Type.String(),
+    nodeType: Type.String(),
+    x: Type.Number(),
+    y: Type.Number(),
+    width: Type.Number(),
+    height: Type.Number(),
+    assetId: NullableStringSchema,
+  },
+  { additionalProperties: false },
+);
+
 const ProjectSummarySchema = Type.Object(
   {
     id: Type.String(),
@@ -1320,6 +1333,9 @@ const ProjectSummarySchema = Type.Object(
     lastSequence: Type.Number(),
     nodeCount: Type.Number(),
     edgeCount: Type.Number(),
+    previewNodes: Type.Optional(
+      Type.Array(ProjectPreviewNodeSchema, { maxItems: 8 }),
+    ),
     archivedAt: NullableStringSchema,
     createdAt: Type.String(),
     updatedAt: Type.String(),

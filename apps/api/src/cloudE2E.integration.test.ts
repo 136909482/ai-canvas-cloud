@@ -10,6 +10,7 @@ import type {
   AssetUploadResponse,
   AssetUrlResponse,
   ProjectGraphResponse,
+  ProjectsResponse,
   WorkspaceUsageResponse,
 } from "@ai-canvas-cloud/contracts";
 import { createFastifyApiServer } from "../dist/fastify/server.js";
@@ -706,6 +707,7 @@ async function runCloudE2E() {
             id: `panorama-${runId}`,
             nodeType: "panoramaNode",
             position: { x: 240, y: 240 },
+            size: { width: 320, height: 180 },
             dataSchemaVersion: 1,
             data: {
               imageAsset: { assetId, relativePath: `cloud-assets/${assetId}` },
@@ -716,6 +718,35 @@ async function runCloudE2E() {
     );
     assert.equal(panoramaSaved.statusCode, 200);
     const panoramaVersion = (panoramaSaved.body as { version: number }).version;
+    const readProjects = async (device: BrowserContext, include = true) => {
+      const path = "/api/v1/projects" + (include ? "?includePreview=1" : "");
+      const response = await device.request(port, "GET", path);
+      assert.equal(response.statusCode, 200);
+      return (response.body as ProjectsResponse).projects;
+    };
+    const [summary] = await readProjects(accountA, false);
+    assert.equal(summary?.id, projectA);
+    assert.equal("previewNodes" in summary, false);
+    const [withPreview] = await readProjects(accountA);
+    assert.equal(withPreview?.id, projectA);
+    const preview = withPreview.previewNodes;
+    assert(preview && preview.length <= 8);
+    assert.deepEqual(
+      preview.find((node) => node.id === `panorama-${runId}`),
+      {
+        id: `panorama-${runId}`,
+        nodeType: "panoramaNode",
+        x: 240,
+        y: 240,
+        width: 320,
+        height: 180,
+        assetId,
+      },
+    );
+    const textPreview = preview.find((node) => node.id === textNodeId);
+    assert(textPreview);
+    assert.equal(textPreview.assetId, null);
+    assert.equal("data" in textPreview, false);
     const libraryList = await accountA.request(
       port,
       "GET",
@@ -888,6 +919,7 @@ async function runCloudE2E() {
     );
 
     const secondDeviceGraph = await takeover.request(port, "GET", graphPath);
+    assert.deepEqual((await readProjects(takeover))[0]?.previewNodes, preview);
     const secondDeviceLibrary = await takeover.request(
       port,
       "GET",
@@ -1080,6 +1112,14 @@ async function runCloudE2E() {
       reuseBody,
     );
     assert.equal(reused.statusCode, 200);
+    const reusedPreview = (await readProjects(takeover)).find(
+      (item) => item.id === reusedProjectId,
+    )?.previewNodes;
+    assert(reusedPreview);
+    assert.equal(reusedPreview.length, 1);
+    assert.equal(reusedPreview[0]?.id, reusedNodeId);
+    assert.equal(reusedPreview[0]?.assetId, thumbnail.asset.id);
+    assert.deepEqual(await readProjects(accountB), []);
     const retried = await takeover.request(
       port,
       "PATCH",
@@ -1133,6 +1173,13 @@ async function runCloudE2E() {
     const undone = await takeover.request(port, "GET", reusedGraphPath);
     assert.equal(undone.statusCode, 200);
     assert.equal((undone.body as ProjectGraphResponse).nodes.length, 0);
+    assert.deepEqual(
+      (await readProjects(takeover)).map(({ id, previewNodes }) => ({
+        id,
+        previewNodes,
+      })),
+      [{ id: reusedProjectId, previewNodes: [] }],
+    );
     await readLibrary();
     const unassigned = await readUsage();
     assert.equal(unassigned.unassigned?.usedBytes, png.byteLength * 2);

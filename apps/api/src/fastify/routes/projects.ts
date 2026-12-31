@@ -71,6 +71,7 @@ const RevisionParamsSchema = Type.Object(
 const ProjectListQuerySchema = Type.Object(
   {
     status: Type.Optional(Type.String()),
+    includePreview: Type.Optional(Type.String()),
     cursor: Type.Optional(Type.String()),
     limit: Type.Optional(Type.String()),
   },
@@ -169,6 +170,7 @@ export function registerProjectRoutes(
         return options.projectService.listProjects(
           {
             status: status === null ? undefined : (status as ProjectListStatus),
+            includePreview: queryValue(request, "includePreview") === "1",
             cursor: queryValue(request, "cursor"),
             limit: limit === null ? undefined : Number(limit),
           },

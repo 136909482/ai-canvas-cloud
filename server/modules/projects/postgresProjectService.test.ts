@@ -116,6 +116,8 @@ test("project list uses opaque keyset cursors and never returns workspace ids", 
   assert.equal(firstPage.projects.length, 1);
   assert(firstPage.nextCursor);
   assert.equal("workspaceId" in firstPage.projects[0]!, false);
+  assert.equal("previewNodes" in firstPage.projects[0]!, false);
+  assert.doesNotMatch(calls[0]!.text, /project_nodes|asset_references/);
   assert.deepEqual(calls[0]?.values, ["workspace-a", "active", 2]);
 
   await service.listProjects(
@@ -126,6 +128,50 @@ test("project list uses opaque keyset cursors and never returns workspace ids", 
   assert.equal(calls[1]?.values?.[0], "workspace-a");
   assert.equal(calls[1]?.values?.[2], "2026-07-15T00:00:00.000Z");
   assert.equal(calls[1]?.values?.[3], PROJECT_ID);
+});
+
+test("project previews share one authorized page query and omit node content", async () => {
+  const authorization = createAuthorizationService();
+  const preview = {
+    id: "image",
+    nodeType: "imageNode",
+    x: 14,
+    y: 3,
+    width: 120,
+    height: 90,
+    assetId: null,
+  };
+  const { pool, calls } = createMockPool(() => ({
+    rows: [
+      projectRow({ preview_nodes: [preview] }),
+      projectRow({
+        id: "22222222-2222-4222-8222-222222222222",
+        preview_nodes: [],
+      }),
+      projectRow({ id: "33333333-3333-4333-8333-333333333333" }),
+    ],
+  }));
+  const service = createPostgresProjectService(pool as never, {
+    authorizationService: authorization.service,
+  });
+  const actor = { userId: "user-a", workspaceId: "workspace-a" };
+  const page = await service.listProjects(
+    { includePreview: true, limit: 2 },
+    actor,
+  );
+  assert.deepEqual(
+    page.projects.map((project) => project.previewNodes),
+    [[preview], []],
+  );
+  assert(page.nextCursor);
+  assert.equal(authorization.calls[0]?.workspaceId, actor.workspaceId);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0]?.values, ["workspace-a", "active", 3]);
+  assert.match(calls[0]!.text, /project_nodes/);
+  assert.doesNotMatch(
+    calls[0]!.text,
+    /data_json|presentation_json|object_key|project_snapshots/,
+  );
 });
 
 test("project reads hide projects outside the actor workspace", async () => {

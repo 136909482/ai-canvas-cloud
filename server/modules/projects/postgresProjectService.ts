@@ -1,5 +1,6 @@
 import type {
   ProjectListStatus,
+  ProjectPreviewNode,
   ProjectSummary,
   WorkspaceRole,
 } from "@ai-canvas-cloud/contracts";
@@ -8,6 +9,7 @@ import { withTransaction } from "../../db/postgres.js";
 import { lockWorkspaceStorageQuota } from "../workspaces/usage.js";
 import { AuthServiceError } from "../auth/service.js";
 import { assetLibraryRetentionSql } from "../assets/libraryRetention.js";
+import { withProjectPreviews } from "./postgresProjectPreviews.js";
 import {
   createWorkspaceAuthorizationService,
   type WorkspaceAuthorizationService,
@@ -36,6 +38,7 @@ interface ProjectRow {
   last_sequence: string | number;
   node_count: number;
   edge_count: number;
+  preview_nodes?: ProjectPreviewNode[];
   archived_at: Date | string | null;
   created_at: Date | string;
   updated_at: Date | string;
@@ -72,6 +75,7 @@ function toProjectSummary(row: ProjectRow): ProjectSummary {
     lastSequence: Number(row.last_sequence),
     nodeCount: row.node_count,
     edgeCount: row.edge_count,
+    ...(row.preview_nodes ? { previewNodes: row.preview_nodes } : {}),
     archivedAt: row.archived_at ? toIso(row.archived_at) : null,
     createdAt: toIso(row.created_at),
     updatedAt: toIso(row.updated_at),
@@ -238,8 +242,7 @@ export function createPostgresProjectService(
       }
 
       values.push(limit + 1);
-      const result = await pool.query<ProjectRow>(
-        `
+      const pageSql = `
           SELECT ${PROJECT_COLUMNS}
           FROM projects
           WHERE workspace_id = $1
@@ -251,7 +254,11 @@ export function createPostgresProjectService(
             ${cursorClause}
           ORDER BY updated_at DESC, id DESC
           LIMIT $${values.length}
-        `,
+        `;
+      const result = await pool.query<ProjectRow>(
+        input.includePreview
+          ? withProjectPreviews(pageSql, values.length)
+          : pageSql,
         values,
       );
       const hasNextPage = result.rows.length > limit;

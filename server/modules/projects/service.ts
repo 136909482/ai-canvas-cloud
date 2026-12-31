@@ -23,6 +23,7 @@ export interface ListProjectsInput {
   status?: ProjectListStatus;
   cursor?: string | null;
   limit?: number;
+  includePreview?: boolean;
 }
 
 export interface ProjectService {

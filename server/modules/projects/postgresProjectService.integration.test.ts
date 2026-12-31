@@ -18,7 +18,7 @@ test(
   {
     skip: databaseUrl ? false : "DATABASE_URL is not configured",
   },
-  async () => {
+  async (t) => {
     const schemaName = `project_test_${randomUUID().replaceAll("-", "")}`;
     const pool = new pg.Pool({ connectionString: databaseUrl, max: 1 });
 
@@ -241,6 +241,133 @@ test(
       await assert.rejects(
         () => service.getProject(createdA.project.id, actorA),
         AuthServiceError,
+      );
+
+      await t.test(
+        "scoped, bounded previews resolve nested groups and only readable images",
+        async () => {
+          const projectId = sharedProject.project.id;
+          const empty = await service.createProject({ name: "Empty" }, actorA);
+          await pool.query(
+            `INSERT INTO project_nodes (
+             project_id, node_id, node_type, parent_node_id, position_x, position_y,
+             width, height, updated_at, deleted_at
+           ) VALUES
+             ($1, 'outer', 'groupNode', NULL, 100, -20, 900, 500, '2025-01-01', NULL),
+             ($1, 'inner', 'groupNode', 'outer', 10, 30, 500, 400, '2025-01-01', NULL),
+             ($1, 'legacy', 'imageNode', 'inner', 2, -4, 256, 128, '2025-01-04', NULL),
+             ($1, 'preview', 'imageNode', NULL, 1, 1, NULL, NULL, '2025-01-03', NULL),
+             ($1, 'original', 'imageNode', NULL, 2, 2, NULL, NULL, '2025-01-02', NULL),
+             ($1, 'mask', 'imageNode', NULL, 3, 3, NULL, NULL, '2025-02-04', NULL),
+             ($1, 'mask-thumb', 'imageNode', NULL, 4, 4, NULL, NULL, '2025-02-03', NULL),
+             ($1, 'invalid', 'imageNode', NULL, 5, 5, NULL, NULL, '2025-02-02', NULL),
+             ($1, 'text', 'textNode', NULL, 6, 6, NULL, NULL, '2025-02-01', NULL),
+             ($1, 'deleted', 'imageNode', NULL, 7, 7, NULL, NULL, now(), now()),
+             ($2, 'other-user', 'textNode', NULL, 0, 0, NULL, NULL, now(), NULL)`,
+            [projectId, createdB.project.id],
+          );
+          const assets = await pool.query<{
+            id: string;
+            original_file_name: string;
+          }>(
+            `INSERT INTO assets (
+             workspace_id, origin_project_id, created_by_user_id, object_key, original_file_name,
+             mime_type, byte_size, asset_kind, library_purpose, status
+           )
+           SELECT $1, $2, 'user-a', 'project-preview/' || filename, filename, mime, 100, kind, purpose, status
+           FROM (VALUES
+             ('derived', 'image/webp', 'thumbnail', 'thumbnail', 'completed'),
+             ('old-thumb', 'image/png', 'thumbnail', 'legacy', 'completed'),
+             ('preview', 'image/png', 'preview', 'legacy', 'completed'),
+             ('original', 'image/png', 'generated', 'legacy', 'completed'),
+             ('mask', 'image/png', 'upload', 'mask', 'completed'),
+             ('mask-thumb', 'image/webp', 'thumbnail', 'thumbnail', 'completed'),
+             ('pending', 'image/webp', 'thumbnail', 'thumbnail', 'pending'),
+             ('gone', 'image/png', 'upload', 'image', 'deleted'),
+             ('video', 'video/mp4', 'video', 'video', 'completed')
+           ) AS seed(filename, mime, kind, purpose, status)
+           RETURNING id, original_file_name`,
+            [actorA.workspaceId, projectId],
+          );
+          const ids = Object.fromEntries(
+            assets.rows.map((asset) => [asset.original_file_name, asset.id]),
+          );
+          await pool.query(
+            `INSERT INTO asset_derivatives (workspace_id, parent_asset_id, child_asset_id)
+           VALUES ($1, $2, $3), ($1, $4, $5), ($1, $6, $7)`,
+            [
+              actorA.workspaceId,
+              sharedAssetId,
+              ids.derived,
+              ids.mask,
+              ids["mask-thumb"],
+              ids.original,
+              ids.pending,
+            ],
+          );
+          await pool.query(
+            `INSERT INTO asset_references (workspace_id, project_id, node_id, asset_id, reference_role)
+           SELECT $1, $2, refs.node_id, a.id, refs.role
+           FROM (VALUES
+             ('legacy', 'old-thumb', 'thumbnail'), ('legacy', 'preview', 'preview'),
+             ('preview', 'preview', 'preview'), ('preview', 'original', 'source'),
+             ('original', 'original', 'result'), ('mask', 'mask', 'mask'),
+             ('mask', 'old-thumb', 'thumbnail'), ('mask-thumb', 'mask-thumb', 'thumbnail'),
+             ('invalid', 'mask', 'source'), ('invalid', 'pending', 'thumbnail'),
+             ('invalid', 'gone', 'source'), ('invalid', 'video', 'result'),
+             ('deleted', 'original', 'result')
+           ) AS refs(node_id, filename, role)
+           JOIN assets a ON a.workspace_id = $1 AND a.original_file_name = refs.filename`,
+            [actorA.workspaceId, projectId],
+          );
+
+          const page = await service.listProjects(
+            { includePreview: true },
+            actorA,
+          );
+          assert.equal(page.projects.length, 2);
+          assert.deepEqual(
+            page.projects.find((p) => p.id === empty.project.id)?.previewNodes,
+            [],
+          );
+          const nodes = page.projects.find(
+            (p) => p.id === projectId,
+          )?.previewNodes;
+          assert(nodes);
+          assert.deepEqual(
+            nodes.map((node) => [node.id, node.assetId]),
+            [
+              ["shared-asset-node", ids.derived],
+              ["legacy", ids["old-thumb"]],
+              ["preview", ids.preview],
+              ["original", ids.original],
+              ["mask", null],
+              ["mask-thumb", null],
+              ["invalid", null],
+              ["text", null],
+            ],
+          );
+          assert.deepEqual(nodes[1], {
+            id: "legacy",
+            nodeType: "imageNode",
+            x: 112,
+            y: 6,
+            width: 256,
+            height: 128,
+            assetId: ids["old-thumb"],
+          });
+          assert.equal(nodes[2]?.width, 120);
+          assert.equal(nodes[2]?.height, 90);
+          const other = await service.listProjects(
+            { includePreview: true },
+            actorB,
+          );
+          assert.equal(other.projects.length, 1);
+          assert.deepEqual(
+            other.projects[0]?.previewNodes?.map((node) => node.id),
+            ["other-user"],
+          );
+        },
       );
     } finally {
       await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
